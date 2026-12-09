@@ -1,0 +1,16 @@
+---
+# Restart only when a release is deployed; on a fresh provision there is no
+# build yet and the service would fail to start.
+- name: Check for a deployed node release
+  ansible.builtin.stat:
+    path: "/opt/{{ app_name }}/current"
+  register: node_service_current
+  listen: Restart node_service
+
+- name: Restart the node service
+  ansible.builtin.systemd_service:
+    name: "{{ app_name }}"
+    state: restarted
+    daemon_reload: true
+  when: node_service_current.stat.exists
+  listen: Restart node_service

@@ -1,0 +1,26 @@
+# {{ ansible_managed }}
+[Unit]
+Description={{ app_name }} (Java)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ app_user }}
+Group={{ app_group }}
+WorkingDirectory=/var/lib/{{ app_name }}
+EnvironmentFile=/etc/{{ app_name }}/{{ app_name }}.env
+ExecStart=/usr/bin/java {{ java_service_java_opts }} -jar /opt/{{ app_name }}/current/{{ app_artifact_name }} {{ java_service_args }}
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the app can only write to its own state directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/{{ app_name }}
+
+[Install]
+WantedBy=multi-user.target

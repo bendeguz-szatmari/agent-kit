@@ -1,0 +1,24 @@
+---
+# Rollback: switches `current` back to an earlier release that is still on the
+# host and restarts the service. No artifact is copied.
+# Target release: app_version if given and present on the host (agentkit-deploy
+# passes the previous successfully deployed version), else the release just
+# before the active one.
+
+- name: Roll back the application
+  hosts: app
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Check app_type
+      ansible.builtin.assert:
+        that:
+          - app_type in ['java_service', 'node_service', 'static_site']
+        fail_msg: "app_type must be java_service, node_service or static_site (got '{{ app_type }}')."
+        quiet: true
+
+    - name: Roll back the release
+      ansible.builtin.include_role:
+        name: "{{ app_type }}"
+        tasks_from: rollback

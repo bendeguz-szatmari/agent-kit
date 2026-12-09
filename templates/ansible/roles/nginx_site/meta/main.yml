@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: nginx_site
+  author: agent-kit
+  description: "nginx vhost as reverse proxy or static site, with gzip, security headers and optional Let's Encrypt"
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

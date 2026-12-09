@@ -1,0 +1,78 @@
+[project]
+name = "agentkit"
+version = "0.1.0"
+description = "Generic headless development agent team for GitLab projects (Claude Code + SQLite + Ansible)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.6,<3",
+    "pyyaml>=6.0,<7",
+    "httpx>=0.27,<1",
+]
+
+[project.scripts]
+agentctl = "agentkit.cli:main"
+agentkit-orchestrate = "agentkit.orchestrator:main"
+agentkit-validate = "agentkit.profile:main"
+agentkit-deploy = "agentkit.deploy:main"
+agentkit-infra-check = "agentkit.infracheck:main"
+agentkit-summary = "agentkit.summary:main"
+agentkit-statusline = "agentkit.statusline:main"
+agentkit-guard = "agentkit.guard:main"
+agentkit-askpass = "agentkit.askpass:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentkit"]
+
+[tool.ruff]
+line-length = 115
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PL", "PTH"]
+ignore = [
+    "S603",    # subprocess without shell: every call uses an argv list by design
+    "S607",    # partial executable path: tools are resolved from PATH on purpose
+    "PLR0913", # explicit parameters preferred over kwargs bags
+    "PLR2004", # small literal comparisons are clearer inline in tests
+    "PLR0911", "PLR0917", # explicit early returns / keyword-capable params are fine
+    "E501",    # line length is owned by `ruff format`
+    "PLC0415", # a few deliberate local imports avoid import cycles
+    "S105",    # "token"/"password" field names are config keys, not secrets
+    "RUF001", "RUF003", # unicode check marks in gate summaries are intentional
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "PLR0915", "PTH"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/agentkit"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["agentkit.cli", "agentkit.orchestrator", "agentkit.taskflow", "agentkit.releaseflow", "agentkit.rebase"]
+disallow_any_explicit = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "e2e: end-to-end tests with a local bare origin and stubbed GitLab/agents",
+    "ansible: needs ansible-playbook / ansible-lint",
+]

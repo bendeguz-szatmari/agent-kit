@@ -1,0 +1,42 @@
+---
+# Deploy: copy the server build into releases/<app_version>/, switch `current`,
+# restart, wait for the health URL, then prune old releases.
+- name: Configure the service
+  ansible.builtin.include_tasks: configure.yml
+
+- name: Install the release
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: install
+  vars:
+    app_release_artifact_is_dir: true
+
+- name: Install production dependencies in the release
+  ansible.builtin.command:
+    argv: [npm, ci, --omit=dev, --no-audit, --no-fund]
+    chdir: "/opt/{{ app_name }}/releases/{{ app_version }}"
+    creates: "/opt/{{ app_name }}/releases/{{ app_version }}/node_modules"
+  when: node_service_install_dependencies | bool
+
+- name: Switch current to this release
+  ansible.builtin.file:
+    src: "/opt/{{ app_name }}/releases/{{ app_version }}"
+    dest: "/opt/{{ app_name }}/current"
+    state: link
+    force: true
+  notify: Restart node_service
+
+- name: Restart now if needed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until healthy
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: health
+  vars:
+    app_release_health_url: "{{ node_service_health_url }}"
+
+- name: Remove old releases
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: prune

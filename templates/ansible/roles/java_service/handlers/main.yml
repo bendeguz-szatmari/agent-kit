@@ -1,0 +1,16 @@
+---
+# Restart only when a release is deployed; on a fresh provision there is no
+# jar yet and the service would fail to start.
+- name: Check for a deployed java release
+  ansible.builtin.stat:
+    path: "/opt/{{ app_name }}/current"
+  register: java_service_current
+  listen: Restart java_service
+
+- name: Restart the java service
+  ansible.builtin.systemd_service:
+    name: "{{ app_name }}"
+    state: restarted
+    daemon_reload: true
+  when: java_service_current.stat.exists
+  listen: Restart java_service

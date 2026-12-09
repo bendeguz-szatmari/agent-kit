@@ -1,0 +1,56 @@
+# agentkit: dummy-test-playbook
+---
+# Used only by agentkit's own tests. Switches {{ dummy_target_dir }}/current to
+# an earlier release: app_version if given and present, else the release
+# created just before the active one (by modification time).
+- name: Dummy rollback
+  hosts: local
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - dummy_target_dir | default('') | string is match('^/')
+        fail_msg: "dummy_target_dir (absolute, AGENTKIT_DUMMY_TARGET_DIR) is required."
+        quiet: true
+
+    - name: Find release directories
+      ansible.builtin.find:
+        paths: "{{ dummy_target_dir }}"
+        file_type: directory
+        recurse: false
+      register: dummy_releases
+
+    - name: Read the current symlink
+      ansible.builtin.stat:
+        path: "{{ dummy_target_dir }}/current"
+      register: dummy_current
+
+    - name: Choose the rollback target
+      ansible.builtin.set_fact:
+        dummy_versions: "{{ dummy_releases.files | sort(attribute='mtime') | map(attribute='path') | map('basename') | list }}"
+        dummy_active: "{{ (dummy_current.stat.lnk_source | basename) if (dummy_current.stat.islnk | default(false)) else '' }}"
+
+    - name: Compute the target release
+      ansible.builtin.set_fact:
+        dummy_rollback_target: >-
+          {%- if app_version is defined and (app_version | string) in dummy_versions and (app_version | string) != dummy_active -%}
+          {{ app_version }}
+          {%- elif dummy_active in dummy_versions and dummy_versions.index(dummy_active) > 0 -%}
+          {{ dummy_versions[dummy_versions.index(dummy_active) - 1] }}
+          {%- endif -%}
+
+    - name: Fail when there is no release to roll back to
+      ansible.builtin.assert:
+        that:
+          - dummy_rollback_target | length > 0
+        fail_msg: "No earlier release in {{ dummy_target_dir }} (active: '{{ dummy_active }}')."
+        quiet: true
+
+    - name: Switch current to the rollback release
+      ansible.builtin.file:
+        src: "{{ dummy_target_dir }}/{{ dummy_rollback_target }}"
+        dest: "{{ dummy_target_dir }}/current"
+        state: link
+        force: true

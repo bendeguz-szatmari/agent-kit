@@ -1,0 +1,37 @@
+---
+# Provision: installs and configures the servers. Run only by a human, via
+# `agentctl provision <env>` (always shown with --check --diff first).
+# Safe to run repeatedly. It does not deploy the application itself.
+
+- name: Base setup on every host
+  hosts: all
+  become: true
+  roles:
+    - role: common
+
+- name: Database
+  hosts: db
+  become: true
+  roles:
+    - role: postgresql
+
+- name: Application runtime
+  hosts: app
+  become: true
+  tasks:
+    - name: Check app_type
+      ansible.builtin.assert:
+        that:
+          - app_type in ['java_service', 'node_service', 'static_site']
+        fail_msg: "app_type must be java_service, node_service or static_site (got '{{ app_type }}')."
+        quiet: true
+
+    - name: Set up the runtime for the app type
+      ansible.builtin.include_role:
+        name: "{{ app_type }}"
+
+- name: Web server
+  hosts: web
+  become: true
+  roles:
+    - role: nginx_site

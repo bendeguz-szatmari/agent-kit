@@ -1,0 +1,7 @@
+---
+profile: production
+enable_list:
+  - no-log-password
+exclude_paths:
+  - test/
+  - group_vars/*/vault.yml.example

@@ -1,0 +1,10 @@
+---
+# Inventory for agentkit's own tests: one local "host", no SSH.
+# dummy_target_dir comes from the AGENTKIT_DUMMY_TARGET_DIR environment variable.
+local:
+  hosts:
+    agentkit-dummy:
+      ansible_connection: local
+      ansible_python_interpreter: auto_silent
+  vars:
+    dummy_target_dir: "{{ lookup('ansible.builtin.env', 'AGENTKIT_DUMMY_TARGET_DIR') }}"

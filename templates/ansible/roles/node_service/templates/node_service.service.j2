@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+[Unit]
+Description={{ app_name }} (Node.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ app_user }}
+Group={{ app_group }}
+WorkingDirectory=/opt/{{ app_name }}/current
+Environment=NODE_ENV=production
+Environment=PORT={{ app_port }}
+EnvironmentFile=/etc/{{ app_name }}/{{ app_name }}.env
+ExecStart=/usr/bin/node {{ node_service_node_args }} /opt/{{ app_name }}/current/{{ node_service_entrypoint }}
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the app can only write to its own state directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/{{ app_name }}
+
+[Install]
+WantedBy=multi-user.target

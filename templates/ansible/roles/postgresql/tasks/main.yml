@@ -1,0 +1,68 @@
+---
+- name: Install PostgreSQL
+  ansible.builtin.apt:
+    name:
+      - postgresql
+      - python3-psycopg2
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Start PostgreSQL
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Set the listen address (localhost unless remote sources are allowed)
+  ansible.builtin.lineinfile:
+    path: "/etc/postgresql/{{ postgresql_version }}/main/postgresql.conf"
+    regexp: "^#?listen_addresses\\s*="
+    line: "listen_addresses = '{{ 'localhost' if postgresql_remote_sources | length == 0 else '*' }}'"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+  notify: Restart postgresql
+
+- name: Allow PostgreSQL from remote sources in the firewall
+  community.general.ufw:
+    rule: allow
+    port: "5432"
+    proto: tcp
+    from_ip: "{{ item }}"
+  loop: "{{ postgresql_remote_sources }}"
+
+- name: Create the application database user
+  community.postgresql.postgresql_user:
+    name: "{{ postgresql_db_user }}"
+    password: "{{ postgresql_db_password }}"
+    state: present
+  become: true
+  become_user: postgres
+  no_log: true
+
+- name: Create the application database
+  community.postgresql.postgresql_db:
+    name: "{{ postgresql_db_name }}"
+    owner: "{{ postgresql_db_user }}"
+    encoding: UTF-8
+    state: present
+  become: true
+  become_user: postgres
+
+- name: Allow the application user to connect with a password
+  community.postgresql.postgresql_pg_hba:
+    dest: "/etc/postgresql/{{ postgresql_version }}/main/pg_hba.conf"
+    contype: host
+    databases: "{{ postgresql_db_name }}"
+    users: "{{ postgresql_db_user }}"
+    source: "{{ item }}"
+    method: scram-sha-256
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  loop: "{{ postgresql_local_sources + postgresql_remote_sources }}"
+  notify: Reload postgresql
+
+- name: Include the backup setup
+  ansible.builtin.include_tasks: backup.yml

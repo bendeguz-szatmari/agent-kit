@@ -1,0 +1,22 @@
+---
+# Reads the releases on the host into facts:
+#   app_release_versions  all release versions, oldest first (version order)
+#   app_release_active    version the `current` symlink points to ("" if none)
+- name: Find release directories
+  ansible.builtin.find:
+    paths: "{{ app_release_base_dir }}/releases"
+    file_type: directory
+    recurse: false
+  register: app_release_found
+
+- name: Read the current symlink
+  ansible.builtin.stat:
+    path: "{{ app_release_base_dir }}/current"
+  register: app_release_current
+
+- name: Record releases and the active version
+  ansible.builtin.set_fact:
+    app_release_versions: "{{ app_release_found.files | map(attribute='path') | map('basename') | community.general.version_sort }}"
+    app_release_active: >-
+      {{ (app_release_current.stat.lnk_source | basename)
+         if (app_release_current.stat.islnk | default(false)) else '' }}

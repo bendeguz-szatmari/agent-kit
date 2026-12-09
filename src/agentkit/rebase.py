@@ -1,0 +1,126 @@
+"""Keep open agent MRs rebased on the default branch (the only force-push in the system)."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from agentkit import db
+from agentkit.backlog import Task
+from agentkit.context import Ctx
+from agentkit.gitlab import GitLabError
+from agentkit.handoff import Handoff, action_for, hand_off
+from agentkit.pm import Decision
+from agentkit.taskflow import ensure_worktree, read_verdict, run_role, spec_file
+
+log = logging.getLogger(__name__)
+
+
+def has_human_commits(ctx: Ctx, row: db.TaskRow) -> bool:
+    agent = ctx.profile.git.agent_email.lower()
+    commits = ctx.git.branch_identities(ctx.default_ref, ctx.git.remote_ref(row.branch))
+    return any(c.author_email.lower() != agent for c in commits)
+
+
+def _comment_once(ctx: Ctx, row: db.TaskRow, key: str, body: str) -> None:
+    since = ctx.now()[:10]
+    if row.mr_iid is None or db.notification_sent_since(ctx.conn, key, row.id, since):
+        return
+    try:
+        ctx.gitlab.comment_mr(row.mr_iid, body)
+        db.record_notification(ctx.conn, key, row.id, ctx.now())
+    except GitLabError as exc:
+        log.warning("comment on !%s failed: %s", row.mr_iid, exc)
+
+
+def rebase_all(ctx: Ctx, decision: Decision, tasks: dict[str, Task], allow_agents: bool) -> None:
+    if not ctx.profile.workflow.auto_rebase_open_mrs:
+        return
+    for row in db.list_tasks(ctx.conn, ("review",)):
+        try:
+            rebase_one(ctx, decision, row, tasks.get(row.id), allow_agents)
+        except Exception:
+            log.exception("rebase maintenance failed for %s", row.id)
+
+
+def rebase_one(ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None, allow_agents: bool) -> None:
+    remote = ctx.git.remote_ref(row.branch)
+    if not ctx.git.ref_exists(remote) or ctx.git.is_ancestor(ctx.default_ref, remote):
+        return
+    if has_human_commits(ctx, row):
+        _comment_once(
+            ctx,
+            row,
+            "rebase_skipped_human",
+            f"@{ctx.profile.gitlab.human_reviewer} the default branch moved, but this MR contains commits not "
+            "made by agent-kit, so it will not be rebased automatically. Please rebase it yourself.",
+        )
+        return
+    wt = ensure_worktree(ctx, row)
+    remote_sha = ctx.git.rev_parse(remote)
+    ctx.git.reset_hard(wt, remote_sha)
+    outcome = ctx.git.rebase(wt, ctx.default_ref, ctx.identity)
+    problem = ""
+    if outcome.ok:
+        gate = ctx.gate().run(ctx.git.head(wt), subject=row.id, ref=row.branch, report=False)
+        if gate.passed:
+            _push(ctx, row, wt, remote_sha, gate.summary)
+            return
+        problem = f"gate failed after rebase: {gate.summary}\n\n{gate.report_markdown()}"
+    else:
+        problem = f"rebase conflict:\n{outcome.output[-4000:]}"
+    if not allow_agents:
+        ctx.git.rebase_abort(wt)
+        ctx.git.reset_hard(wt, remote_sha)
+        log.info("rebase of %s needs agents but mode forbids it; retry later", row.id)
+        return
+    _resolve_with_agents(ctx, decision, row, task, wt, remote_sha, problem)
+
+
+def _resolve_with_agents(
+    ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None, wt: Path, remote_sha: str, problem: str
+) -> None:
+    extra = (
+        "REBASE MAINTENANCE. The default branch moved and this branch must be rebased onto "
+        f"{ctx.default_ref}. Problem:\n```\n{problem[-6000:]}\n```\nIf a rebase is in progress, resolve the "
+        "conflicts, `git add` the files and run `git rebase --continue` until it finishes. If the gate failed, "
+        "fix the code and commit. Do not push."
+    )
+    result = run_role(ctx, decision, "developer", row.id, wt, extra)
+    ok = result.status == "DONE" and not ctx.git.rebase_in_progress(wt)
+    if ok:
+        ctx.git.commit_all(wt, f"fix({row.id}): resolve rebase", ctx.identity)
+        ok = ctx.git.is_ancestor(ctx.default_ref, ctx.git.head(wt))
+    if ok:
+        qa = run_role(ctx, decision, "qa", row.id, wt)
+        ctx.git.commit_all(wt, f"test({row.id}): QA after rebase", ctx.identity)
+        ok = qa.status == "DONE" and read_verdict(spec_file(wt, row.id, "qa-report.md")) == "PASS"
+    gate_summary = ""
+    if ok:
+        gate = ctx.gate().run(ctx.git.head(wt), subject=row.id, ref=row.branch, report=False)
+        ok, gate_summary = gate.passed, gate.summary
+    if ok:
+        _push(ctx, row, wt, remote_sha, gate_summary)
+        return
+    ctx.git.rebase_abort(wt)
+    ctx.git.reset_hard(wt, remote_sha)
+    reason = f"automatic rebase failed: {problem[:600]}"
+    hand_off(
+        ctx,
+        row,
+        task,
+        Handoff(
+            "needs_human",
+            "rebase",
+            reason,
+            action_for(row.id, task.file if task else "", "needs_human", reason),
+        ),
+    )
+
+
+def _push(ctx: Ctx, row: db.TaskRow, wt: Path, remote_sha: str, summary: str) -> None:
+    sha = ctx.git.head(wt)
+    ctx.git.push(wt, row.branch, force_with_lease_sha=remote_sha)
+    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, summary, ref=row.branch)
+    db.update_task(ctx.conn, row, ctx.now(), head_sha=sha, gate_result="success")
+    log.info("rebased %s onto %s", row.id, ctx.default_ref)

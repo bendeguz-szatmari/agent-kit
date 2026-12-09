@@ -1,0 +1,35 @@
+---
+# Deploy: copy the jar into releases/<app_version>/, switch `current`, restart,
+# wait for the health URL, then prune old releases.
+- name: Configure the service
+  ansible.builtin.include_tasks: configure.yml
+
+- name: Install the release
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: install
+  vars:
+    app_release_artifact_is_dir: false
+
+- name: Switch current to this release
+  ansible.builtin.file:
+    src: "/opt/{{ app_name }}/releases/{{ app_version }}"
+    dest: "/opt/{{ app_name }}/current"
+    state: link
+    force: true
+  notify: Restart java_service
+
+- name: Restart now if needed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until healthy
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: health
+  vars:
+    app_release_health_url: "{{ java_service_health_url }}"
+
+- name: Remove old releases
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: prune

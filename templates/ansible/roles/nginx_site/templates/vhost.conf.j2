@@ -1,0 +1,77 @@
+# {{ ansible_managed }}
+{% set tls = nginx_site_cert.stat.exists | default(false) %}
+
+{% macro site_body() %}
+    client_max_body_size {{ nginx_site_client_max_body_size }};
+
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 256;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types text/plain text/css text/xml application/json application/javascript
+               application/xml application/rss+xml image/svg+xml;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+{% if tls %}
+    add_header Strict-Transport-Security "max-age=31536000" always;
+{% endif %}
+
+{% if nginx_site_mode == 'static' %}
+    root /opt/{{ app_name }}/current;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+{% else %}
+    location / {
+        proxy_pass {{ nginx_site_upstream }};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 60s;
+    }
+{% endif %}
+{% endmacro %}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ nginx_site_server_name }};
+
+    location /.well-known/acme-challenge/ {
+        root {{ nginx_site_letsencrypt_webroot }};
+    }
+
+{% if tls %}
+    location / {
+        return 301 https://$host$request_uri;
+    }
+{% else %}
+{{ site_body() }}
+{% endif %}
+}
+{% if tls %}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name {{ nginx_site_server_name }};
+
+    ssl_certificate /etc/letsencrypt/live/{{ nginx_site_server_name }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ nginx_site_server_name }}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+
+{{ site_body() }}
+}
+{% endif %}

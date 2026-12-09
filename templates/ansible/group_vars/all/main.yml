@@ -1,0 +1,40 @@
+---
+# Non-secret settings shared by all environments. Per-environment values live in
+# group_vars/<env>/main.yml; secrets live in group_vars/<env>/vault.yml (encrypted).
+
+# Application identity. app_name is used for paths (/opt/<app_name>), the
+# systemd unit, the system user and the nginx vhost.
+app_name: myapp
+# java_service | node_service | static_site
+app_type: java_service
+
+# Artifact name inside artifact_dir, as named in the profile's build.artifacts
+# (a file such as app.jar for java_service, a directory for node/static).
+app_artifact_name: app.jar
+
+# Port the app listens on (127.0.0.1, behind nginx) and its health endpoint.
+app_port: 8080
+app_health_path: /actuator/health
+
+# Releases kept on each host (/opt/<app_name>/releases/<version>/).
+app_keep_releases: 5
+
+# OS user and group the service runs as (created by the common role).
+app_user: "{{ app_name }}"
+app_group: "{{ app_name }}"
+
+# Database (postgresql role). The password is a vault variable.
+db_name: "{{ app_name }}"
+db_user: "{{ app_name }}"
+db_host: 127.0.0.1
+db_port: 5432
+db_password: "{{ vault_db_password }}"
+
+# Environment variables for the service (written to /etc/<app>/<app>.env).
+# app_env: plain values. app_secret_env: values that come from the vault.
+app_env:
+  SERVER_PORT: "{{ app_port }}"
+  SPRING_DATASOURCE_URL: "jdbc:postgresql://{{ db_host }}:{{ db_port }}/{{ db_name }}"
+  SPRING_DATASOURCE_USERNAME: "{{ db_user }}"
+app_secret_env:
+  SPRING_DATASOURCE_PASSWORD: "{{ vault_db_password }}"

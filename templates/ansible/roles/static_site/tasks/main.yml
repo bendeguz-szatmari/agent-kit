@@ -1,0 +1,10 @@
+---
+# Provision: create the base directory nginx serves from (/opt/<app>/current).
+# nginx itself is set up by the nginx_site role.
+- name: Create the site base directory
+  ansible.builtin.file:
+    path: "/opt/{{ app_name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"

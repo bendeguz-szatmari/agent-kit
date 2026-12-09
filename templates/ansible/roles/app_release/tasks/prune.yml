@@ -1,0 +1,12 @@
+---
+# Keeps the newest app_release_keep releases. The active release is never removed.
+- name: List releases
+  ansible.builtin.include_tasks: list.yml
+
+- name: Remove old releases
+  ansible.builtin.file:
+    path: "{{ app_release_base_dir }}/releases/{{ item }}"
+    state: absent
+  loop: "{{ app_release_versions[: app_release_prune_count | int] | difference([app_release_active]) }}"
+  vars:
+    app_release_prune_count: "{{ [app_release_versions | length - app_release_keep | int, 0] | max }}"

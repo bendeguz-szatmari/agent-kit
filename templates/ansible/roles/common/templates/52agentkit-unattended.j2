@@ -1,0 +1,5 @@
+// {{ ansible_managed }}
+// Only security updates are installed automatically (the distribution default
+// origins list in 50unattended-upgrades). Reboots are left to a human.
+Unattended-Upgrade::Automatic-Reboot "{{ 'true' if common_unattended_reboot else 'false' }}";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";

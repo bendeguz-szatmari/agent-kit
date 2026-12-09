@@ -1,0 +1,11 @@
+---
+# Collections used by the roles. Versions are pinned exactly so that a release tag
+# always installs the same code (agentkit-infra-check installs these into a temp path).
+# All three support ansible-core 2.16.
+collections:
+  - name: community.general
+    version: "11.4.10"
+  - name: community.postgresql
+    version: "4.2.3"
+  - name: ansible.posix
+    version: "2.2.2"

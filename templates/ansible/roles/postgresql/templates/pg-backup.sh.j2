@@ -1,0 +1,10 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Nightly dump of {{ postgresql_db_name }}; runs from cron as the postgres user.
+set -eu
+umask 077
+backup_dir="{{ postgresql_backup_dir }}"
+target="$backup_dir/{{ postgresql_db_name }}-$(date +%Y%m%d-%H%M%S).dump"
+pg_dump --format=custom --file="$target.partial" "{{ postgresql_db_name }}"
+mv "$target.partial" "$target"
+find "$backup_dir" -name '{{ postgresql_db_name }}-*.dump' -type f -mtime +{{ postgresql_backup_retention_days }} -delete

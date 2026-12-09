@@ -1,0 +1,32 @@
+---
+# Deploy: copy the SPA build (dist/) into releases/<app_version>/ and switch
+# `current`. nginx follows the symlink on the next request; no restart needed.
+# Files are world-readable: they are public anyway and nginx (www-data) reads them.
+- name: Install the release
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: install
+  vars:
+    app_release_artifact_is_dir: true
+    app_release_group: root
+    app_release_file_mode: "0644"
+    app_release_dir_mode: "0755"
+
+- name: Switch current to this release
+  ansible.builtin.file:
+    src: "/opt/{{ app_name }}/releases/{{ app_version }}"
+    dest: "/opt/{{ app_name }}/current"
+    state: link
+    force: true
+
+- name: Check the release is complete
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: health
+  vars:
+    app_release_health_file: "{{ static_site_health_file }}"
+
+- name: Remove old releases
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: prune

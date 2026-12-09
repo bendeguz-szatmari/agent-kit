@@ -1,0 +1,26 @@
+---
+# Nightly pg_dump (custom format) with simple age-based retention.
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: "{{ postgresql_backup_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0750"
+
+- name: Install the backup script
+  ansible.builtin.template:
+    src: pg-backup.sh.j2
+    dest: "/usr/local/bin/pg-backup-{{ postgresql_db_name }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Schedule the nightly backup
+  ansible.builtin.cron:
+    name: "pg_dump {{ postgresql_db_name }}"
+    user: postgres
+    hour: "{{ postgresql_backup_hour }}"
+    minute: "{{ postgresql_backup_minute }}"
+    job: "/usr/local/bin/pg-backup-{{ postgresql_db_name }}"
+    state: present

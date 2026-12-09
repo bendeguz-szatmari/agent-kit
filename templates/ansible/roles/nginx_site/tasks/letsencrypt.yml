@@ -1,0 +1,32 @@
+---
+- name: Require an email address for Let's Encrypt
+  ansible.builtin.assert:
+    that:
+      - nginx_site_letsencrypt_email | length > 0
+    fail_msg: Set nginx_site_letsencrypt_email when nginx_site_letsencrypt is true.
+    quiet: true
+
+- name: Install certbot
+  ansible.builtin.apt:
+    name: certbot
+    state: present
+
+- name: Make nginx serve the ACME challenge before requesting a certificate
+  ansible.builtin.meta: flush_handlers
+
+- name: Request the certificate (only when none exists yet)
+  ansible.builtin.command:
+    argv:
+      - certbot
+      - certonly
+      - --webroot
+      - --webroot-path={{ nginx_site_letsencrypt_webroot }}
+      - --non-interactive
+      - --agree-tos
+      - --email={{ nginx_site_letsencrypt_email }}
+      - --domain={{ nginx_site_server_name }}
+      - --deploy-hook=systemctl reload nginx
+    creates: "/etc/letsencrypt/live/{{ nginx_site_server_name }}/fullchain.pem"
+
+- name: Rewrite the vhost with HTTPS enabled
+  ansible.builtin.include_tasks: vhost.yml

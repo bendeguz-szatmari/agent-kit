@@ -1,0 +1,7 @@
+---
+# Non-secret settings for staging.
+app_domain: staging.example.com
+
+# Let's Encrypt for the nginx vhost (needs DNS for app_domain pointing at the web host).
+nginx_site_letsencrypt: false
+nginx_site_letsencrypt_email: ops@example.com

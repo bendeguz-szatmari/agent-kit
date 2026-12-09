@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: static_site
+  author: agent-kit
+  description: "Places a static SPA build under /opt/<app>/current for nginx to serve"
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

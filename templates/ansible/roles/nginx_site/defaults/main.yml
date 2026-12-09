@@ -1,0 +1,18 @@
+---
+# proxy:  forward requests to the app on 127.0.0.1:app_port (java_service, node_service)
+# static: serve files from /opt/<app>/current with SPA fallback to index.html
+nginx_site_mode: "{{ 'static' if app_type == 'static_site' else 'proxy' }}"
+
+# Public host name(s) of the site.
+nginx_site_server_name: "{{ app_domain }}"
+
+# Upstream for proxy mode. Change the host when the app runs on another machine.
+nginx_site_upstream: "http://127.0.0.1:{{ app_port }}"
+
+nginx_site_client_max_body_size: 10m
+
+# TLS with Let's Encrypt (certbot, webroot method). Needs public DNS pointing at
+# this host and port 80 reachable. false = plain HTTP only.
+nginx_site_letsencrypt: false
+nginx_site_letsencrypt_email: ""
+nginx_site_letsencrypt_webroot: /var/www/letsencrypt

@@ -1,0 +1,23 @@
+---
+# Base packages installed on every host. Keep this list short; runtime-specific
+# packages belong to the runtime roles (java_service, node_service, ...).
+common_packages:
+  - acl # needed for "become_user" to unprivileged users (e.g. postgres)
+  - ca-certificates
+  - curl
+  - python3-apt
+  - ufw
+  - unattended-upgrades
+  - chrony
+
+# Server time zone. Logs and cron jobs use it.
+common_timezone: UTC
+
+# TCP ports opened in the firewall on every host. Everything else is denied.
+# Roles open their own ports (nginx_site opens 80/443; app roles can open app_port
+# to specific sources). Keep SSH open, or you lock yourself out.
+common_firewall_ssh_port: 22
+common_firewall_allowed_tcp_ports: []
+
+# Unattended upgrades: security updates only, no automatic reboot.
+common_unattended_reboot: false

@@ -1,0 +1,21 @@
+---
+# Where Node.js comes from:
+#   nodesource  official NodeSource apt repository, major version below (recommended)
+#   distro      the distribution's nodejs package (often an older major version)
+node_service_install_from: nodesource
+node_service_major_version: "22"
+
+# How the server build is started, relative to the release directory.
+# Examples: "server.js" (Next.js standalone), "dist/main.js" (NestJS).
+node_service_entrypoint: server.js
+node_service_node_args: ""
+
+# Run "npm ci --omit=dev" inside a new release (needs package.json and a lockfile
+# in the artifact). Leave false when the artifact already contains node_modules.
+node_service_install_dependencies: false
+
+# Health URL checked from the host after a deploy or rollback.
+node_service_health_url: "http://127.0.0.1:{{ app_port }}{{ app_health_path }}"
+
+# Sources allowed to reach app_port directly (e.g. a separate nginx host).
+node_service_firewall_allow_from: []

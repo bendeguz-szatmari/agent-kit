@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(rm -fr *)",
+      "Bash(rm -Rf *)",
+      "Bash(rm -fR *)",
+      "Bash(rm -r -f *)",
+      "Bash(rm -f -r *)",
+      "Bash(rm --recursive --force *)",
+      "Bash(rm --force --recursive *)",
+      "Bash(git push *)",
+      "Bash(git tag *)",
+      "Bash(sqlite3 *)",
+      "Bash(glab *)",
+      "Bash(ansible *)",
+      "Bash(ansible-playbook *)",
+      "Bash(ansible-vault *)",
+      "Bash(ansible-galaxy *)",
+      "Bash(agentctl *)",
+      "Bash(/usr/local/bin/agentctl *)",
+      "Bash(agentkit-orchestrate *)",
+      "Bash(/usr/local/bin/agentkit-orchestrate *)",
+      "Bash(agentkit-validate *)",
+      "Bash(/usr/local/bin/agentkit-validate *)",
+      "Bash(agentkit-summary *)",
+      "Bash(/usr/local/bin/agentkit-summary *)",
+      "Bash(agentkit-statusline *)",
+      "Bash(/usr/local/bin/agentkit-statusline *)",
+      "Bash(agentkit-guard *)",
+      "Bash(/usr/local/bin/agentkit-guard *)",
+      "Bash(agentkit-askpass *)",
+      "Bash(/usr/local/bin/agentkit-askpass *)",
+      "Bash(agentkit-deploy *)",
+      "Bash(/usr/local/bin/agentkit-deploy *)",
+      "Bash(env)",
+      "Bash(env *)",
+      "Bash(printenv)",
+      "Bash(printenv *)",
+      "Bash(sh)",
+      "Bash(sh -)",
+      "Bash(sh -s *)",
+      "Bash(bash)",
+      "Bash(bash -)",
+      "Bash(bash -s *)",
+      "Bash(zsh)",
+      "Bash(dash)",
+      "Read(**/.agents/state/**)",
+      "Edit(**/.agents/state/**)",
+      "Read(**/.agents/artifacts/**)",
+      "Edit(**/.agents/artifacts/**)",
+      "Read(**/.env*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/id_rsa*)",
+      "Read(**/id_ecdsa*)",
+      "Read(**/id_ed25519*)",
+      "Read(**/.vault_pass*)",
+      "Read(**/*vault_password*)",
+      "Read(**/*vault-password*)",
+      "Read(**/vault.yml)",
+      "Edit(**/vault.yml)",
+      "Edit(**/releases/approvals/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.netrc)",
+      "Read(~/.config/glab-cli/**)",
+      "Read(//home/deploy/**)",
+      "Read(//etc/sudoers)",
+      "Read(//etc/sudoers.d/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agentkit-guard",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "agentkit-statusline"
+  }
+}

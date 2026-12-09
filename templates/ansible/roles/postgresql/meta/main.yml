@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: postgresql
+  author: agent-kit
+  description: "PostgreSQL server, app database and user, local-only access, nightly pg_dump backups"
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

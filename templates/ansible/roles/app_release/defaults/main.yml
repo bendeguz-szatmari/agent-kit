@@ -1,0 +1,32 @@
+---
+# Shared release layout used by java_service, node_service and static_site:
+#
+#   {{ app_release_base_dir }}/releases/<version>/   one directory per deployed version
+#   {{ app_release_base_dir }}/current               symlink to the active release
+#
+# The calling role passes these values with include_role "vars:".
+
+app_release_base_dir: "/opt/{{ app_name }}"
+
+# Name of the artifact inside artifact_dir (set by agentkit-deploy on the controller).
+app_release_artifact_name: "{{ app_artifact_name }}"
+# true: the artifact is a directory and its contents are copied into the release dir.
+# false: the artifact is a single file (e.g. app.jar) copied into the release dir.
+app_release_artifact_is_dir: false
+
+# Release files are owned by root and only readable by the app group, so the
+# running application cannot modify its own code.
+app_release_owner: root
+app_release_group: "{{ app_group }}"
+app_release_file_mode: "0640"
+app_release_dir_mode: "0750"
+
+# How many releases to keep on the host (the active one is never removed).
+app_release_keep: "{{ app_keep_releases | default(5) }}"
+
+# Health check after a switch. Use either a URL (checked from the host itself)
+# or a file that must exist inside the active release. Empty = skip.
+app_release_health_url: ""
+app_release_health_file: ""
+app_release_health_retries: 30
+app_release_health_delay: 5

@@ -1,0 +1,31 @@
+---
+# Copies the artifact from the controller into releases/<app_version>/.
+# Idempotent: copying the same version again changes nothing.
+- name: Validate deploy inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Create the releases directory
+  ansible.builtin.file:
+    path: "{{ app_release_base_dir }}/releases"
+    state: directory
+    owner: root
+    group: "{{ app_release_group }}"
+    mode: "0755"
+
+- name: Create the release directory for this version
+  ansible.builtin.file:
+    path: "{{ app_release_base_dir }}/releases/{{ app_version }}"
+    state: directory
+    owner: "{{ app_release_owner }}"
+    group: "{{ app_release_group }}"
+    mode: "{{ app_release_dir_mode }}"
+
+- name: Copy the artifact into the release directory
+  ansible.builtin.copy:
+    # A trailing slash copies the directory contents instead of the directory itself.
+    src: "{{ artifact_dir }}/{{ app_release_artifact_name }}{{ '/' if app_release_artifact_is_dir else '' }}"
+    dest: "{{ app_release_base_dir }}/releases/{{ app_version }}/{{ '' if app_release_artifact_is_dir else app_release_artifact_name }}"
+    owner: "{{ app_release_owner }}"
+    group: "{{ app_release_group }}"
+    mode: "{{ app_release_file_mode }}"
+    directory_mode: "{{ app_release_dir_mode }}"

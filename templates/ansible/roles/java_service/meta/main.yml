@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: java_service
+  author: agent-kit
+  description: "Runs a Java jar as a systemd service from /opt/<app>/current"
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

@@ -1,0 +1,26 @@
+---
+# Distribution PostgreSQL major version: 16 on Ubuntu 24.04, 15 on Debian 12, 14 on Ubuntu 22.04.
+# Used for the config path /etc/postgresql/<version>/main/.
+postgresql_version: "16"
+
+# Database and owner created for the application. The password comes from the
+# vault (db_password -> vault_db_password in group_vars).
+postgresql_db_name: "{{ db_name }}"
+postgresql_db_user: "{{ db_user }}"
+postgresql_db_password: "{{ db_password }}"
+
+# Access: local-only by default. PostgreSQL listens on localhost and only the
+# app user may connect from 127.0.0.1 / ::1 with a password.
+postgresql_local_sources:
+  - 127.0.0.1/32
+  - ::1/128
+# CIDRs of app hosts on other machines (e.g. ["10.0.0.10/32"]). When set,
+# PostgreSQL listens on all interfaces and 5432 is opened in the firewall for
+# these sources only.
+postgresql_remote_sources: []
+
+# Nightly pg_dump.
+postgresql_backup_dir: /var/backups/postgresql
+postgresql_backup_retention_days: 14
+postgresql_backup_hour: "3"
+postgresql_backup_minute: "15"

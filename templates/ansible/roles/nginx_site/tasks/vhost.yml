@@ -1,0 +1,16 @@
+---
+# The vhost includes the HTTPS server block only once a certificate exists,
+# so the first run can serve the ACME challenge over plain HTTP.
+- name: Check for a TLS certificate
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ nginx_site_server_name }}/fullchain.pem"
+  register: nginx_site_cert
+
+- name: Template the vhost
+  ansible.builtin.template:
+    src: vhost.conf.j2
+    dest: "/etc/nginx/sites-available/{{ app_name }}.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload nginx

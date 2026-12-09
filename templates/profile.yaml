@@ -1,0 +1,138 @@
+project:
+  name: TODO
+  description: TODO            # 2-3 sentences: what the product does and for whom
+  repo_default_branch: main
+
+gitlab:
+  offering: TODO               # gitlab.com | self-managed
+  host: TODO                   # gitlab.com, or e.g. gitlab.example.com
+  tier: free                   # free | premium | ultimate (of the namespace on gitlab.com, or the instance license)
+  api_protocol: https          # self-managed only: http | https
+  ca_cert: ""                  # self-managed only: path to a custom CA bundle if the instance uses an internal CA
+  auth_mode: TODO              # project_token | bot_user (see the matrix in the README)
+  bot_username: ""             # bot_user mode: username of the dedicated agent account
+  project_path: TODO           # e.g. group/subgroup/project
+  token_env: GITLAB_TOKEN      # env var holding the token; never stored in the repo
+  human_reviewer: TODO         # my GitLab username: MR reviewer and @mention target
+
+git:
+  agent_name: "agent-kit"      # git author name for every agent commit
+  agent_email: TODO            # git author e-mail for every agent commit (used to tell agent commits from mine)
+
+stack:
+  languages: [TODO]            # e.g. [java] or [typescript]
+  backend:
+    framework: TODO            # e.g. spring-boot | nestjs | fastapi | none
+  frontend:
+    framework: TODO            # e.g. react+vite | nextjs | sveltekit | none
+    ui_library: TODO           # e.g. tailwind+shadcn | none
+  database:
+    engine: TODO               # e.g. postgresql
+    orm_or_driver: TODO        # e.g. hibernate | prisma | drizzle | sqlalchemy
+    migrations: TODO           # e.g. flyway | "prisma migrate"
+  build_tool: TODO             # e.g. gradle | maven | pnpm | uv
+  testing:
+    unit: TODO                 # e.g. junit5 | vitest
+    e2e: TODO                  # e.g. playwright
+  commands:                    # agents and the gate use ONLY these for install/build/test/lint/run
+    install: TODO
+    build: TODO                # dev build used during development (the release build is in `build:` below)
+    lint: TODO
+    test_unit: TODO
+    test_e2e: TODO
+    dev_server: TODO
+  conventions:
+    - TODO                     # e.g. "feature-sliced folders", "no default exports"
+  forbidden:
+    - TODO                     # e.g. "no new dependencies without architect approval"
+
+gate:                          # deterministic test gate (no LLM)
+  steps: [lint, test_unit, test_e2e]   # names from stack.commands, run in this order
+  timeout_minutes: 30
+  status_name: "agentkit/gate" # name of the GitLab commit status
+
+build:                         # local release build
+  command: TODO                # e.g. "./gradlew clean bootJar -Pversion={version}" or "pnpm install --frozen-lockfile && pnpm build"
+  env: {}                      # extra env vars for the build, e.g. {NODE_ENV: production}
+  artifacts:                   # what to keep, relative to the checkout; globs allowed
+    - path: TODO               # e.g. "build/libs/*.jar" or "dist/"
+      name: TODO               # stable name inside the artifact store, e.g. "app.jar" or "web"
+  timeout_minutes: 30
+  keep_last: 10                # older artifacts are pruned (never one that is deployed anywhere)
+
+deploy:
+  tool: ansible
+  playbook_dir: deploy/ansible # in THIS repo, so deployment code is versioned and tagged with the app
+  playbooks:                   # file names inside playbook_dir (the infra agent creates them)
+    deploy: deploy.yml         # deploys a built artifact (run by the deployer)
+    rollback: rollback.yml     # redeploys the previous artifact (run by the deployer)
+    provision: provision.yml   # installs/configures the servers (run ONLY by me via agentctl)
+  environments:                # only environments listed here can be deployed
+    staging:
+      inventory: inventories/staging.yml
+      approval: auto           # deploy right after the release is built
+      smoke_check: TODO        # command or URL health check, e.g. "curl -fsS https://staging.example.com/health"
+    production:
+      inventory: inventories/production.yml
+      approval: human          # requires a human approval commit (see release flow)
+      smoke_check: TODO
+  targets:                     # facts the infra agent needs; answered in /configure-project, no Ansible knowledge required
+    os: TODO                   # e.g. ubuntu-24.04 | debian-12
+    hosts:                     # per environment: a list of {host, roles}
+      staging: TODO            # e.g. [{host: 10.0.0.5, roles: [app, db]}]
+      production: TODO         # e.g. [{host: 10.0.1.5, roles: [app]}, {host: 10.0.1.6, roles: [db]}]
+    domain:                    # public hostname per environment, if any (map: environment -> hostname)
+      staging: TODO            # e.g. staging.example.com
+      production: TODO         # e.g. app.example.com
+    tls: TODO                  # letsencrypt | provided | none
+    runtime_notes: TODO        # free text: e.g. "Postgres runs on the same host", "behind Cloudflare"
+  extra_vars_allowed: [app_version, artifact_dir]  # the only --extra-vars passed; both set by agentkit-deploy itself
+  download_allowlist: []       # hosts get_url/uri may reach, e.g. [github.com, dl.example.org]
+  vault_password_file: TODO    # absolute path OUTSIDE the repo, readable only by the deploy user
+  ssh_user: TODO
+  deploy_os_user: deploy       # OS user that owns the SSH key and vault password
+
+models:                        # default model per role; pm.py may override
+  po: opus
+  architect: opus
+  developer: opus
+  qa: sonnet
+  infra: opus
+  release_manager: sonnet
+  deployer: sonnet
+
+budget:                        # pm.py rules (percent = subscription limit used)
+  usage_source: statusline     # statusline | none (see README)
+  weekly_downgrade_dev_at: 60  # above this, developer model becomes sonnet
+  weekly_qa_only_at: 85        # above this, no new tasks start; only QA/fixes
+  weekly_stop_at: 95
+  five_hour_stop_at: 90
+  max_qa_retries: 3
+  max_tasks_per_run: 1
+  max_turns: {}                # per-role override of the agent files' maxTurns, e.g. {developer: 200}
+  agent_timeout_minutes: 60    # wall-clock limit for one agent run
+
+workflow:
+  max_open_mrs: 3              # WIP limit: no new task starts while this many agent MRs await review
+  auto_rebase_open_mrs: true   # keep open agent MRs rebased on the default branch
+  auto_resume_on_backlog_edit: true  # a blocked task resumes when I edit its backlog file on the default branch
+
+notifications:
+  channel: discord             # discord | none
+  discord:
+    alerts_webhook_env: DISCORD_WEBHOOK_ALERTS  # env var with the webhook URL of e.g. #agent-alerts (secret, never in the repo)
+    log_webhook_env: DISCORD_WEBHOOK_LOG        # env var with the webhook URL of e.g. #agent-log (secret, never in the repo)
+    mention_user_id: TODO      # my Discord user ID (numeric), pinged on high-severity events
+  events:                      # event -> severity; events not listed are not sent
+    deploy_failed_production: critical   # alerts channel, @mention, red embed
+    deploy_failed_staging: high          # alerts channel, @mention, orange embed
+    build_failed: high
+    production_approval_needed: high
+    needs_human: normal                  # alerts channel, no mention, yellow embed
+    blocked: normal
+    gate_failed_after_qa_pass: normal
+    mr_ready_for_review: low             # log channel, grey embed
+    wip_limit_reached: low
+  daily_summary:
+    enabled: true
+    time: "08:00"              # local time; README shows the matching crontab line

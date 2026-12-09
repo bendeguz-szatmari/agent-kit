@@ -1,0 +1,27 @@
+---
+# Picks the release to roll back to and stores it in app_release_rollback_target:
+# - if app_version is given and that release exists on the host, use it
+#   (agentkit-deploy passes the previous successfully deployed version);
+# - otherwise use the release just before the active one (version order).
+- name: List releases
+  ansible.builtin.include_tasks: list.yml
+
+- name: Choose the rollback target
+  ansible.builtin.set_fact:
+    app_release_rollback_target: "{{ app_release_requested if app_release_requested in app_release_versions else app_release_previous }}"
+  vars:
+    app_release_requested: "{{ app_version | default('') | string }}"
+    # Versions older than the active one; the last of them is the previous release.
+    app_release_older: >-
+      {{ app_release_versions[: app_release_versions.index(app_release_active)]
+         if app_release_active in app_release_versions else [] }}
+    app_release_previous: "{{ app_release_older | last | default('') }}"
+
+- name: Fail when there is no release to roll back to
+  ansible.builtin.assert:
+    that:
+      - app_release_rollback_target | length > 0
+    fail_msg: >-
+      No release to roll back to in {{ app_release_base_dir }}/releases
+      (active: '{{ app_release_active }}', available: {{ app_release_versions | join(', ') }}).
+    quiet: true

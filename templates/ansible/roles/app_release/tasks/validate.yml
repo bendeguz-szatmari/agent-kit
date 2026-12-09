@@ -1,0 +1,13 @@
+---
+# Checks the two extra vars agentkit-deploy passes, before anything is changed.
+- name: Validate app_version and artifact_dir
+  ansible.builtin.assert:
+    that:
+      - app_version is defined
+      - app_version | string is match('^[0-9A-Za-z][0-9A-Za-z._+-]*$')
+      - artifact_dir is defined
+      - artifact_dir | string is match('^/')
+    fail_msg: >-
+      app_version (a plain version string) and artifact_dir (an absolute path on the
+      controller) must be passed as extra vars, e.g. by agentkit-deploy.
+    quiet: true

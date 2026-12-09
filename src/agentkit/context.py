@@ -1,0 +1,63 @@
+"""Runtime context shared by the orchestrator, flows and agentctl (all side effects injectable)."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from agentkit.agents import AgentRunner
+from agentkit.backlog import Task, parse_backlog
+from agentkit.clock import Clock, iso
+from agentkit.gate import Gate
+from agentkit.gitlab import GitLabApi
+from agentkit.gitops import Git, Identity
+from agentkit.notify import Notifier
+from agentkit.paths import ProjectPaths
+from agentkit.procs import Runner
+from agentkit.profile import Profile
+
+
+@dataclass(frozen=True)
+class Ctx:
+    profile: Profile
+    paths: ProjectPaths
+    conn: sqlite3.Connection
+    git: Git
+    gitlab: GitLabApi
+    runner: Runner
+    clock: Clock
+    notifier: Notifier
+    agents: AgentRunner
+    dry_run: bool = False
+    infra_check_bin: str = "agentkit-infra-check"
+
+    @property
+    def identity(self) -> Identity:
+        return Identity(self.profile.git.agent_name, self.profile.git.agent_email)
+
+    @property
+    def default_ref(self) -> str:
+        return self.git.remote_ref(self.profile.default_branch)
+
+    def now(self) -> str:
+        return iso(self.clock.now())
+
+    def gate(self) -> Gate:
+        return Gate(
+            profile=self.profile,
+            git=self.git,
+            runner=self.runner,
+            conn=self.conn,
+            clock=self.clock,
+            log_dir=self.paths.logs,
+            gitlab=None if self.dry_run else self.gitlab,
+            infra_check_bin=self.infra_check_bin,
+        )
+
+    def backlog(self, ref: str | None = None) -> dict[str, Task]:
+        """Backlog as it is on the default branch (the human-owned source of truth)."""
+        return parse_backlog(self.git.read_dir(ref or self.default_ref, "backlog"))
+
+    def worktree(self, name: str) -> Path:
+        return self.paths.worktree(name)

@@ -1,0 +1,26 @@
+---
+# Waits until the active release is healthy. Checks run on the target host itself.
+- name: Wait for the health URL to answer 200
+  ansible.builtin.uri:
+    url: "{{ app_release_health_url }}"
+    status_code: 200
+    return_content: false
+  register: app_release_health
+  until: app_release_health.status == 200
+  retries: "{{ app_release_health_retries }}"
+  delay: "{{ app_release_health_delay }}"
+  when: app_release_health_url | length > 0
+
+- name: Check the health file exists in the active release
+  ansible.builtin.stat:
+    path: "{{ app_release_base_dir }}/current/{{ app_release_health_file }}"
+  register: app_release_health_stat
+  when: app_release_health_file | length > 0
+
+- name: Fail when the health file is missing
+  ansible.builtin.assert:
+    that:
+      - app_release_health_stat.stat.exists
+    fail_msg: "{{ app_release_base_dir }}/current/{{ app_release_health_file }} is missing."
+    quiet: true
+  when: app_release_health_file | length > 0

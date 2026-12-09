@@ -1,0 +1,494 @@
+"""`agentctl`: the human's command-line interface (no LLM)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
+from agentkit.approvals import approval_path
+from agentkit.backlog import FILE_RE, Status, next_task_id, read_backlog_dir, slugify, with_status
+from agentkit.build import tag_for
+from agentkit.context import Ctx
+from agentkit.gitlab import GitLabError
+from agentkit.gitops import Git
+from agentkit.locks import LockBusyError, exclusive
+from agentkit.orchestrator import make_ctx, pm_decision
+from agentkit.paths import ProjectPaths, find_project_root
+from agentkit.procs import SubprocessRunner, dry_run_enabled
+from agentkit.profile import ProfileError, load_profile
+from agentkit.releaseflow import builder, ingest_deploy_results
+from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
+from agentkit.taskflow import reset_for_retry, resume_row
+
+TASK_TEMPLATE = """---
+id: {id}
+title: {title}
+type: feature
+status: idea
+priority: 3
+milestone:
+depends_on: []
+areas: []
+---
+
+## What and why
+
+
+## Notes
+
+
+## Clarifications
+"""
+
+
+class CliError(Exception):
+    def __init__(self, message: str, code: int = EXIT_FAILURE) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def paths_from(args: argparse.Namespace) -> ProjectPaths:
+    return ProjectPaths(args.project.resolve() if args.project else find_project_root())
+
+
+def ctx_from(args: argparse.Namespace, need_gitlab: bool = True) -> Ctx:
+    paths = paths_from(args)
+    try:
+        profile = load_profile(paths.profile)
+    except ProfileError as exc:
+        raise CliError(f"profile invalid:\n{exc}", EXIT_CONFIG) from exc
+    from agentkit.gitlab import DryRunGitLab
+
+    gitlab = None if need_gitlab and not args.dry_run else DryRunGitLab(profile.gitlab)
+    return make_ctx(paths, profile, dry_run=args.dry_run, gitlab=gitlab)
+
+
+def confirm(prompt: str, expected: str = "y") -> bool:
+    answer = input(f"{prompt} ").strip()
+    return answer == expected if expected != "y" else answer.lower() in ("y", "yes")
+
+
+def human_git(ctx: Ctx) -> Git:
+    """Git as the human: own identity and credentials, no agent askpass."""
+    return Git(ctx.runner, ctx.paths.root)
+
+
+def human_commit_on_default(ctx: Ctx, rel_path: str, content: str, message: str) -> str:
+    git = human_git(ctx)
+    git.fetch()
+    with tempfile.TemporaryDirectory(prefix="agentctl-") as tmp:
+        wt = Path(tmp) / "wt"
+        git.worktree_add_detached(wt, ctx.default_ref)
+        try:
+            target = wt / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            ident = git.out("config", "user.email", cwd=wt)
+            if ident.lower() == ctx.profile.git.agent_email.lower():
+                raise CliError("your git user.email equals the agent identity; refusing to commit as the agent")
+            git._run("add", "--", rel_path, cwd=wt)
+            git._run("commit", "-m", message, cwd=wt)
+            sha = git.head(wt)
+            if not ctx.dry_run:
+                git._run("push", git.remote, f"HEAD:refs/heads/{ctx.profile.default_branch}", cwd=wt)
+        finally:
+            git.worktree_remove(wt)
+    return sha
+
+
+# --- commands ---------------------------------------------------------------------------------------------
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    paths = paths_from(args)
+    paths.backlog.mkdir(parents=True, exist_ok=True)
+    existing = [m.group(1) for name in read_backlog_dir(paths.backlog) if (m := FILE_RE.match(name))]
+    task_id = next_task_id(existing)
+    path = paths.backlog / f"{task_id}-{slugify(args.title)}.md"
+    path.write_text(TASK_TEMPLATE.format(id=task_id, title=args.title.replace("\n", " ")), encoding="utf-8")
+    print(path)
+    editor = os.environ.get("EDITOR")
+    if editor and not args.no_edit:
+        subprocess.run([*editor.split(), str(path)], check=False)
+    return EXIT_OK
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    paths = paths_from(args)
+    conn = db.open_db(paths.db)
+    if args.id:
+        row = db.get_task(conn, args.id)
+        if row is None:
+            raise CliError(f"{args.id} is not in the pipeline")
+        print(json.dumps(row.__dict__, indent=2))
+        print("\nRecent runs:")
+        for run in db.runs_for(conn, args.id):
+            print(
+                f"  {run.started_at} {run.role:<16} {run.model:<8} {run.status:<8} ${run.cost_usd:.2f} {run.reason[:80]}"
+            )
+        print("\nGate runs:")
+        for gate in db.gate_runs_for(conn, args.id):
+            print(f"  {gate.started_at} {gate.sha[:10]} {gate.result:<8} {gate.summary}")
+        return EXIT_OK
+    print(f"{'ID':<8} {'STEP':<12} {'QA':>3} {'GATE':<8} {'UPDATED':<20} {'TITLE':<40} MR")
+    for row in db.list_tasks(conn):
+        print(
+            f"{row.id:<8} {row.step:<12} {row.qa_round:>3} {row.gate_result or '-':<8} {row.updated_at:<20} {row.title[:40]:<40} {row.mr_url}"
+        )
+    releases = db.list_releases(conn)
+    if releases:
+        print(f"\n{'VERSION':<12} {'STEP':<22} MR")
+        for rel in releases:
+            print(f"{rel.version:<12} {rel.step:<22} {rel.mr_url}")
+    return EXIT_OK
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    if args.target == "release":
+        if not args.version:
+            raise CliError("usage: agentctl resume release <version>")
+        rel = db.get_release(ctx.conn, args.version)
+        if rel is None or rel.step not in ("build_failed", "deploy_failed"):
+            raise CliError(f"release {args.version} is not in build_failed/deploy_failed")
+        step = "tagged" if rel.step == "build_failed" else "built"
+        db.update_release(ctx.conn, rel, ctx.now(), step=step, failed_reason="")
+        print(f"release {args.version} resumes from {step}")
+        return EXIT_OK
+    row = db.get_task(ctx.conn, args.target)
+    if row is None:
+        raise CliError(f"{args.target} is not in the pipeline")
+    resumed = resume_row(ctx, row)
+    print(f"{row.id} resumes from {resumed.step}")
+    return EXIT_OK
+
+
+def cmd_retry(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    row = db.get_task(ctx.conn, args.id)
+    if row is None:
+        raise CliError(f"{args.id} is not in the pipeline")
+    if not args.yes and not confirm(f"Discard branch {row.branch} and restart {row.id} from planning? [y/N]"):
+        return EXIT_FAILURE
+    reset_for_retry(ctx, row)
+    print(f"{row.id} will restart from planning on the next run")
+    return EXIT_OK
+
+
+def cmd_drop(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    files = ctx.git.read_dir(ctx.default_ref, "backlog")
+    name = next((n for n in files if n.startswith(args.id + "-")), None)
+    if name is None:
+        raise CliError(f"no backlog file for {args.id} on {ctx.default_ref}")
+    sha = human_commit_on_default(
+        ctx, f"backlog/{name}", with_status(files[name], Status.DROPPED), f"chore(backlog): drop {args.id}"
+    )
+    print(f"{args.id} set to dropped in {sha[:10]}; the orchestrator stops working on it")
+    return EXIT_OK
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    paths = paths_from(args)
+    paths.state.mkdir(parents=True, exist_ok=True)
+    if args.command == "pause":
+        paths.paused.write_text("paused by agentctl\n", encoding="utf-8")
+        print("paused")
+    else:
+        paths.paused.unlink(missing_ok=True)
+        print("unpaused")
+    return EXIT_OK
+
+
+def cmd_release_tag(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args)
+    rel = db.get_release(ctx.conn, args.version)
+    if rel is None or rel.step != "awaiting_tag" or rel.mr_iid is None:
+        raise CliError(f"release {args.version} is not awaiting a tag")
+    mr = ctx.gitlab.get_mr(rel.mr_iid)
+    if mr.state != "merged" or not mr.merge_commit_sha:
+        raise CliError("the release MR is not merged yet")
+    tag = tag_for(args.version)
+    git = human_git(ctx)
+    git.fetch()
+    print(git.out("log", "-1", "--format=%H %an <%ae>%n%s", mr.merge_commit_sha))
+    if not args.yes and not confirm(f"Create annotated tag {tag} on this commit and push it? [y/N]"):
+        return EXIT_FAILURE
+    git.create_annotated_tag(tag, mr.merge_commit_sha, f"Release {args.version}", None)
+    git.push_ref(f"refs/tags/{tag}")
+    notes = ctx.git.show_file(tag, f"specs/release-{args.version}/release-notes.md") or f"Release {args.version}"
+    ctx.gitlab.create_release(tag, f"Release {args.version}", notes)
+    db.update_release(ctx.conn, rel, ctx.now(), step="tagged", tag_sha=mr.merge_commit_sha)
+    print(f"tagged {tag}; the orchestrator builds it on the next run")
+    return EXIT_OK
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    ingest_deploy_results(ctx)
+    staging = [d for d in db.deployments(ctx.conn) if d.version == args.version and d.result == "success"]
+    print(
+        f"Successful deployments of {args.version}: "
+        + (", ".join(f"{d.environment} at {d.at}" for d in staging) or "none")
+    )
+    if not args.yes and not confirm(f"Approve {args.version} for production? [y/N]"):
+        return EXIT_FAILURE
+    sha = human_commit_on_default(
+        ctx,
+        approval_path(args.version),
+        f"approved {args.version}\n",
+        f"chore(release): approve {args.version} for production",
+    )
+    print(f"approval committed ({sha[:10]}); production deploys on the next run")
+    return EXIT_OK
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=not args.local)
+    sha = ctx.git.rev_parse(args.ref)
+    result = ctx.gate().run(sha, subject=f"manual:{args.ref}", ref=args.ref, report=not args.local)
+    print(result.summary)
+    print(f"log: {result.log_path}")
+    return EXIT_OK if result.passed else EXIT_FAILURE
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    if not args.trial:
+        raise CliError("only --trial builds are run manually; release builds run from the orchestrator")
+    out, listing = builder(ctx).trial(args.ref)
+    print(f"trial artifacts in {out}:")
+    for line in listing:
+        print(f"  {line}")
+    return EXIT_OK
+
+
+def cmd_artifacts(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    ingest_deploy_results(ctx)
+    root = ctx.paths.artifacts
+    for path in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
+        rel = db.get_release(ctx.conn, path.name)
+        envs = sorted(
+            {d.environment for d in db.deployments(ctx.conn) if d.version == path.name and d.result == "success"}
+        )
+        print(
+            f"{path.name:<12} manifest {rel.artifact_manifest_sha256[:16] if rel else '?':<16} deployed: {', '.join(envs) or '-'}"
+        )
+    return EXIT_OK
+
+
+def cmd_secrets(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    if args.action in ("list", "check"):
+        ref = ctx.default_ref
+        missing = missing_secrets(ctx.git, ctx.profile, ref, args.env)
+        if args.action == "list":
+            store = SecretStore(ctx.profile, ctx.runner, ctx.paths.root)
+            print("set: " + (", ".join(sorted(store.names(args.env))) or "-"))
+        print("missing: " + (", ".join(missing) or "none"))
+        return EXIT_OK if not missing else EXIT_FAILURE
+    if not args.name:
+        raise CliError("usage: agentctl secrets set <env> <name>")
+    git = human_git(ctx)
+    git.fetch()
+    with tempfile.TemporaryDirectory(prefix="agentctl-secrets-") as tmp:
+        wt = Path(tmp) / "wt"
+        git.worktree_add_detached(wt, ctx.default_ref)
+        try:
+            SecretStore(ctx.profile, ctx.runner, wt).store(args.env, args.name)
+            base = f"{ctx.profile.deploy.playbook_dir}/group_vars/{args.env}"
+            git._run("add", "--", f"{base}/vault.yml", f"{base}/vault.index", cwd=wt)
+            git._run("commit", "-m", f"chore(secrets): set {args.name} for {args.env}", cwd=wt)
+            git._run("push", git.remote, f"HEAD:refs/heads/{ctx.profile.default_branch}", cwd=wt)
+        finally:
+            git.worktree_remove(wt)
+    print(f"{args.name} stored for {args.env} (value not shown)")
+    return EXIT_OK
+
+
+def cmd_provision(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    ref = args.ref or ctx.git.out("describe", "--tags", "--abbrev=0", ctx.default_ref)
+    sha = ctx.git.rev_parse(ref)
+    deploy_argv = _deploy_argv(ctx)
+    check = ctx.runner.run([*deploy_argv, "provision", args.env, sha, "--check"], cwd=ctx.paths.root, timeout=3600)
+    print(check.output[-8000:])
+    if args.check or not check.ok:
+        return EXIT_OK if check.ok else EXIT_FAILURE
+    prompt = (
+        f"Type '{args.env}' to provision it:"
+        if ctx.profile.deploy.environments.get(args.env)
+        and ctx.profile.deploy.environments[args.env].approval == "human"
+        else "Apply? [y/N]"
+    )
+    expected = args.env if prompt.startswith("Type") else "y"
+    if not args.yes and not confirm(prompt, expected):
+        return EXIT_FAILURE
+    result = subprocess.run([*deploy_argv, "provision", args.env, sha], cwd=ctx.paths.root, check=False)
+    if result.returncode != 0:
+        return EXIT_FAILURE
+    db.add_provision(
+        ctx.conn,
+        db.ProvisionRow(args.env, ref, sha, provision_fingerprint(ctx.git, ctx.profile, sha), ctx.now()),
+    )
+    print(f"provisioned {args.env} from {ref}")
+    return EXIT_OK
+
+
+def _deploy_argv(ctx: Ctx) -> list[str]:
+    binary = shutil.which("agentkit-deploy") or "agentkit-deploy"
+    user = ctx.profile.deploy.deploy_os_user
+    import pwd
+
+    if pwd.getpwuid(os.getuid()).pw_name == user:
+        return [binary]
+    return ["sudo", "-u", user, "/usr/local/bin/agentkit-deploy"]
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    paths = paths_from(args)
+    files = sorted(paths.logs.glob(f"*-{args.id}-*.jsonl")) + sorted(paths.logs.glob(f"gate-*{args.id}*.log"))
+    for path in files[-20:]:
+        print(path)
+    return EXIT_OK
+
+
+def cmd_pm(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    print(pm_decision(ctx).to_json())
+    return EXIT_OK
+
+
+def cmd_db(args: argparse.Namespace) -> int:
+    paths = paths_from(args)
+    paths.ensure_runtime_dirs()
+    version = db.migrate(db.connect(paths.db))
+    print(f"database {paths.db} at schema version {version}")
+    return EXIT_OK
+
+
+def cmd_infra_bootstrap(args: argparse.Namespace) -> int:
+    from agentkit.taskflow import infra_check, run_role
+
+    ctx = ctx_from(args)
+    decision = pm_decision(ctx)
+    branch = "infra/bootstrap"
+    wt = ctx.worktree("infra-bootstrap")
+    ctx.git.fetch()
+    ctx.git.worktree_remove(wt)
+    ctx.git.worktree_add(wt, branch, ctx.default_ref)
+    feedback = ""
+    for _ in range(ctx.profile.budget.max_qa_retries):
+        extra = "BOOTSTRAP MODE: generate the full deployment set from .agents/kit/ansible/ into the profile's playbook_dir."
+        if feedback:
+            extra += f"\nPrevious agentkit-infra-check output:\n```\n{feedback}\n```"
+        result = run_role(ctx, decision, "infra", "infra-bootstrap", wt, extra)
+        if result.status != "DONE":
+            raise CliError(f"infra agent: {result.status} {result.reason}")
+        ok, feedback = infra_check(ctx, wt)
+        if ok:
+            ctx.git.commit_all(wt, "feat(infra): bootstrap deployment code", ctx.identity)
+            ctx.git.push(wt, branch)
+            mr = ctx.gitlab.create_mr(
+                branch,
+                ctx.profile.default_branch,
+                "[infra] Bootstrap deployment code",
+                (wt / "specs" / "infra-bootstrap" / "infra-notes.md").read_text(encoding="utf-8")
+                if (wt / "specs" / "infra-bootstrap" / "infra-notes.md").exists()
+                else "Bootstrap",
+                ctx.profile.gitlab.human_reviewer,
+            )
+            print(f"MR opened: {mr.web_url}")
+            return EXIT_OK
+    raise CliError(f"agentkit-infra-check still failing:\n{feedback[-2000:]}")
+
+
+# --- parser ----------------------------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agentctl", description=__doc__)
+    parser.add_argument("--project", type=Path, default=None)
+    parser.add_argument("--dry-run", action="store_true")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add(name: str, func: Callable[[argparse.Namespace], int], help_text: str) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_text)
+        p.set_defaults(func=func)
+        return p
+
+    p = add("new", cmd_new, "create a backlog task (status idea)")
+    p.add_argument("title")
+    p.add_argument("--no-edit", action="store_true")
+    add("status", cmd_status, "pipeline overview or one task").add_argument("id", nargs="?")
+    p = add("resume", cmd_resume, "resume a task or `release <version>`")
+    p.add_argument("target")
+    p.add_argument("version", nargs="?")
+    for name, func in (("retry", cmd_retry), ("drop", cmd_drop)):
+        p = add(name, func, f"{name} a task")
+        p.add_argument("id")
+        p.add_argument("--yes", action="store_true")
+    add("pause", cmd_pause, "stop the orchestrator")
+    add("unpause", cmd_pause, "let the orchestrator run again")
+    p = add("release", cmd_release_tag, "release tag <version>")
+    p.add_argument("action", choices=["tag"])
+    p.add_argument("version")
+    p.add_argument("--yes", action="store_true")
+    p = add("approve-production", cmd_approve, "approve a staged version for production")
+    p.add_argument("version")
+    p.add_argument("--yes", action="store_true")
+    p = add("gate", cmd_gate, "run the test gate")
+    p.add_argument("--local", action="store_true")
+    p.add_argument("ref", nargs="?", default="HEAD")
+    p = add("build", cmd_build, "trial build")
+    p.add_argument("--trial", action="store_true")
+    p.add_argument("ref", nargs="?", default="HEAD")
+    add("artifacts", cmd_artifacts, "list stored artifacts")
+    p = add("secrets", cmd_secrets, "list|check|set <env> [<name>]")
+    p.add_argument("action", choices=["list", "check", "set"])
+    p.add_argument("env")
+    p.add_argument("name", nargs="?")
+    p = add("provision", cmd_provision, "provision an environment (human only)")
+    p.add_argument("env")
+    p.add_argument("--check", action="store_true")
+    p.add_argument("--ref", default=None)
+    p.add_argument("--yes", action="store_true")
+    add("logs", cmd_logs, "list log files of a task").add_argument("id")
+    add("pm", cmd_pm, "print the pm decision as JSON")
+    add("db", cmd_db, "db init|migrate").add_argument("action", choices=["init", "migrate"])
+    add("infra-bootstrap", cmd_infra_bootstrap, "run the infra agent in bootstrap mode and open an MR")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    args.dry_run = dry_run_enabled(args.dry_run)
+    try:
+        if args.command in ("release", "approve-production", "provision", "secrets"):
+            with exclusive(paths_from(args).release_lock):
+                return int(args.func(args))
+        return int(args.func(args))
+    except CliError as exc:
+        print(f"agentctl: {exc}", file=sys.stderr)
+        return exc.code
+    except LockBusyError:
+        print("agentctl: a build or deploy is running; try again shortly", file=sys.stderr)
+        return EXIT_FAILURE
+    except GitLabError as exc:
+        print(f"agentctl: GitLab: {exc}", file=sys.stderr)
+        return EXIT_FAILURE
+
+
+__all__ = ["SubprocessRunner", "main"]
+
+if __name__ == "__main__":
+    sys.exit(main())

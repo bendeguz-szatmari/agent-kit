@@ -1,0 +1,9 @@
+---
+# This role is a library of task files; include a specific one with tasks_from:
+#   install.yml          copy the artifact into releases/<app_version>/
+#   prune.yml            keep only the newest app_release_keep releases
+#   rollback_target.yml  choose the release to roll back to
+#   health.yml           wait until the active release is healthy
+- name: Explain how to use this role
+  ansible.builtin.debug:
+    msg: "app_release is used via include_role with tasks_from (install, prune, rollback_target, health)."

@@ -1,0 +1,80 @@
+---
+# Base setup for every host. Safe to run repeatedly.
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: "{{ common_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Set the time zone
+  community.general.timezone:
+    name: "{{ common_timezone }}"
+
+- name: Keep time in sync with chrony
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+
+# --- dedicated app user -------------------------------------------------------
+# The application runs as this unprivileged system user. It has no login shell
+# and no password; deployments are done by the SSH user with sudo.
+
+- name: Create the application group
+  ansible.builtin.group:
+    name: "{{ app_group }}"
+    system: true
+    state: present
+
+- name: Create the application user
+  ansible.builtin.user:
+    name: "{{ app_user }}"
+    group: "{{ app_group }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "/var/lib/{{ app_name }}"
+    create_home: true
+    state: present
+
+# --- unattended security updates ---------------------------------------------
+
+- name: Enable unattended security updates
+  ansible.builtin.template:
+    src: 20auto-upgrades.j2
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure unattended upgrades reboot policy
+  ansible.builtin.template:
+    src: 52agentkit-unattended.j2
+    dest: /etc/apt/apt.conf.d/52agentkit-unattended
+    owner: root
+    group: root
+    mode: "0644"
+
+# --- firewall (ufw) ------------------------------------------------------------
+# SSH is allowed before the default policy is set to deny, so the current
+# connection is never cut off.
+
+- name: Allow SSH through the firewall
+  community.general.ufw:
+    rule: allow
+    port: "{{ common_firewall_ssh_port | string }}"
+    proto: tcp
+
+- name: Allow extra TCP ports through the firewall
+  community.general.ufw:
+    rule: allow
+    port: "{{ item | string }}"
+    proto: tcp
+  loop: "{{ common_firewall_allowed_tcp_ports }}"
+
+- name: Deny all other incoming traffic and enable the firewall
+  community.general.ufw:
+    state: enabled
+    direction: incoming
+    policy: deny

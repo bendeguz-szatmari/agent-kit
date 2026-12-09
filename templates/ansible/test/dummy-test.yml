@@ -1,0 +1,39 @@
+# agentkit: dummy-test-playbook
+---
+# Used only by agentkit's own tests (never against real hosts). Mimics deploy.yml
+# on the local machine: copies {{ artifact_dir }}/* into
+# {{ dummy_target_dir }}/{{ app_version }}/ and points {{ dummy_target_dir }}/current at it.
+- name: Dummy deploy
+  hosts: local
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - app_version is defined
+          - app_version | string is match('^[0-9A-Za-z][0-9A-Za-z._+-]*$')
+          - artifact_dir is defined
+          - artifact_dir | string is match('^/')
+          - dummy_target_dir | default('') | string is match('^/')
+        fail_msg: "app_version, artifact_dir (absolute) and dummy_target_dir (absolute, AGENTKIT_DUMMY_TARGET_DIR) are required."
+        quiet: true
+
+    - name: Create the release directory
+      ansible.builtin.file:
+        path: "{{ dummy_target_dir }}/{{ app_version }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the artifact contents into the release directory
+      ansible.builtin.copy:
+        src: "{{ artifact_dir }}/"
+        dest: "{{ dummy_target_dir }}/{{ app_version }}/"
+        mode: preserve
+
+    - name: Switch current to this release
+      ansible.builtin.file:
+        src: "{{ dummy_target_dir }}/{{ app_version }}"
+        dest: "{{ dummy_target_dir }}/current"
+        state: link
+        force: true

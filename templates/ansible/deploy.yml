@@ -1,0 +1,26 @@
+---
+# Deploy: puts a built artifact on the app hosts and makes it active.
+# agentkit-deploy runs it with exactly two extra vars:
+#   app_version   the version being deployed
+#   artifact_dir  absolute path of that version's artifact on the controller
+# Steps per host: copy the artifact to /opt/<app>/releases/<version>/, switch the
+# `current` symlink, restart the service, wait until healthy, prune old releases.
+# Hosts are updated one at a time; the first failure stops the whole run.
+
+- name: Deploy the application
+  hosts: app
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Check app_type
+      ansible.builtin.assert:
+        that:
+          - app_type in ['java_service', 'node_service', 'static_site']
+        fail_msg: "app_type must be java_service, node_service or static_site (got '{{ app_type }}')."
+        quiet: true
+
+    - name: Deploy the release
+      ansible.builtin.include_role:
+        name: "{{ app_type }}"
+        tasks_from: deploy

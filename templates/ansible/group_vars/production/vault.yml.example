@@ -1,0 +1,5 @@
+---
+# Layout of group_vars/<env>/vault.yml. The real file is encrypted with
+# ansible-vault and its values are set with `agentctl secrets set <env> <name>`.
+# Every name here must be declared in secrets.schema.yml.
+vault_db_password: CHANGEME

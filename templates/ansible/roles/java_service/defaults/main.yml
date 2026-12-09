@@ -1,0 +1,14 @@
+---
+# JRE package from the distribution (Ubuntu 24.04 / Debian 12 ship 17 and 21).
+java_service_java_package: openjdk-21-jre-headless
+
+# JVM options and extra program arguments for the systemd unit.
+java_service_java_opts: "-Xms256m -Xmx512m"
+java_service_args: ""
+
+# Health URL checked from the host after a deploy or rollback.
+java_service_health_url: "http://127.0.0.1:{{ app_port }}{{ app_health_path }}"
+
+# Sources allowed to reach app_port directly (e.g. the nginx host when nginx runs
+# on another machine). Empty = app_port is not opened (nginx on the same host).
+java_service_firewall_allow_from: []

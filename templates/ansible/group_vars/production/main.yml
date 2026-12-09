@@ -1,0 +1,12 @@
+---
+# Non-secret settings for production.
+app_domain: www.example.com
+
+# Let's Encrypt for the nginx vhost (needs DNS for app_domain pointing at the web host).
+nginx_site_letsencrypt: false
+nginx_site_letsencrypt_email: ops@example.com
+
+# In production the database runs on its own host (see inventories/production.yml).
+db_host: db-1.example.com
+postgresql_remote_sources:
+  - 10.0.0.10/32 # private IP of app-1

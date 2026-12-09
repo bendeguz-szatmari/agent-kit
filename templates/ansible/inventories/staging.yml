@@ -1,0 +1,20 @@
+---
+# Staging hosts. Group names:
+#   app  runs the application (java_service / node_service / static_site files)
+#   db   runs PostgreSQL
+#   web  runs nginx
+# One host may be in several groups. All hosts are under the `staging` group so
+# group_vars/staging/ applies to them.
+staging:
+  vars:
+    ansible_user: deploy
+  children:
+    app:
+      hosts:
+        staging-1.example.com:
+    db:
+      hosts:
+        staging-1.example.com:
+    web:
+      hosts:
+        staging-1.example.com:

@@ -1,0 +1,16 @@
+---
+# Production hosts. Same groups as staging; here the database has its own host.
+# db_host and postgresql_remote_sources are set in group_vars/production/main.yml.
+production:
+  vars:
+    ansible_user: deploy
+  children:
+    app:
+      hosts:
+        app-1.example.com:
+    db:
+      hosts:
+        db-1.example.com:
+    web:
+      hosts:
+        app-1.example.com:

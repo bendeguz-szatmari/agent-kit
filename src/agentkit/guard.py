@@ -1,0 +1,376 @@
+"""`agentkit-guard`: Claude Code PreToolUse hook enforcing per-role tool, path and command policy.
+
+The orchestrator sets AGENTKIT_ROLE / AGENTKIT_PROJECT for every agent run. Without a role (a human's
+interactive session) the hook allows everything and only the settings.json deny rules apply.
+Exit 0 = allow, exit 2 = block (stderr is shown to the agent). Fails closed for agent runs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+ALLOW, BLOCK = 0, 2
+WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+READ_TOOLS = {"Read"}
+DEPLOY_BIN = "/usr/local/bin/agentkit-deploy"
+DEPLOY_SUBCOMMANDS = {"check", "run", "smoke", "rollback"}
+SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n")
+SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._@:/=+-]+$")
+BASIC_COMMANDS = frozenset(
+    [
+        "ls",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "grep",
+        "rg",
+        "find",
+        "sort",
+        "uniq",
+        "diff",
+        "cut",
+        "tr",
+        "echo",
+        "printf",
+        "pwd",
+        "which",
+        "file",
+        "stat",
+        "mkdir",
+        "touch",
+        "cp",
+        "mv",
+        "sed",
+        "awk",
+        "jq",
+        "true",
+        "false",
+        "test",
+        "cd",
+        "basename",
+        "dirname",
+        "realpath",
+        "date",
+        "tree",
+    ]
+)
+FORBIDDEN_EXECUTABLES = frozenset(
+    [
+        "sqlite3",
+        "glab",
+        "gh",
+        "agentctl",
+        "ansible",
+        "ansible-playbook",
+        "ansible-vault",
+        "ansible-galaxy",
+        "ansible-inventory",
+        "env",
+        "printenv",
+        "set",
+        "export",
+        "su",
+        "doas",
+        "ssh",
+        "scp",
+        "rsync",
+        "nc",
+        "curl",
+        "wget",
+        "xargs",
+        "eval",
+        "exec",
+        "source",
+        ".",
+        "crontab",
+        "systemctl",
+        "chmod",
+        "chown",
+    ]
+)
+TEST_DIR_NAMES = frozenset({"test", "tests", "e2e", "__tests__", "spec", "integration", "playwright", "cypress"})
+TEST_FILE_RE = re.compile(r"(\.|_|-)(test|spec|e2e)\.[^/]+$|^test_[^/]+$")
+SECRET_FILE_RE = re.compile(r"(^|/)(\.env[^/]*|vault\.yml|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx))$")
+
+
+@dataclass(frozen=True)
+class Context:
+    role: str
+    worktree: Path
+    project: Path
+    playbook_dir: str = "deploy/ansible"
+    deploy_os_user: str = "deploy"
+    vault_password_file: str = ""
+    command_heads: frozenset[str] = field(default_factory=frozenset)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    allowed: bool
+    reason: str = ""
+
+
+OK = Verdict(True)
+
+
+def deny(reason: str) -> Verdict:
+    return Verdict(False, reason)
+
+
+# --- paths -------------------------------------------------------------------------------------------
+
+
+def _resolve(ctx: Context, raw: str) -> Path:
+    path = Path(raw)
+    return (path if path.is_absolute() else ctx.worktree / path).resolve()
+
+
+def _rel(base: Path, path: Path) -> PurePosixPath | None:
+    try:
+        return PurePosixPath(path.relative_to(base.resolve()).as_posix())
+    except ValueError:
+        return None
+
+
+def _under(rel: PurePosixPath | None, prefix: str) -> bool:
+    if rel is None:
+        return False
+    parts = PurePosixPath(prefix.strip("/")).parts
+    return rel.parts[: len(parts)] == parts
+
+
+def protected_path_reason(ctx: Context, path: Path) -> str:
+    """Reason why no agent may read or write this path, or '' if it is not protected."""
+    project_rel = _rel(ctx.project, path)
+    for internal in (".agents/state", ".agents/artifacts", ".agents/deploy-results"):
+        if _under(project_rel, internal):
+            return f"{internal}/ is orchestrator-only"
+    if ctx.vault_password_file and path == Path(ctx.vault_password_file).resolve():
+        return "the vault password file is off limits"
+    if _under(_rel(Path("/home") / ctx.deploy_os_user, path), "."):
+        return "the deploy user's home directory is off limits"
+    if SECRET_FILE_RE.search(path.as_posix()):
+        return "secret/key/vault files are off limits"
+    return ""
+
+
+def check_write(ctx: Context, raw: str) -> Verdict:
+    path = _resolve(ctx, raw)
+    reason = protected_path_reason(ctx, path)
+    if reason:
+        return deny(reason)
+    if ctx.role == "deployer":
+        return (
+            OK
+            if _under(_rel(ctx.project, path), ".agents/reports")
+            else deny("deployer writes only .agents/reports/")
+        )
+    rel = _rel(ctx.worktree, path)
+    if rel is None:
+        return deny("writes must stay inside the task worktree")
+    if _under(rel, "releases/approvals"):
+        return deny("releases/approvals/ is written only by the human")
+    in_playbooks = _under(rel, ctx.playbook_dir)
+    if ctx.role == "infra":
+        return (
+            OK
+            if in_playbooks or _under(rel, "specs")
+            else deny(f"infra writes only {ctx.playbook_dir}/ and specs/")
+        )
+    if in_playbooks:
+        return deny(f"only the infra agent may change {ctx.playbook_dir}/")
+    if ctx.role in ("po", "architect"):
+        return OK if _under(rel, "specs") else deny(f"{ctx.role} writes only under specs/")
+    if ctx.role == "qa":
+        return OK if _under(rel, "specs") or is_test_path(rel) else deny("qa writes only tests and specs/")
+    return OK  # developer, release_manager: anywhere else in the worktree
+
+
+def is_test_path(rel: PurePosixPath) -> bool:
+    return any(part in TEST_DIR_NAMES for part in rel.parts[:-1]) or bool(TEST_FILE_RE.search(rel.name))
+
+
+def check_read(ctx: Context, raw: str) -> Verdict:
+    reason = protected_path_reason(ctx, _resolve(ctx, raw))
+    return deny(reason) if reason else OK
+
+
+# --- bash ------------------------------------------------------------------------------------------
+
+
+def split_segments(command: str) -> list[list[str]]:
+    segments: list[list[str]] = []
+    for chunk in SEGMENT_SPLIT.split(command):
+        if not chunk.strip():
+            continue
+        try:
+            tokens = shlex.split(chunk, posix=True)
+        except ValueError:
+            return [["__unparseable__"]]
+        segments.append(_strip_env_assignments(tokens))
+    return segments
+
+
+def _strip_env_assignments(tokens: list[str]) -> list[str]:
+    index = 0
+    while index < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[index]):
+        index += 1
+    return tokens[index:]
+
+
+def check_bash(ctx: Context, command: str) -> Verdict:
+    if ctx.role in ("po", "architect"):
+        return deny(f"{ctx.role} has no shell access")
+    has_substitution = "`" in command or "$(" in command or "<(" in command
+    if has_substitution and ctx.role in ("deployer", "infra", "release_manager"):
+        return deny("command substitution is not allowed for this role")
+    if re.search(r"\b(curl|wget)\b[^|]*\|\s*(ba|z|da)?sh\b", command):
+        return deny("piping downloads into a shell is forbidden")
+    segments = split_segments(command)
+    if not segments:
+        return deny("empty command")
+    for tokens in segments:
+        verdict = _check_segment(ctx, tokens)
+        if not verdict.allowed:
+            return verdict
+    return OK
+
+
+def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912 - flat rule list
+    if not tokens:
+        return OK
+    head = tokens[0]
+    name = PurePosixPath(head).name
+    for token in tokens:
+        if token.startswith("-") or not ("/" in token or "." in token):
+            continue
+        reason = protected_path_reason(ctx, _resolve(ctx, token))
+        if reason:
+            return deny(reason)
+    if ctx.role == "deployer":
+        return _check_deployer(ctx, tokens)
+    if name == "sudo":
+        return deny("sudo is not allowed for this role")
+    if name == "rm" and any(t.startswith("-") and "r" in t and "f" in t for t in tokens[1:]):
+        return deny("rm -rf is forbidden")
+    if name in FORBIDDEN_EXECUTABLES:
+        return deny(f"{name} is not allowed for agents")
+    if name.startswith("agentkit-"):
+        if ctx.role == "infra" and name == "agentkit-infra-check":
+            return OK
+        return deny(f"{name} is orchestrator/human-only")
+    if name == "git":
+        return _check_git(tokens)
+    if (
+        ctx.role != "infra"
+        and any(ctx.playbook_dir in t for t in tokens[1:])
+        and name not in ("cat", "ls", "grep", "rg", "head", "tail", "find", "diff", "wc")
+    ):
+        return deny(f"only the infra agent may modify {ctx.playbook_dir}/")
+    if name in BASIC_COMMANDS:
+        return OK
+    if ctx.role in ("developer", "qa") and (head in ctx.command_heads or name in ctx.command_heads):
+        return OK
+    return deny(f"`{name}` is not on the {ctx.role} command allowlist (profile commands, git, basic tools)")
+
+
+GIT_FORBIDDEN = frozenset(
+    {"push", "tag", "remote", "config", "filter-branch", "update-ref", "gc", "worktree", "credential"}
+)
+
+
+def _check_git(tokens: list[str]) -> Verdict:
+    sub = next((t for t in tokens[1:] if not t.startswith("-")), "")
+    if any(t.startswith("-c") or t.startswith("--git-dir") or t.startswith("--work-tree") for t in tokens[1:3]):
+        return deny("git global options are not allowed")
+    if sub in GIT_FORBIDDEN:
+        return deny(f"git {sub} is reserved for the orchestrator or the human")
+    if sub == "branch" and any(t in ("-D", "-d", "-m", "-M", "--delete", "--move") for t in tokens):
+        return deny("branch deletion/renaming is reserved for the orchestrator")
+    return OK
+
+
+def _check_deployer(ctx: Context, tokens: list[str]) -> Verdict:
+    name = PurePosixPath(tokens[0]).name
+    if name in ("ls", "cat", "head", "tail", "grep", "date", "echo", "pwd", "wc"):
+        return OK
+    expected_prefix = ["sudo", "-n", "-u", ctx.deploy_os_user, DEPLOY_BIN]
+    if tokens[:5] != expected_prefix:
+        return deny(f"deployer may only run: sudo -n -u {ctx.deploy_os_user} {DEPLOY_BIN} <subcommand> ...")
+    rest = tokens[5:]
+    if not rest or rest[0] not in DEPLOY_SUBCOMMANDS:
+        return deny(f"allowed subcommands: {', '.join(sorted(DEPLOY_SUBCOMMANDS))}")
+    if not all(SAFE_TOKEN.match(t) and not t.startswith("-") for t in rest[1:]):
+        return deny("agentkit-deploy arguments must be plain environment/version tokens")
+    return OK
+
+
+# --- entry point ----------------------------------------------------------------------------------
+
+
+def evaluate(ctx: Context, tool: str, tool_input: dict[str, Any]) -> Verdict:
+    if tool == "Bash":
+        return check_bash(ctx, str(tool_input.get("command", "")))
+    if tool in WRITE_TOOLS:
+        target = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+        return check_write(ctx, str(target)) if target else deny("missing file path")
+    if tool in READ_TOOLS:
+        target = tool_input.get("file_path", "")
+        return check_read(ctx, str(target)) if target else OK
+    if tool in ("Glob", "Grep"):
+        target = tool_input.get("path", "")
+        return check_read(ctx, str(target)) if target else OK
+    return OK
+
+
+def load_context(role: str, project: Path, worktree: Path) -> Context:
+    raw = yaml.safe_load((project / ".agents" / "profile.yaml").read_text(encoding="utf-8")) or {}
+    deploy = raw.get("deploy") or {}
+    commands = ((raw.get("stack") or {}).get("commands")) or {}
+    heads: set[str] = set()
+    for command in commands.values():
+        for tokens in split_segments(str(command)):
+            if tokens:
+                heads.update({tokens[0], PurePosixPath(tokens[0]).name})
+    return Context(
+        role=role,
+        worktree=worktree.resolve(),
+        project=project.resolve(),
+        playbook_dir=str(deploy.get("playbook_dir", "deploy/ansible")).strip("/"),
+        deploy_os_user=str(deploy.get("deploy_os_user", "deploy")),
+        vault_password_file=str(deploy.get("vault_password_file", "")),
+        command_heads=frozenset(h for h in heads if h and h != "TODO"),
+    )
+
+
+def main() -> int:
+    role = os.environ.get("AGENTKIT_ROLE", "")
+    if not role:
+        return ALLOW
+    try:
+        event = json.load(sys.stdin)
+        project = Path(os.environ["AGENTKIT_PROJECT"])
+        worktree = Path(os.environ.get("AGENTKIT_WORKTREE") or event.get("cwd") or str(Path.cwd()))
+        ctx = load_context(role.replace("-", "_"), project, worktree)
+        verdict = evaluate(ctx, str(event.get("tool_name", "")), event.get("tool_input") or {})
+    except Exception as exc:  # fail closed for agent runs
+        print(f"agentkit-guard: policy error, blocking: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return BLOCK
+    if verdict.allowed:
+        return ALLOW
+    print(f"agentkit-guard: blocked for role {role}: {verdict.reason}", file=sys.stderr)
+    return BLOCK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

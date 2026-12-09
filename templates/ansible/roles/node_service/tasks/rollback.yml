@@ -1,0 +1,24 @@
+---
+# Rollback: point `current` at the previous release and restart. No artifact needed.
+- name: Choose the release to roll back to
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: rollback_target
+
+- name: Switch current to the rollback release
+  ansible.builtin.file:
+    src: "/opt/{{ app_name }}/releases/{{ app_release_rollback_target }}"
+    dest: "/opt/{{ app_name }}/current"
+    state: link
+    force: true
+  notify: Restart node_service
+
+- name: Restart now if needed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until healthy
+  ansible.builtin.include_role:
+    name: app_release
+    tasks_from: health
+  vars:
+    app_release_health_url: "{{ node_service_health_url }}"

@@ -1,0 +1,4 @@
+---
+# File that must exist in the active release after a deploy or rollback
+# (the SPA entry point). The public URL is checked by agentkit-deploy smoke.
+static_site_health_file: index.html
