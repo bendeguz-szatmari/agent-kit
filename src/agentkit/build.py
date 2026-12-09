@@ -15,7 +15,7 @@ from agentkit import db
 from agentkit.clock import Clock, iso
 from agentkit.gate import Gate
 from agentkit.gitops import Git
-from agentkit.manifest import build_manifest, hash_tree, write_manifest
+from agentkit.manifest import build_manifest, hash_tree, irregular_entries, write_manifest
 from agentkit.procs import Runner
 from agentkit.profile import Profile
 
@@ -148,6 +148,9 @@ class Builder:
             finally:
                 self.git.worktree_remove(checkout)
             shutil.copytree(staging, dest)
+        irregular = irregular_entries(dest)
+        if irregular:
+            raise BuildError(f"artifacts contain symlinks or special files: {', '.join(irregular)}")
         files = hash_tree(dest)
         manifest = build_manifest(version, tag, sha, iso(self.clock.now()), toolchain, files)
         manifest_sha = write_manifest(dest, manifest)

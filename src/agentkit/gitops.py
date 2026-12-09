@@ -127,6 +127,10 @@ class Git:
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return self._run("merge-base", "--is-ancestor", ancestor, descendant, check=False).ok
 
+    def head_branch(self) -> str:
+        """Short name of the branch HEAD points to ('' when detached or unknown)."""
+        return self._run("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
+
     def tag_commit(self, tag: str) -> str:
         return self.rev_parse(f"refs/tags/{tag}")
 

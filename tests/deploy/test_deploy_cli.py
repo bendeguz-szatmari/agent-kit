@@ -26,7 +26,7 @@ MARKER_TASK = """
 
 
 def records(project: DeployProject) -> list[dict[str, str]]:
-    directory = project.root / ".agents" / "deploy-results"
+    directory = project.state
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(directory.glob("*.json"))]
 
 
@@ -49,7 +49,7 @@ def test_run_copies_artifact_records_and_logs(deploy_project: DeployProject) -> 
         "run",
         "success",
     )
-    logs = list((deploy_project.root / ".agents" / "deploy-results" / "logs").glob("deploy-staging-1.0.0-*.log"))
+    logs = list((deploy_project.state / "logs").glob("deploy-staging-1.0.0-*.log"))
     assert len(logs) == 1
     log_text = logs[0].read_text(encoding="utf-8")
     assert "--extra-vars app_version=1.0.0" in log_text
@@ -203,6 +203,7 @@ def test_production_refused_for_version_never_on_staging(
 
     assert deploy.main(["run", "production", "1.1.0"]) == EXIT_FAILURE
     assert "never deployed successfully to staging" in capsys.readouterr().err
+    assert not (deploy_project.staged / "1.1.0").exists()
 
 
 def test_approval_only_in_local_worktree_is_not_enough(

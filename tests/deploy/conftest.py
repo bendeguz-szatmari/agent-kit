@@ -57,12 +57,12 @@ BASE_PROFILE: dict[str, Any] = {
             "staging": {
                 "inventory": "test/inventory.yml",
                 "approval": "auto",
-                "smoke_check": 'test -L "$AGENTKIT_DUMMY_TARGET_DIR/current"',
+                "smoke_check": "test -L {target}/current",
             },
             "production": {
                 "inventory": "test/inventory.yml",
                 "approval": "human",
-                "smoke_check": 'test -L "$AGENTKIT_DUMMY_TARGET_DIR/current"',
+                "smoke_check": "test -L {target}/current",
             },
         },
         "targets": {"os": "ubuntu-24.04", "hosts": {}, "tls": "none"},
@@ -96,12 +96,30 @@ def git(cwd: Path, *args: str, email: str = HUMAN_EMAIL) -> str:
     return done.stdout.strip()
 
 
+def pin_dummy_target(playbook_dir: Path, target: Path) -> None:
+    """agentkit-deploy passes no caller env to ansible, so the dummy inventory gets a literal target dir."""
+    inventory = playbook_dir / "test" / "inventory.yml"
+    text = inventory.read_text(encoding="utf-8")
+    pinned = text.replace("\"{{ lookup('ansible.builtin.env', 'AGENTKIT_DUMMY_TARGET_DIR') }}\"", f'"{target}"')
+    assert pinned != text, "dummy inventory format changed"
+    inventory.write_text(pinned, encoding="utf-8")
+
+
 @dataclass(frozen=True)
 class DeployProject:
     root: Path
     origin: Path
     target: Path
     vault_pass: Path
+    state: Path
+
+    @property
+    def artifacts(self) -> Path:
+        return self.root / ".agents" / "artifacts"
+
+    @property
+    def staged(self) -> Path:
+        return self.state / "artifacts"
 
     @property
     def playbooks(self) -> Path:
@@ -163,6 +181,7 @@ def make_profile_data() -> Callable[..., dict[str, Any]]:
 def deploy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DeployProject:
     """Project repo with the reference ansible set, tags v1.0.0 and v1.1.0 and built artifacts for both."""
     root, origin, target = tmp_path / "project", tmp_path / "origin.git", tmp_path / "target"
+    state = tmp_path / "deploy-state"
     target.mkdir()
     vault_pass = tmp_path / "vault-pass"
     vault_pass.write_text("test-vault-password\n", encoding="utf-8")
@@ -176,12 +195,19 @@ def deploy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DeployPro
     shutil.copytree(
         TEMPLATES_ANSIBLE, root / "deploy" / "ansible", ignore=shutil.ignore_patterns("requirements.yml")
     )
-    profile = make_profile(deploy={**BASE_PROFILE["deploy"], "vault_password_file": str(vault_pass)})
+    pin_dummy_target(root / "deploy" / "ansible", target)
+    environments = {
+        name: {**env, "smoke_check": env["smoke_check"].format(target=target)}
+        for name, env in BASE_PROFILE["deploy"]["environments"].items()
+    }
+    profile = make_profile(
+        deploy={**BASE_PROFILE["deploy"], "vault_password_file": str(vault_pass), "environments": environments}
+    )
     (root / ".agents").mkdir()
     (root / ".agents" / "profile.yaml").write_text(yaml.safe_dump(profile, sort_keys=False), encoding="utf-8")
     (root / ".gitignore").write_text(".agents/*\n!.agents/profile.yaml\n", encoding="utf-8")
     (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
-    project = DeployProject(root, origin, target, vault_pass)
+    project = DeployProject(root, origin, target, vault_pass, state)
     project.commit_and_push("initial")
     project.tag("1.0.0")
     (root / "VERSION").write_text("1.1.0\n", encoding="utf-8")
@@ -191,9 +217,11 @@ def deploy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DeployPro
     project.build_artifact("1.1.0")
 
     config = tmp_path / "deploy.yaml"
-    config.write_text(yaml.safe_dump({"project_root": str(root)}), encoding="utf-8")
+    config.write_text(
+        yaml.safe_dump({"project_root": str(root), "remote_url": str(origin), "state_dir": str(state)}),
+        encoding="utf-8",
+    )
     monkeypatch.setenv("AGENTKIT_DEPLOY_CONFIG", str(config))
-    monkeypatch.setenv("AGENTKIT_DUMMY_TARGET_DIR", str(target))
     monkeypatch.delenv("SUDO_USER", raising=False)
     monkeypatch.delenv("AGENTKIT_DRY_RUN", raising=False)
     monkeypatch.delenv("AGENTKIT_PROJECT", raising=False)

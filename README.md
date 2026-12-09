@@ -56,7 +56,8 @@ Installation has two parts.
 ```bash
 git clone <agent-kit-repo> /opt/src/agent-kit     # any location; it is only read during install
 cd /opt/src/agent-kit
-sudo ./install.sh --system --agent-user agent --deploy-user deploy --project /srv/myapp
+sudo ./install.sh --system --agent-user agent --deploy-user deploy --project /srv/myapp \
+  --remote-url git@gitlab.example.com:group/myapp.git
 ```
 
 | Step | Result |
@@ -64,14 +65,14 @@ sudo ./install.sh --system --agent-user agent --deploy-user deploy --project /sr
 | venv | `/opt/agentkit`, built with `uv venv` + `uv pip install <kit>` (not editable), `chown -R root:root`, `chmod -R go-w` |
 | entry points | `agentctl agentkit-orchestrate agentkit-validate agentkit-deploy agentkit-infra-check agentkit-summary agentkit-statusline agentkit-guard agentkit-askpass`, symlinked into `/usr/local/bin` |
 | deploy user | system user `deploy` (home `/home/deploy`, 0700), created if missing |
-| `/etc/agentkit/deploy.yaml` | `root:root 0644`, with `project_root: /srv/myapp` and `verify_remote: false` (only with `--project`) |
-| `/etc/sudoers.d/agentkit` | `root:root 0440`, checked with `visudo -cf` before it is installed (line in [9](#9-security-model)) |
-| `/srv/myapp/.agents/deploy-results/` | owned by `deploy`, 0755. Deploy records and deploy logs go here |
-| read access for `deploy` | `setfacl -R -m u:deploy:rX` on the project, plus default ACLs on its directories so new files inherit the access. Parent directories get `u:deploy:--x` when needed. Without `setfacl`, the script prints the group-based alternative |
-| git | `git config --system --add safe.directory /srv/myapp`, because the deploy user runs git in a repository it does not own |
+| `/etc/agentkit/deploy.yaml` | `root:root 0644`, with `project_root: /srv/myapp`, `remote_url: <--remote-url>` and `state_dir: /var/lib/agentkit/myapp` (only with `--project`; `--remote-url` is then required) |
+| `/etc/sudoers.d/agentkit` | `root:root 0440`, checked with `visudo -cf` before it is installed (lines in [9](#9-security-model)) |
+| `/var/lib/agentkit/myapp/` | the deploy state dir, owned by `deploy`, 0755: deploy records, deploy logs, the bare git mirror `mirror.git` and the staged artifact copies `artifacts/<version>/` |
+| read access for `deploy` | `setfacl -R -m u:deploy:rX` on the project (for `.agents/artifacts/` and `pipeline.db`), plus default ACLs on its directories so new files inherit the access. Parent directories get `u:deploy:--x` when needed. Without `setfacl`, the script prints the group-based alternative |
+| git | no `safe.directory`: the deploy user never runs git in the project. A stale entry from older versions is removed |
 
 `--agent-user` defaults to `$SUDO_USER`. Re-running the command is safe. It refreshes the venv, keeps a
-`verify_remote: true` that you enabled by hand, and skips steps that are already done. To update the
+`token_file:` line that you added by hand, and skips steps that are already done. To update the
 tool, `git pull` the kit and run the same command again.
 
 After the system part, **as the deploy user**:
@@ -83,6 +84,14 @@ printf '%s\n' "$(openssl rand -base64 32)" > ~/.vault-pass && chmod 0600 ~/.vaul
 ```
 
 Set `deploy.vault_password_file: /home/deploy/.vault-pass` in the profile.
+
+The deploy user also needs **read access to the remote** (`remote_url`), because it keeps its own mirror:
+
+- SSH remote: add a read-only deploy key (`~/.ssh/id_ed25519.pub` of `deploy`, or a separate key) to the
+  GitLab project and accept the host key once (`sudo -iu deploy ssh -T git@gitlab.example.com`).
+- HTTPS remote: put a read-only token (`read_repository`) in a file owned by `deploy` (mode 0600) and add
+  `token_file: /home/deploy/.gitlab-read-token` to `/etc/agentkit/deploy.yaml`. `agentkit-deploy` reads
+  it and hands it to git through `agentkit-askpass`.
 
 ### 2b. Project part (as the agent OS user)
 
@@ -291,14 +300,23 @@ Why there is no GitLab CI:
 
 **`agentkit-deploy` guarantees:**
 
-- Under sudo, the project root comes only from `/etc/agentkit/deploy.yaml`.
-- The profile, playbooks and inventories are read from the **release tag** (`git archive` into a temp
-  directory), never from the working tree.
+- Under sudo, the project root, remote URL and state dir come only from `/etc/agentkit/deploy.yaml`.
+- Every git read goes to the deploy-owned **mirror** (`<state_dir>/mirror.git`, cloned and fetched from
+  `remote_url` by `agentkit-deploy` itself, with system/global git config disabled). The profile,
+  playbooks and inventories come from the **release tag** in the mirror (`git archive` into a temp
+  directory); vault files and approvals come from the default branch in the mirror. The project's
+  `.git` (local tags, branches, config) is never used.
 - The `ansible-playbook` argv is built inside the tool, with only `--extra-vars app_version=...` and
-  `artifact_dir=...`.
-- The artifact is verified against its manifest before every run.
-- `run` for production re-checks the approval file and its commit authors.
-- Production must get a version that was deployed successfully to staging.
+  `artifact_dir=...`. Ansible, `ansible-galaxy` and smoke checks run in a temp directory with an
+  environment built from scratch (`PATH`, `HOME`, `LANG` and the `ANSIBLE_*` variables the tool sets);
+  `ANSIBLE_CONFIG` is always the tag's `ansible.cfg` (or `/dev/null`).
+- The first deploy of a version, which must go to an `approval: auto` environment, copies
+  `.agents/artifacts/<version>/` into `<state_dir>/artifacts/<version>/` without following symlinks
+  (symlinks and special files are refused), verifies the **copy** against the build's manifest checksum
+  and deploys the copy. Every later deploy of that version (production, rollbacks) uses that copy as-is,
+  re-verified, never re-copied: production gets exactly the bytes staging got.
+- `run` for production re-checks the approval file and its commit authors, requires a successful deploy
+  of the version to an `approval: auto` environment, and refuses when no staged copy exists.
 - `rollback` redeploys the previous successful version with that version's own `rollback.yml`.
 - `provision` (run only by you through `agentctl provision`) accepts only refs on the default branch.
 
@@ -439,6 +457,11 @@ general sudo rights, or you run them as the deploy user. The agent user's sudoer
 agent ALL=(deploy) NOPASSWD: /usr/local/bin/agentkit-deploy check *, /usr/local/bin/agentkit-deploy run *, /usr/local/bin/agentkit-deploy smoke *, /usr/local/bin/agentkit-deploy rollback *
 ```
 
+```
+Defaults!/usr/local/bin/agentkit-deploy env_reset, !env_keep, secure_path="/usr/local/bin:/usr/bin:/bin"
+Defaults:agent !setenv
+```
+
 The deployer agent calls exactly `sudo -n -u deploy /usr/local/bin/agentkit-deploy <subcommand> <env>
 [<version>]`. In sudoers, `*` also matches extra arguments. `agentkit-deploy` rejects them itself
 (argparse, plus strict env and version patterns), so the binary is the real boundary, not the sudoers
@@ -450,12 +473,12 @@ pattern.
 |---|---|---|
 | `/opt/agentkit`, `/opt/agentkit-python` | `root:root`, `go-w` | the agent can't modify the deploy tool |
 | `/usr/local/bin/agentkit-*`, `agentctl` | root-owned symlinks into the venv | — |
-| `/etc/agentkit/deploy.yaml` | `root:root 0644` | pins `project_root` (and `verify_remote`) for sudo runs. cwd and env are ignored under sudo |
+| `/etc/agentkit/deploy.yaml` | `root:root 0644` | pins `project_root`, `remote_url`, `state_dir` (and optional `token_file`) for sudo runs. cwd and env are ignored under sudo |
 | `/etc/agentkit/agent.env` | `root:agent 0640` | tokens and webhooks for cron. Readable by the agent user, not writable by it |
 | `/etc/sudoers.d/agentkit` | `root:root 0440` | — |
 | `/home/deploy` | `deploy 0700` | SSH key, vault password. Agents are also blocked from it by the guard and deny rules |
-| `<project>/.agents/deploy-results/` | `deploy 0755` | deploy records (rollback history, staged manifest pins) and deploy logs, written only by the deploy user. The orchestrator reads them into SQLite |
-| `<project>` | agent user, plus ACL `u:deploy:rX` | the deploy user reads the git repository, artifacts and `pipeline.db` |
+| `/var/lib/agentkit/<project>/` | `deploy 0755`, files 0644 | the deploy state dir: deploy records (rollback history), deploy logs, `mirror.git`, and the staged artifact copies with their pinned manifest checksums. Written only by the deploy user; the orchestrator and `agentctl` read the records into SQLite |
+| `<project>` | agent user, plus ACL `u:deploy:rX` | the deploy user reads only `.agents/artifacts/` (copied, then verified) and `pipeline.db` (the build's checksum) |
 
 **Defense in depth inside Claude Code** (useful, but **not** a security boundary):
 
@@ -471,8 +494,10 @@ pattern.
      po and architect write only `specs/`. Nobody else touches `playbook_dir/`. The deployer writes only
      `.agents/reports/`.
    - **Bash:** each role has its own command allowlist (profile commands, git without
-     push/tag/config/remote/worktree, and basic tools). The deployer may run only the exact sudo form
-     above. Command substitution is blocked for infra, deployer and release-manager.
+     push/tag/config/remote/worktree and without global options such as `-C`/`-c`/`--git-dir` (only
+     `--no-pager`), and basic tools). Output redirections are checked like writes. Paths inside `.git`
+     and under `/proc` are blocked for every tool. The deployer may run only the exact sudo form above.
+     Command substitution is blocked for infra, deployer and release-manager.
    - **Fails closed:** any error in the hook blocks the call.
    - **Human sessions:** with no `AGENTKIT_ROLE` set, the hook allows everything and only the deny rules
      apply.
@@ -484,22 +509,28 @@ tag protection.
 
 **Residual risks** (know them, then decide):
 
-- **The agent OS user owns the git repository, the artifacts and `.agents/`.** It could rewrite local
-  refs or tags, swap an artifact before its first deploy, or rename the deploy-owned `deploy-results/`
-  directory, because it owns the parent directory. Mitigations:
-  - Set `verify_remote: true` in `/etc/agentkit/deploy.yaml`. `agentkit-deploy` then checks that the
-    local tag and default branch match `origin` (`git ls-remote`). The deploy user needs read access to
-    the remote for this, e.g. a read-only deploy key in `/home/deploy/.ssh`.
-  - After the first successful deploy, the manifest checksum is pinned by a deploy-owned record, and
-    production must match what staging got.
-- **Agent processes get a scrubbed environment.** `run_agent()` removes every variable whose name
-  contains TOKEN, WEBHOOK, SECRET, PASSWORD, API_KEY or PRIVATE_KEY (plus names listed in
-  `AGENTKIT_SCRUB_ENV`), keeping only Claude Code's own auth (`ANTHROPIC_API_KEY`,
-  `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`). The token still lives in the orchestrator's process
-  and the orchestrator runs as the agent OS user, so the env file cron sources (mode 0600) is readable
-  by that user. The guard hook and deny rules block agents from reading `.env*`/secret files, but that
-  is not an OS boundary, so keep the token's power small: Developer role, protected branches and tags,
-  an expiry date. Use a separate Maintainer token for tagging only if the agents can't read it.
+- **The build runs as the agent OS user.** The agent can swap `.agents/artifacts/<version>` and its
+  SQLite checksum **before the first deploy**. `agentkit-deploy` copies and pins whatever passes that
+  check on the first (staging) deploy, and production then gets exactly those bytes. So artifact
+  integrity is anchored at **your staging review**: approve production only for what you checked on
+  staging. Commit approvals only after looking at staging, never ahead of time.
+- **The agent OS user owns the project, including `.git` and `.agents/`.** `agentkit-deploy` no longer
+  trusts anything in it except the artifact bytes it copies and verifies (see above): refs, tags, the
+  approval history and git config come from the deploy-owned mirror, and deploy records live in the
+  deploy-owned state dir. A compromised remote (or a GitLab account with push rights to protected
+  branches/tags) is out of scope; protect branches and tags.
+- **The guard is not a sandbox.** It parses command text, and a determined model can find shell forms
+  it does not anticipate (globs, interpreters, aliases). Its job is to stop mistakes; the OS users,
+  sudoers rule, root-owned tool and the checks in `agentkit-deploy` are the boundary.
+- **Agent processes get a scrubbed environment, but the orchestrator's does not.** `run_agent()` removes
+  every variable whose name contains TOKEN, WEBHOOK, SECRET, PASSWORD, PASSWD, API_KEY, PRIVATE_KEY or
+  CREDENTIAL, names with a `PAT`/`AUTH`/`OAUTH` part, `GLAB_*`, `*_URL` values pointing at Discord, plus
+  the profile's `gitlab.token_env` and Discord webhook variables (`AGENTKIT_SCRUB_ENV`), keeping only
+  Claude Code's own auth (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`). The
+  orchestrator itself holds the GitLab token and runs as the **same OS user** as the agents, so an
+  agent that escapes the guard can read it from `/proc/<pid>/environ` or from the env file cron
+  sources. Keep the token's power small (Developer role, protected branches and tags, an expiry date).
+  Future hardening: run the agents under a separate OS user from the orchestrator.
 - **The profile commands are run via `bash -c`,** by the gate and the build, as the agent user. They are
   human-owned config, so review profile changes in agent MRs.
 
@@ -599,11 +630,12 @@ each role. Run `agentctl pm` to see it.
 | Agent run blocked with `agentkit-guard: blocked for role ...` | The guard rule is in the message. Add the tool to the profile's `stack.commands` (the developer and qa allowlist is built from their first words), or check the role's write scope |
 | `sudo: a password is required` (deployer) | `/etc/sudoers.d/agentkit` is missing or names another user. Run `sudo -l -U agent`. The guard requires the exact form `sudo -n -u deploy /usr/local/bin/agentkit-deploy ...` |
 | `agentkit-deploy: /etc/agentkit/deploy.yaml is required when running through sudo` | Re-run `install.sh --system --project <path>` |
-| `agentkit-deploy: ... dubious ownership` | Missing `safe.directory`. Re-run the system install |
+| `agentkit-deploy: cannot sync the deploy mirror of ...` | The deploy user can't read `remote_url`. Check its deploy key / known_hosts (`sudo -iu deploy git ls-remote <url>`) or `token_file` |
 | `no built artifact recorded for version` (as deploy) | The deploy user can't read `.agents/state/pipeline.db`. Check the ACLs (`getfacl`). SQLite in WAL mode opened read-only also needs the `-wal`/`-shm` files to exist and be readable, which they are while the orchestrator holds the database open |
-| `artifact verification failed` | Something changed `.agents/artifacts/<version>`. Investigate before you rebuild. Never "fix" the manifest |
+| `artifact verification failed` / `symlink or special file` | Something changed `.agents/artifacts/<version>` (or the build produced a symlink). Investigate before you rebuild. Never "fix" the manifest |
 | Release stuck at `built` | Missing secrets or provisioning needed. Follow the commands in the `needs_human` message (`agentctl secrets set`, `agentctl provision`) |
-| `X differs from origin` | `verify_remote: true` found a local tag or branch that differs from the remote. Fetch and investigate, because this is exactly what it should catch |
+| `tag vX not found on the remote` | The tag exists only locally. Push it (`agentctl release tag` does) |
+| `... deploys only the artifact copy staged by an earlier successful deploy ...` | Production was requested for a version that never went through an `approval: auto` environment. Deploy to staging first |
 | A blocked task doesn't resume | The backlog edit must land on the **default branch** in a commit not authored by `git.agent_email`, and `workflow.auto_resume_on_backlog_edit` must be true. Otherwise run `agentctl resume <id>` |
 | An MR that can't be merged with "Pipelines must succeed" | It has no pipeline. Run `agentctl gate <ref>` (see 10) |
 | `install.sh`: `... is not valid JSON` | Fix `.claude/settings.json` by hand, then re-run |
@@ -613,7 +645,7 @@ Logs:
 - `.agents/logs/agentkit.log` (JSON lines)
 - per-agent `.jsonl` streams
 - `gate-*.log`, `build-*.log`
-- `.agents/deploy-results/logs/deploy-*.log`, with secrets masked
+- `<state_dir>/logs/deploy-*.log` (`/var/lib/agentkit/<project>/logs/`), with secrets masked
 
 ## 14. Differences from the original specification
 
@@ -625,7 +657,7 @@ Logs:
 | `api_retry` → `retry_after` | the field is `retry_delay_ms`. `pause_until = now + retry_delay_ms` |
 | statusline gives usage headless | not invoked in `-p` (verified). Hence `budget.usage_source`, default `none` |
 | release-manager runs `glab mr create` | no agent gets `glab`. The orchestrator opens every MR over REST |
-| deploy history in SQLite | the deploy user can't trust files the agent writes. `agentkit-deploy` writes `.agents/deploy-results/` (deploy-owned) and the orchestrator ingests it |
+| deploy history in SQLite | the deploy user can't trust files the agent writes. `agentkit-deploy` writes its own state dir (`/var/lib/agentkit/<project>/`) and the orchestrator ingests it |
 | project root of `agentkit-deploy` | pinned in root-owned `/etc/agentkit/deploy.yaml` under sudo |
 | `secrets check` reads the vault | the agent user can't decrypt it. `agentctl secrets set` maintains a names-only `vault.index` |
 | infra bootstrap from the skill | `agentctl infra-bootstrap` (the skill can't run the agent or push itself) |

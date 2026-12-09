@@ -100,6 +100,10 @@ FORBIDDEN_EXECUTABLES = frozenset(
 )
 TEST_DIR_NAMES = frozenset({"test", "tests", "e2e", "__tests__", "spec", "integration", "playwright", "cypress"})
 TEST_FILE_RE = re.compile(r"(\.|_|-)(test|spec|e2e)\.[^/]+$|^test_[^/]+$")
+REDIRECT_RE = re.compile(r"^(?:\d+|&)?(>>|>\||>)(.*)$")
+FD_DUP_RE = re.compile(r"\d*>&(?:\d+|-)(?=\s|$)")
+HARMLESS_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+GIT_ALLOWED_GLOBAL_OPTIONS = frozenset({"--no-pager"})
 SECRET_FILE_RE = re.compile(r"(^|/)(\.env[^/]*|vault\.yml|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx))$")
 
 
@@ -157,6 +161,10 @@ def protected_path_reason(ctx: Context, path: Path) -> str:
             return f"{internal}/ is orchestrator-only"
     if ctx.vault_password_file and path == Path(ctx.vault_password_file).resolve():
         return "the vault password file is off limits"
+    if ".git" in path.parts:
+        return "git internals (.git) are off limits; use git commands"
+    if _under(_rel(Path("/proc"), path), "."):
+        return "/proc is off limits"
     if _under(_rel(Path("/home") / ctx.deploy_os_user, path), "."):
         return "the deploy user's home directory is off limits"
     if SECRET_FILE_RE.search(path.as_posix()):
@@ -210,7 +218,7 @@ def check_read(ctx: Context, raw: str) -> Verdict:
 
 def split_segments(command: str) -> list[list[str]]:
     segments: list[list[str]] = []
-    for chunk in SEGMENT_SPLIT.split(command):
+    for chunk in SEGMENT_SPLIT.split(FD_DUP_RE.sub(" ", command)):
         if not chunk.strip():
             continue
         try:
@@ -228,6 +236,36 @@ def _strip_env_assignments(tokens: list[str]) -> list[str]:
     return tokens[index:]
 
 
+def split_redirections(tokens: list[str]) -> tuple[list[str], list[str]]:
+    """Separate output redirections (`>f`, `> f`, `2>>f`, `&>f`) from the command's own arguments."""
+    args: list[str] = []
+    targets: list[str] = []
+    pending = False
+    for token in tokens:
+        if pending:
+            targets.append(token)
+            pending = False
+            continue
+        match = REDIRECT_RE.match(token)
+        if match is None:
+            args.append(token)
+        elif match.group(2):
+            targets.append(match.group(2))
+        else:
+            pending = True
+    if pending:
+        targets.append("")
+    return args, targets
+
+
+def check_redirect(ctx: Context, target: str) -> Verdict:
+    if not target:
+        return deny("redirection without a target")
+    if target in HARMLESS_WRITE_TARGETS:
+        return OK
+    return check_write(ctx, target)
+
+
 def check_bash(ctx: Context, command: str) -> Verdict:
     if ctx.role in ("po", "architect"):
         return deny(f"{ctx.role} has no shell access")
@@ -240,9 +278,10 @@ def check_bash(ctx: Context, command: str) -> Verdict:
     if not segments:
         return deny("empty command")
     for tokens in segments:
-        verdict = _check_segment(ctx, tokens)
-        if not verdict.allowed:
-            return verdict
+        args, targets = split_redirections(tokens)
+        for verdict in (*(check_redirect(ctx, t) for t in targets), _check_segment(ctx, args)):
+            if not verdict.allowed:
+                return verdict
     return OK
 
 
@@ -297,10 +336,20 @@ GIT_FORBIDDEN = frozenset(
 )
 
 
+def git_subcommand(tokens: list[str]) -> tuple[str, str]:
+    """(subcommand, first disallowed global option or '')."""
+    for token in tokens[1:]:
+        if not token.startswith("-"):
+            return token, ""
+        if token not in GIT_ALLOWED_GLOBAL_OPTIONS:
+            return "", token
+    return "", ""
+
+
 def _check_git(tokens: list[str]) -> Verdict:
-    sub = next((t for t in tokens[1:] if not t.startswith("-")), "")
-    if any(t.startswith("-c") or t.startswith("--git-dir") or t.startswith("--work-tree") for t in tokens[1:3]):
-        return deny("git global options are not allowed")
+    sub, bad_option = git_subcommand(tokens)
+    if bad_option:
+        return deny(f"git global option {bad_option} is not allowed (only --no-pager)")
     if sub in GIT_FORBIDDEN:
         return deny(f"git {sub} is reserved for the orchestrator or the human")
     if sub == "branch" and any(t in ("-D", "-d", "-m", "-M", "--delete", "--move") for t in tokens):

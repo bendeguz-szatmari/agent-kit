@@ -71,6 +71,7 @@ class SubprocessRunner:
 
     dry_run: bool = False
     executed: list[tuple[str, ...]] = field(default_factory=list)
+    inherit_env: bool = True  # False: the child gets exactly `env` (agentkit-deploy builds it from scratch)
 
     def run(
         self,
@@ -92,7 +93,7 @@ class SubprocessRunner:
             completed = subprocess.run(
                 args,
                 cwd=cwd,
-                env=merged_env(env),
+                env=merged_env(env) if self.inherit_env else dict(env or {}),
                 input=stdin,
                 capture_output=True,
                 text=True,

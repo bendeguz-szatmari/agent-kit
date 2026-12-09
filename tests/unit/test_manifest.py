@@ -82,3 +82,24 @@ def test_missing_manifest_or_checksum_is_refused(tmp_path: Path) -> None:
     assert not verify_artifact(tmp_path, "x", VERSION).ok
     make_artifact(tmp_path)
     assert not verify_artifact(tmp_path, "", VERSION).ok
+
+
+def test_symlink_in_artifact_is_reported(tmp_path: Path) -> None:
+    sha = make_artifact(tmp_path)
+    (tmp_path / "lib" / "key").symlink_to("/etc/hostname")
+
+    result = verify_artifact(tmp_path, sha, VERSION)
+
+    assert not result.ok
+    assert "symlink or special file: lib/key" in result.problems
+
+
+def test_fifo_in_artifact_is_reported(tmp_path: Path) -> None:
+    import os
+
+    sha = make_artifact(tmp_path)
+    os.mkfifo(tmp_path / "pipe")
+
+    result = verify_artifact(tmp_path, sha, VERSION)
+
+    assert result.problems == ("symlink or special file: pipe",)

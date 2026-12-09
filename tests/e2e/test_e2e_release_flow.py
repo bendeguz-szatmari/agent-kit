@@ -10,8 +10,8 @@ import pytest
 from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, git, real_deploy, task_md
 
 from agentkit import db
-from agentkit.deploy import DeployConfig, Deployer, DeployError
-from agentkit.procs import SubprocessRunner
+from agentkit.deploy import DeployError, session
+from agentkit.deploystate import dev_config
 from agentkit.secrets import provision_fingerprint
 
 pytestmark = pytest.mark.e2e
@@ -96,8 +96,8 @@ def test_release_flow_same_artifact_on_staging_and_production(
     assert project.run() == 0
     assert project.release(VERSION).step == "awaiting_production"
     assert [c.role for c in project.agents.calls].count("deployer") == 1
-    with pytest.raises(DeployError, match="not approved"):
-        Deployer(DeployConfig(project.root), SubprocessRunner()).deploy("production", VERSION, check=False)
+    with pytest.raises(DeployError, match="not approved"), session(dev_config(project.root)) as deployer:
+        deployer.deploy("production", VERSION, check=False)
 
     # Act: `agentctl approve-production` (human commit on main), next run deploys production
     assert agentctl(project, "approve-production", VERSION, "--yes") == 0

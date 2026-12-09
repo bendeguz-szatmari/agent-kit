@@ -6,12 +6,13 @@ Every step is idempotent and checkpointed in SQLite, so a killed run resumes fro
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agentkit import db
-from agentkit.agents import AgentRequest, AgentResult
+from agentkit.agents import SCRUB_EXTRA_ENV, AgentRequest, AgentResult
 from agentkit.backlog import TASK_ID_RE, Status, Task, TaskType
 from agentkit.context import Ctx
 from agentkit.gitlab import file_web_url
@@ -19,6 +20,7 @@ from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.mrdesc import task_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision
+from agentkit.profile import Profile
 
 log = logging.getLogger(__name__)
 SELECT_PREFIX = "select-"
@@ -61,6 +63,13 @@ def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
     )
 
 
+def scrub_names(profile: Profile, existing: str = "") -> str:
+    """Env var names the profile points at for credentials, merged with an existing scrub list."""
+    discord = profile.notifications.discord
+    names = [*existing.split(","), profile.gitlab.token_env, discord.alerts_webhook_env, discord.log_webhook_env]
+    return ",".join(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+
 def run_role(
     ctx: Ctx, decision: Decision, role: str, task_id: str, worktree: Path, extra: str = ""
 ) -> AgentResult:
@@ -73,6 +82,7 @@ def run_role(
         "AGENTKIT_PROJECT": str(ctx.paths.root),
         "AGENTKIT_WORKTREE": str(worktree),
         "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR": "1",
+        SCRUB_EXTRA_ENV: scrub_names(ctx.profile, os.environ.get(SCRUB_EXTRA_ENV, "")),
         **ctx.identity.env(),
     }
     request = AgentRequest(

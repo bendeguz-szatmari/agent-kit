@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,18 @@ def hash_tree(root: Path) -> dict[str, str]:
         for p in sorted(root.rglob("*"))
         if p.is_file() and not p.is_symlink() and p.relative_to(root).as_posix() != MANIFEST
     }
+
+
+def irregular_entries(root: Path) -> list[str]:
+    """Relative paths under root that are symlinks or neither regular files nor directories."""
+    found: list[str] = []
+    for current, dirs, files in os.walk(root, followlinks=False):
+        for name in (*dirs, *files):
+            path = Path(current) / name
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode) or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                found.append(path.relative_to(root).as_posix())
+    return sorted(found)
 
 
 def build_manifest(
@@ -65,6 +79,11 @@ class Verification:
 
 def verify_artifact(artifact_dir: Path, expected_manifest_sha: str, version: str) -> Verification:
     """Refuse if the manifest changed, any file was added/removed/modified, or the version differs."""
+    if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+        return Verification(False, (f"{artifact_dir} is not a directory",))
+    irregular = [f"symlink or special file: {name}" for name in irregular_entries(artifact_dir)]
+    if irregular:
+        return Verification(False, tuple(irregular))
     manifest_file = artifact_dir / MANIFEST
     if not manifest_file.is_file():
         return Verification(False, (f"no manifest in {artifact_dir}",))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from agentkit.agents import (
     AgentRequest,
@@ -143,3 +144,33 @@ def test_scrub_env_removes_gitlab_token_and_webhooks_but_keeps_claude_auth() -> 
     result = scrub_env(env)
 
     assert set(result) == {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "PATH", "AGENTKIT_SCRUB_ENV"}
+
+
+def test_scrub_env_extended_denylist_keeps_path_identity_and_claude_auth() -> None:
+    from agentkit.agents import scrub_env
+
+    env = {
+        "GITLAB_PAT": "glpat-x",
+        "MY_CREDENTIALS_FILE": "/c",
+        "GLAB_HOST": "gitlab.example.com",
+        "NPM_AUTH": "a",
+        "SSH_AUTH_SOCK": "/tmp/agent",
+        "ALERTS_URL": "https://discord.com/api/webhooks/1/x",
+        "DOCS_URL": "https://example.com",
+        "PATH": "/usr/bin",
+        "GIT_AUTHOR_EMAIL": "agent@example.com",
+        "ANTHROPIC_AUTH_TOKEN": "t",
+    }
+
+    assert set(scrub_env(env)) == {"DOCS_URL", "PATH", "GIT_AUTHOR_EMAIL", "ANTHROPIC_AUTH_TOKEN"}
+
+
+def test_scrub_names_lists_profile_credential_envs(profile_raw: dict[str, Any]) -> None:
+    from agentkit.profile import parse_profile
+    from agentkit.taskflow import scrub_names
+
+    profile_raw["gitlab"]["token_env"] = "MY_GL"
+    profile_raw["notifications"]["discord"]["alerts_webhook_env"] = "ALERTS"
+    names = scrub_names(parse_profile(profile_raw), "EXISTING, MY_GL")
+
+    assert names.split(",") == ["EXISTING", "MY_GL", "ALERTS", "DISCORD_WEBHOOK_LOG"]

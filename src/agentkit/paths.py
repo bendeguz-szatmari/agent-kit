@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentkit.deploystate import results_dir
+
 PROJECT_ENV = "AGENTKIT_PROJECT"
 
 
@@ -73,7 +75,9 @@ class ProjectPaths:
 
     @property
     def deploy_results(self) -> Path:
-        return self.agents_dir / "deploy-results"
+        """Deploy records written by agentkit-deploy (its state dir from /etc/agentkit/deploy.yaml when
+        that file pins this project, else `.agents/deploy-results`). Read-only for the orchestrator."""
+        return results_dir(self.root)
 
     @property
     def backlog(self) -> Path:

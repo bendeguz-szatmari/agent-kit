@@ -125,6 +125,23 @@ def test_deployer_variants_are_blocked(project: Path, command: str) -> None:
         "FOO=1 git push",
         "ls && git push",
         "sudo ls",
+        "git -C . push origin HEAD",
+        "git -c core.fsmonitor=/tmp/x status",
+        "git --git-dir=.git log",
+        "git --work-tree=/ status",
+        "git --exec-path=/tmp log",
+        "git --namespace=x log",
+        "echo x > .git/config",
+        "echo x >.git/config",
+        "echo x >> .git/hooks/pre-commit",
+        "echo x 2>../../state/pipeline.db",
+        "echo x &> /tmp/outside",
+        "echo x > /tmp/outside",
+        "cat .git/config",
+        "cat /proc/1/environ",
+        "cat /proc/self/environ",
+        "ls /proc",
+        "echo x >",
     ],
 )
 def test_dangerous_commands_are_blocked_for_developer(project: Path, command: str) -> None:
@@ -138,6 +155,25 @@ def test_profile_command_heads_and_basic_tools_allowed_for_developer(project: Pa
     assert bash(ctx, "npm run lint && git status")
     assert bash(ctx, "ls -la | grep src")
     assert not bash(ctx, "make all")
+
+
+def test_harmless_redirections_and_git_no_pager_are_allowed(project: Path) -> None:
+    ctx = ctx_for(project, "developer")
+
+    assert bash(ctx, "git --no-pager log -1")
+    assert bash(ctx, "ls > listing.txt 2>&1")
+    assert bash(ctx, "ls 2>/dev/null")
+    assert bash(ctx, "echo hi >> notes/out.txt")
+    assert bash(ctx, "cat .gitignore")
+
+
+def test_git_internals_and_proc_are_off_limits_for_read_and_write_tools(project: Path) -> None:
+    ctx = ctx_for(project, "developer")
+
+    assert not write(ctx, project / ".git" / "config")
+    assert not write(ctx, ctx.worktree / ".git")
+    assert not evaluate(ctx, "Read", {"file_path": str(project / ".git" / "config")}).allowed
+    assert not evaluate(ctx, "Read", {"file_path": "/proc/1/environ"}).allowed
 
 
 def test_main_without_role_allows(monkeypatch: pytest.MonkeyPatch) -> None:

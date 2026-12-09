@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # agent-kit installer.
 #
-#   sudo ./install.sh --system [--deploy-user deploy] [--agent-user <user>] [--project <path>]
+#   sudo ./install.sh --system [--deploy-user deploy] [--agent-user <user>]
+#                         [--project <path> --remote-url <git-url>]
 #       Root part, once per server: root-owned venv in /opt/agentkit, entry points in /usr/local/bin,
-#       deploy OS user, /etc/agentkit/deploy.yaml, /etc/sudoers.d/agentkit, deploy-results dir + read
-#       access for the deploy user, git safe.directory.
+#       deploy OS user, /etc/agentkit/deploy.yaml, /etc/sudoers.d/agentkit, the deploy-owned state dir
+#       (/var/lib/agentkit/<project>) and read access to the project for the deploy user.
 #
 #   ./install.sh [--force] <project-path>
 #       Project part, as the agent OS user: agents, skill, settings merge, profile/domain templates,
@@ -21,6 +22,8 @@ readonly PYTHON_DIR="/opt/agentkit-python"
 readonly BIN_DIR="/usr/local/bin"
 readonly CONFIG_DIR="/etc/agentkit"
 readonly SUDOERS_FILE="/etc/sudoers.d/agentkit"
+readonly STATE_ROOT="/var/lib/agentkit"
+readonly SAFE_PATH="/usr/local/bin:/usr/bin:/bin"
 readonly MIN_PYTHON_MINOR=11
 readonly ENTRY_POINTS=(
   agentctl agentkit-orchestrate agentkit-validate agentkit-deploy agentkit-infra-check
@@ -36,6 +39,8 @@ SYSTEM=0
 DEPLOY_USER="deploy"
 AGENT_USER="${SUDO_USER:-}"
 PROJECT=""
+REMOTE_URL=""
+STATE_DIR=""
 
 log() { printf '%s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -47,7 +52,8 @@ die() {
 usage() {
   cat <<'EOF'
 Usage:
-  sudo ./install.sh --system [--deploy-user deploy] [--agent-user <user>] [--project <path>]
+  sudo ./install.sh --system [--deploy-user deploy] [--agent-user <user>]
+                    [--project <path> --remote-url <git-url>]
   ./install.sh [--force] <project-path>
 EOF
 }
@@ -60,6 +66,7 @@ parse_args() {
       --deploy-user) DEPLOY_USER="${2:?--deploy-user needs a value}"; shift ;;
       --agent-user) AGENT_USER="${2:?--agent-user needs a value}"; shift ;;
       --project) PROJECT="${2:?--project needs a value}"; shift ;;
+      --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
       -*) usage >&2; die "unknown option: $1" ;;
       *) [[ -z "$PROJECT" ]] || die "only one project path allowed"; PROJECT="$1" ;;
@@ -133,21 +140,28 @@ ensure_deploy_user() {
   log "created deploy user: $DEPLOY_USER (home /home/$DEPLOY_USER, 0700)"
 }
 
+valid_remote_url() { [[ "$1" =~ ^[A-Za-z0-9@:/._~+-]+$ && "$1" != -* ]]; }
+
+# Keep a hand-added token_file line (HTTPS remotes) when rewriting the generated config.
+existing_token_line() {
+  [[ -f "$CONFIG_DIR/deploy.yaml" ]] || return 0
+  grep -E '^token_file: ' "$CONFIG_DIR/deploy.yaml" || true
+}
+
 write_deploy_config() {
-  local tmp
+  local tmp token_line
   install -d -o root -g root -m 0755 "$CONFIG_DIR"
+  token_line="$(existing_token_line)"
   tmp="$(mktemp)"
-  printf 'project_root: %s\nverify_remote: false\n' "$PROJECT" >"$tmp"
+  printf 'project_root: %s\nremote_url: %s\nstate_dir: %s\n' "$PROJECT" "$REMOTE_URL" "$STATE_DIR" >"$tmp"
+  [[ -z "$token_line" ]] || printf '%s\n' "$token_line" >>"$tmp"
   if [[ -f "$CONFIG_DIR/deploy.yaml" ]] && cmp -s "$tmp" "$CONFIG_DIR/deploy.yaml"; then
     rm -f "$tmp"
-  elif [[ -f "$CONFIG_DIR/deploy.yaml" ]] && grep -q '^verify_remote: true' "$CONFIG_DIR/deploy.yaml" \
-    && grep -qxF "project_root: $PROJECT" "$CONFIG_DIR/deploy.yaml"; then
-    rm -f "$tmp" # keep a hand-enabled verify_remote
   else
     install -o root -g root -m 0644 "$tmp" "$CONFIG_DIR/deploy.yaml"
     rm -f "$tmp"
   fi
-  log "deploy config: $CONFIG_DIR/deploy.yaml (project_root: $PROJECT)"
+  log "deploy config: $CONFIG_DIR/deploy.yaml (project_root: $PROJECT, remote_url: $REMOTE_URL)"
 }
 
 write_sudoers() {
@@ -155,6 +169,9 @@ write_sudoers() {
   tmp="$(mktemp)"
   {
     printf '# agent-kit: the agent OS user may run only the deploy subcommands as the deploy user.\n'
+    printf '# agentkit-deploy gets a reset environment; the agent may not pass variables through sudo.\n'
+    printf 'Defaults!%s env_reset, !env_keep, secure_path="%s"\n' "$bin" "$SAFE_PATH"
+    printf 'Defaults:%s !setenv\n' "$AGENT_USER"
     printf '%s ALL=(%s) NOPASSWD: %s check *, %s run *, %s smoke *, %s rollback *\n' \
       "$AGENT_USER" "$DEPLOY_USER" "$bin" "$bin" "$bin" "$bin"
   } >"$tmp"
@@ -164,13 +181,12 @@ write_sudoers() {
   log "sudoers: $SUDOERS_FILE (0440): $AGENT_USER -> ($DEPLOY_USER) agentkit-deploy check|run|smoke|rollback"
 }
 
-prepare_deploy_results() {
-  local agents_dir="$PROJECT/.agents"
-  if [[ ! -d "$agents_dir" ]]; then
-    install -d -o "$AGENT_USER" -g "$(id -gn "$AGENT_USER")" -m 0755 "$agents_dir"
-  fi
-  install -d -o "$DEPLOY_USER" -g "$(id -gn "$DEPLOY_USER")" -m 0755 "$agents_dir/deploy-results"
-  log "deploy results: $agents_dir/deploy-results (owner $DEPLOY_USER, 0755)"
+# Deploy-owned state: records, logs, the git mirror and staged artifact copies. Readable by the agent
+# user (the orchestrator ingests the records), writable only by the deploy user.
+prepare_state_dir() {
+  install -d -o root -g root -m 0755 "$STATE_ROOT"
+  install -d -o "$DEPLOY_USER" -g "$(id -gn "$DEPLOY_USER")" -m 0755 "$STATE_DIR"
+  log "deploy state: $STATE_DIR (owner $DEPLOY_USER, 0755)"
 }
 
 grant_traverse_on_ancestors() {
@@ -199,13 +215,12 @@ grant_project_read() {
   log "acl: $DEPLOY_USER has read access to $PROJECT (incl. default ACLs for new files)"
 }
 
-configure_safe_directory() {
+# Older versions let the deploy user run git in the agent-owned repository; it now uses its own mirror.
+remove_stale_safe_directory() {
   if git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$PROJECT"; then
-    log "git safe.directory already set for $PROJECT"
-    return
+    git config --system --fixed-value --unset-all safe.directory "$PROJECT"
+    log "git safe.directory (system) removed for $PROJECT (no longer needed)"
   fi
-  git config --system --add safe.directory "$PROJECT"
-  log "git safe.directory (system) added: $PROJECT"
 }
 
 check_system_tools() {
@@ -224,6 +239,10 @@ system_install() {
   id -u "$AGENT_USER" >/dev/null 2>&1 || die "agent user does not exist: $AGENT_USER"
   [[ "$AGENT_USER" != "$DEPLOY_USER" && "$AGENT_USER" != "root" ]] \
     || die "the agent user must be a non-root user different from the deploy user"
+  if [[ -n "$PROJECT" ]]; then
+    [[ -n "$REMOTE_URL" ]] || die "--remote-url is required with --project (the deploy user mirrors it)"
+    valid_remote_url "$REMOTE_URL" || die "invalid --remote-url: $REMOTE_URL"
+  fi
   install_venv
   link_entry_points
   ensure_deploy_user
@@ -231,18 +250,20 @@ system_install() {
   if [[ -n "$PROJECT" ]]; then
     [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
     PROJECT="$(cd "$PROJECT" && pwd -P)"
+    STATE_DIR="$STATE_ROOT/$(basename "$PROJECT")"
     write_deploy_config
-    prepare_deploy_results
+    prepare_state_dir
     grant_project_read
-    configure_safe_directory
+    remove_stale_safe_directory
   else
-    warn "no --project given: /etc/agentkit/deploy.yaml, deploy-results and ACLs were not set up"
+    warn "no --project given: /etc/agentkit/deploy.yaml, the deploy state dir and ACLs were not set up"
   fi
   check_system_tools
   log ""
   log "System part done. Next (as $AGENT_USER): ./install.sh ${PROJECT:-<project-path>}"
   log "Then as $DEPLOY_USER: put the SSH key in /home/$DEPLOY_USER/.ssh and the vault password file"
-  log "at the profile's deploy.vault_password_file (owner $DEPLOY_USER, mode 0600)."
+  log "at the profile's deploy.vault_password_file (owner $DEPLOY_USER, mode 0600). The deploy user also"
+  log "needs read access to ${REMOTE_URL:-the remote} (read-only deploy key, or token_file in deploy.yaml)."
 }
 
 # --------------------------------------------------------------------------------------------------

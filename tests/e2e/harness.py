@@ -18,7 +18,8 @@ from agentkit import cli, db
 from agentkit.agents import AgentRequest, AgentResult
 from agentkit.backlog import Status, with_status
 from agentkit.context import Ctx
-from agentkit.deploy import DeployConfig, Deployer, DeployError
+from agentkit.deploy import DeployError, session
+from agentkit.deploystate import dev_config
 from agentkit.gitlab import MergeRequest
 from agentkit.notify import Delivery, RecordingChannel
 from agentkit.orchestrator import make_ctx, run_once
@@ -335,14 +336,23 @@ def real_deploy(request: AgentRequest) -> AgentResult:
     match = ENV_RE.search(request.prompt)
     assert match is not None, request.prompt
     environment, version = match.group(1), request.task.removeprefix("release-")
-    deployer = Deployer(DeployConfig(request.cwd), SubprocessRunner())
     try:
-        code = deployer.deploy(environment, version, check=False)
+        with session(dev_config(request.cwd)) as deployer:
+            code = deployer.deploy(environment, version, check=False)
     except DeployError as exc:
         return AgentResult("FAIL", str(exc))
     report = request.cwd / ".agents" / "reports" / f"deploy-{environment}-{version}.md"
     _write(report, f"# Deploy {version} to {environment}\n\nexit {code}\n")
     return AgentResult("DONE" if code == 0 else "FAIL", f"deploy exit {code}")
+
+
+def pin_dummy_target(playbook_dir: Path, target: Path) -> None:
+    """agentkit-deploy passes no caller env to ansible, so the dummy inventory gets a literal target dir."""
+    inventory = playbook_dir / "test" / "inventory.yml"
+    text = inventory.read_text(encoding="utf-8")
+    pinned = text.replace("\"{{ lookup('ansible.builtin.env', 'AGENTKIT_DUMMY_TARGET_DIR') }}\"", f'"{target}"')
+    assert pinned != text, "dummy inventory format changed"
+    inventory.write_text(pinned, encoding="utf-8")
 
 
 # --- project -----------------------------------------------------------------------------------------------
@@ -456,6 +466,7 @@ def create_project(
     ansible = seed / "deploy" / "ansible"
     shutil.copytree(KIT_ROOT / "templates" / "ansible", ansible)
     (ansible / "requirements.yml").unlink()  # the dummy playbooks need no collections (no network in tests)
+    pin_dummy_target(ansible, Path(os.environ["AGENTKIT_DUMMY_TARGET_DIR"]))
     for env in vault_index_envs:
         _write(ansible / "group_vars" / env / "vault.index", "# names only\nvault_db_password\n")
     git("add", "-A", cwd=seed)

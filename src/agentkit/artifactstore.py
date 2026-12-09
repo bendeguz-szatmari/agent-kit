@@ -1,0 +1,116 @@
+"""Deploy-owned artifact copies: production gets exactly the bytes staging got.
+
+The first deploy of a version copies `.agents/artifacts/<version>/` (agent-owned) into the deploy user's
+state directory without following symlinks (directory fds + O_NOFOLLOW), verifies the COPY against the
+expected manifest checksum and pins that checksum next to it. Every later deploy of the version uses the
+copy as-is after re-verifying it; it is never re-copied.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from agentkit.manifest import verify_artifact
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+DIR_MODE = 0o755
+FILE_MODE = 0o644
+PIN_SUFFIX = ".manifest.sha256"
+
+
+class ArtifactError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class StagedArtifact:
+    path: Path
+    manifest_sha: str
+
+
+def copy_tree_nofollow(src: Path, dest: Path) -> None:
+    """Copy a directory tree; refuse symlinks and anything that is not a regular file or directory."""
+    try:
+        fd = os.open(src, DIR_FLAGS)
+    except OSError as exc:
+        raise ArtifactError(f"{src} is not a plain directory (symlink or missing): {exc.strerror}") from exc
+    try:
+        _copy_dir(fd, dest, src.name)
+    finally:
+        os.close(fd)
+
+
+def _copy_dir(dir_fd: int, dest: Path, label: str) -> None:
+    dest.mkdir(mode=DIR_MODE)
+    dest.chmod(DIR_MODE)
+    for name in sorted(os.listdir(dir_fd)):
+        mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            _copy_subdir(dir_fd, name, dest / name, f"{label}/{name}")
+        elif stat.S_ISREG(mode):
+            _copy_file(dir_fd, name, dest / name, f"{label}/{name}")
+        else:
+            raise ArtifactError(f"{label}/{name} is a symlink or special file; artifacts must be regular files")
+
+
+def _copy_subdir(parent_fd: int, name: str, dest: Path, label: str) -> None:
+    try:
+        fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    except OSError as exc:
+        raise ArtifactError(f"{label} changed while copying: {exc.strerror}") from exc
+    try:
+        _copy_dir(fd, dest, label)
+    finally:
+        os.close(fd)
+
+
+def _copy_file(dir_fd: int, name: str, dest: Path, label: str) -> None:
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError as exc:
+        raise ArtifactError(f"{label} is not a regular file: {exc.strerror}") from exc
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ArtifactError(f"{label} is not a regular file")
+        with dest.open("xb") as target:
+            shutil.copyfileobj(source, target)
+    dest.chmod(FILE_MODE)
+
+
+@dataclass(frozen=True)
+class ArtifactStore:
+    root: Path
+
+    def _pin(self, version: str) -> Path:
+        return self.root / f"{version}{PIN_SUFFIX}"
+
+    def get(self, version: str) -> StagedArtifact | None:
+        path, pin = self.root / version, self._pin(version)
+        if not path.is_dir() or not pin.is_file():
+            return None
+        return StagedArtifact(path, pin.read_text(encoding="utf-8").strip())
+
+    def stage(self, source: Path, version: str, expected_sha: str) -> StagedArtifact:
+        """Copy source into the store, verify the copy, pin its checksum, then publish it atomically."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.root.chmod(DIR_MODE)
+        tmp = Path(tempfile.mkdtemp(prefix=f".staging-{version}-", dir=self.root))
+        try:
+            copy = tmp / version
+            copy_tree_nofollow(source, copy)
+            verification = verify_artifact(copy, expected_sha, version)
+            if not verification.ok:
+                raise ArtifactError("artifact verification failed: " + "; ".join(verification.problems))
+            pin = self._pin(version)
+            pin.write_text(expected_sha + "\n", encoding="utf-8")
+            pin.chmod(FILE_MODE)
+            copy.rename(self.root / version)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return StagedArtifact(self.root / version, expected_sha)
