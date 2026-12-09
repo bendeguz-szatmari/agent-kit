@@ -1,0 +1,111 @@
+"""§11.3: BLOCKED → Discord payload → resume only after a human commit; agentctl resume/retry/drop/pause."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import pytest
+from harness import AGENT_EMAIL, AGENT_NAME, Project, agentctl, git, task_md
+
+pytestmark = pytest.mark.e2e
+
+BACKLOG_FILE = "T-0001-greeting.md"
+BACKLOG = {BACKLOG_FILE: task_md("T-0001", "Greeting")}
+
+
+def test_blocked_task_resumes_only_after_human_backlog_edit(make_project: Callable[..., Project]) -> None:
+    # Arrange
+    project = make_project(BACKLOG)
+    project.agents.architect.extend(["blocked", "ok"])
+    original = project.read_main(f"backlog/{BACKLOG_FILE}")
+
+    # Act
+    assert project.run() == 0
+
+    # Assert: blocked, with a Discord payload carrying the handoff fields
+    row = project.task("T-0001")
+    assert row.step == "blocked"
+    assert row.blocked_from_step == "designing"
+    assert row.blocked_file_sha == git("rev-parse", f"main:backlog/{BACKLOG_FILE}", cwd=project.origin)
+    (delivery,) = project.sent("blocked")
+    assert delivery.target == "alerts"
+    assert "content" not in delivery.payload  # normal severity: no @mention
+    embed = delivery.payload["embeds"][0]
+    assert embed["title"] == "T-0001 Greeting: blocked"
+    assert "Which colour" in embed["description"]
+    fields = {f["name"]: f["value"] for f in embed["fields"]}
+    assert fields["Stopped at"] == "designing"
+    assert fields["QA round"] == "0"
+    assert "## Clarifications" in fields["Action needed"]
+    assert "backlog/T-0001-greeting.md" in fields["Links"]
+    assert embed["url"] == "https://gitlab.example.com/group/demo/-/tree/feat/T-0001"
+
+    # Act: an agent-authored commit edits the backlog file on main
+    project.commit_on_main(
+        {f"backlog/{BACKLOG_FILE}": original + "\nagent note\n"},
+        "agent edit",
+        name=AGENT_NAME,
+        email=AGENT_EMAIL,
+    )
+    assert project.run() == 0
+
+    # Assert: no resume
+    assert project.task("T-0001").step == "blocked"
+    assert project.agents.roles() == ["po", "architect"]
+
+    # Act: the human answers under ## Clarifications
+    project.commit_on_main({f"backlog/{BACKLOG_FILE}": original + "\nThe button is green.\n"}, "clarify T-0001")
+    assert project.run() == 0
+
+    # Assert: resumed at designing with the clarification in the prompt, then on to review
+    assert project.agents.roles()[:3] == ["po", "architect", "architect"]
+    assert "The button is green." in project.agents.calls[2].prompt
+    assert project.task("T-0001").step == "review"
+
+
+def test_agentctl_pause_resume_retry_drop(make_project: Callable[..., Project]) -> None:
+    project = make_project(BACKLOG)
+
+    # pause: the orchestrator does nothing
+    assert agentctl(project, "pause") == 0
+    assert project.run() == 0
+    assert project.agents.calls == []
+
+    # unpause: work starts; the developer gives up → needs_human
+    assert agentctl(project, "unpause") == 0
+    project.agents.developer.extend(["fail"])
+    assert project.run() == 0
+    row = project.task("T-0001")
+    assert row.step == "needs_human"
+    (delivery,) = project.sent("needs human")
+    assert "agentctl resume T-0001" in delivery.payload["embeds"][0]["fields"][3]["value"]
+
+    # resume: from the same step (developing) on the next run
+    assert agentctl(project, "resume", "T-0001") == 0
+    assert project.task("T-0001").step == "developing"
+    assert project.run() == 0
+    assert project.agents.roles() == ["po", "architect", "developer", "developer", "qa"]
+    row = project.task("T-0001")
+    assert row.step == "review"
+    first_head = row.head_sha
+
+    # retry: discard branch + row; the task restarts from planning (po runs again) and reuses the open MR
+    assert agentctl(project, "retry", "T-0001", "--yes") == 0
+    assert project.paths.worktree("T-0001").exists() is False
+    assert project.run() == 0
+    assert project.agents.roles().count("po") == 2
+    row = project.task("T-0001")
+    assert row.step == "review"
+    assert row.head_sha != first_head
+    assert project.origin_sha("refs/heads/feat/T-0001") == row.head_sha
+    assert len(project.gitlab.created) == 1
+
+    # drop: committed as the human on main; the orchestrator closes the MR and removes the worktree
+    assert agentctl(project, "drop", "T-0001", "--yes") == 0
+    assert "status: dropped" in project.read_main(f"backlog/{BACKLOG_FILE}")
+    author = git("log", "-1", "--format=%ae", "main", cwd=project.origin)
+    assert author != AGENT_EMAIL
+    assert project.run() == 0
+    assert project.task("T-0001").step == "dropped"
+    assert project.gitlab.closed == [row.mr_iid]
+    assert not project.paths.worktree("T-0001").exists()

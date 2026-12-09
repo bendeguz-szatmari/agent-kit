@@ -1,0 +1,477 @@
+"""E2E harness: temp project with a local bare origin, fake GitLab, scripted stub agents, git helpers."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from agentkit import cli, db
+from agentkit.agents import AgentRequest, AgentResult
+from agentkit.backlog import Status, with_status
+from agentkit.context import Ctx
+from agentkit.deploy import DeployConfig, Deployer, DeployError
+from agentkit.gitlab import MergeRequest
+from agentkit.notify import Delivery, RecordingChannel
+from agentkit.orchestrator import make_ctx, run_once
+from agentkit.paths import ProjectPaths
+from agentkit.procs import SubprocessRunner
+from agentkit.profile import Profile, validate_project
+
+KIT_ROOT = Path(__file__).resolve().parents[2]
+HUMAN_NAME, HUMAN_EMAIL = "Human Dev", "human@example.com"
+AGENT_NAME, AGENT_EMAIL = "agent-kit", "agent@example.com"
+STATUS_NAME = "agentkit/gate"
+WEB = "https://gitlab.example.com/group/demo"
+RUNTIME_DIRS = ("state", "work", "logs", "artifacts", "reports", "deploy-results")
+GITIGNORE = "".join(f".agents/{name}/\n" for name in RUNTIME_DIRS)
+DOMAIN = "# Domain\n\nA tiny demo product used by agent-kit's end-to-end tests.\n"
+
+
+class Killed(BaseException):
+    """Simulates the orchestrator process dying (not an Exception, so nothing catches it)."""
+
+
+# --- git helpers ---------------------------------------------------------------------------------------
+
+
+def git(*args: str, cwd: Path, env: dict[str, str] | None = None, check: bool = True) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env={**os.environ, **(env or {})},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed in {cwd}:\n{result.stdout}\n{result.stderr}")
+    return result.stdout.strip()
+
+
+def identity_env(name: str, email: str) -> dict[str, str]:
+    return {
+        "GIT_AUTHOR_NAME": name,
+        "GIT_AUTHOR_EMAIL": email,
+        "GIT_COMMITTER_NAME": name,
+        "GIT_COMMITTER_EMAIL": email,
+    }
+
+
+def task_md(task_id: str, title: str, status: str = "todo", priority: int = 1, milestone: str = "") -> str:
+    return (
+        f"---\nid: {task_id}\ntitle: {title}\ntype: feature\nstatus: {status}\npriority: {priority}\n"
+        f"milestone: {milestone}\ndepends_on: []\nareas: [core]\n---\n\n## What and why\n\n{title}.\n\n"
+        "## Notes\n\n\n## Clarifications\n"
+    )
+
+
+def profile_dict(vault_password_file: Path, max_open_mrs: int = 3) -> dict[str, Any]:
+    return {
+        "project": {"name": "demo", "description": "Demo project for e2e tests.", "repo_default_branch": "main"},
+        "gitlab": {
+            "offering": "self-managed",
+            "host": "gitlab.example.com",
+            "tier": "free",
+            "auth_mode": "project_token",
+            "project_path": "group/demo",
+            "human_reviewer": "alice",
+        },
+        "git": {"agent_name": AGENT_NAME, "agent_email": AGENT_EMAIL},
+        "stack": {
+            "languages": ["shell"],
+            "backend": {"framework": "none"},
+            "frontend": {"framework": "none"},
+            "database": {"engine": "none", "orm_or_driver": "none", "migrations": "none"},
+            "build_tool": "bash",
+            "testing": {"unit": "test", "e2e": "none"},
+            "commands": {
+                "install": "true",
+                "build": "true",
+                "lint": "test ! -f FAIL_LINT",
+                "test_unit": "test ! -f FAIL_UNIT",
+            },
+        },
+        "gate": {"steps": ["lint", "test_unit"], "timeout_minutes": 5, "status_name": STATUS_NAME},
+        "build": {
+            "command": "mkdir -p dist && cp app.txt dist/app.txt && echo {version} > dist/VERSION",
+            "artifacts": [{"path": "dist", "name": "web"}],
+            "timeout_minutes": 5,
+        },
+        "deploy": {
+            "playbook_dir": "deploy/ansible",
+            "playbooks": {
+                "deploy": "test/dummy-test.yml",
+                "rollback": "test/rollback-dummy.yml",
+                "provision": "provision.yml",
+            },
+            "environments": {
+                "staging": {"inventory": "test/inventory.yml", "approval": "auto", "smoke_check": "true"},
+                "production": {"inventory": "test/inventory.yml", "approval": "human", "smoke_check": "true"},
+            },
+            "targets": {
+                "os": "debian-12",
+                "hosts": {"staging": [{"host": "localhost"}], "production": [{"host": "localhost"}]},
+                "tls": "none",
+            },
+            "vault_password_file": str(vault_password_file),
+            "ssh_user": "deploy",
+        },
+        "budget": {"usage_source": "none", "max_qa_retries": 3, "max_tasks_per_run": 1},
+        "workflow": {"max_open_mrs": max_open_mrs},
+        "notifications": {"channel": "discord", "discord": {"mention_user_id": "123"}},
+    }
+
+
+# --- fake GitLab -----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StatusCall:
+    sha: str
+    state: str
+    name: str
+    description: str
+    ref: str
+
+
+@dataclass
+class FakeGitLab:
+    """Satisfies the GitLabApi protocol in memory and records every call."""
+
+    mrs: dict[int, MergeRequest] = field(default_factory=dict)
+    created: list[dict[str, str]] = field(default_factory=list)
+    statuses: list[StatusCall] = field(default_factory=list)
+    comments: list[tuple[int, str]] = field(default_factory=list)
+    closed: list[int] = field(default_factory=list)
+    releases: list[tuple[str, str, str]] = field(default_factory=list)
+    release_updates: list[tuple[str, str]] = field(default_factory=list)
+
+    def version(self) -> dict[str, Any]:
+        return {"version": "17.0.0"}
+
+    def user_id(self, username: str) -> int | None:
+        return 42 if username == "alice" else None
+
+    def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest:
+        iid = len(self.mrs) + 1
+        mr = MergeRequest(iid, f"{WEB}/-/merge_requests/{iid}", "opened", source)
+        self.mrs[iid] = mr
+        self.created.append(
+            {"source": source, "target": target, "title": title, "description": description, "reviewer": reviewer}
+        )
+        return mr
+
+    def get_mr(self, iid: int) -> MergeRequest:
+        return self.mrs[iid]
+
+    def find_open_mr(self, source: str) -> MergeRequest | None:
+        return next((m for m in self.mrs.values() if m.source_branch == source and m.state == "opened"), None)
+
+    def close_mr(self, iid: int) -> None:
+        self.closed.append(iid)
+        self.mrs[iid] = replace(self.mrs[iid], state="closed")
+
+    def comment_mr(self, iid: int, body: str) -> None:
+        self.comments.append((iid, body))
+
+    def set_status(
+        self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
+    ) -> None:
+        self.statuses.append(StatusCall(sha, state, name, description, ref))
+
+    def create_tag(self, tag: str, ref: str, message: str) -> None:
+        raise AssertionError("the orchestrator must never create tags itself")
+
+    def create_release(self, tag: str, name: str, description: str) -> None:
+        self.releases.append((tag, name, description))
+
+    def add_release_link(self, tag: str, name: str, url: str) -> None:
+        return None
+
+    def update_release(self, tag: str, description: str) -> None:
+        self.release_updates.append((tag, description))
+
+    # test controls
+    def set_state(self, iid: int, state: str, merge_commit_sha: str = "") -> None:
+        self.mrs[iid] = replace(self.mrs[iid], state=state, merge_commit_sha=merge_commit_sha)
+
+    def mr_for(self, source: str) -> MergeRequest:
+        return next(m for m in self.mrs.values() if m.source_branch == source)
+
+
+# --- stub agents ------------------------------------------------------------------------------------------
+
+CANDIDATE_RE = re.compile(r"^- (T-\d{4,}) ", re.MULTILINE)
+ENV_RE = re.compile(r"environment `([a-z0-9_-]+)`")
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _rebase_in_progress(cwd: Path) -> bool:
+    for name in ("rebase-merge", "rebase-apply"):
+        path = Path(git("rev-parse", "--git-path", name, cwd=cwd))
+        if (path if path.is_absolute() else cwd / path).exists():
+            return True
+    return False
+
+
+@dataclass
+class StubAgents:
+    """AgentRunner stub: writes the files each role is expected to write and returns a STATUS.
+
+    Per-role plans are queues; when a queue is empty the default (happy) behaviour is used.
+    """
+
+    architect: deque[str] = field(default_factory=deque)  # ok | blocked
+    developer: deque[str] = field(default_factory=deque)  # ok | fail_lint | fail | kill
+    qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
+    rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
+    deploy_hook: Callable[[AgentRequest], AgentResult] | None = None
+    calls: list[AgentRequest] = field(default_factory=list)
+
+    def roles(self) -> list[str]:
+        return [c.role for c in self.calls]
+
+    def run(self, request: AgentRequest) -> AgentResult:
+        self.calls.append(request)
+        handler = getattr(self, f"_{request.role}")
+        result: AgentResult = handler(request)
+        return result
+
+    def _commit(self, request: AgentRequest, message: str) -> None:
+        env = dict(request.env)
+        git("add", "-A", cwd=request.cwd)
+        if git("status", "--porcelain", cwd=request.cwd):
+            git("commit", "-q", "-m", message, cwd=request.cwd, env=env)
+
+    def _po(self, request: AgentRequest) -> AgentResult:
+        match = CANDIDATE_RE.search(request.prompt)
+        if match is None:
+            return AgentResult("BLOCKED", "no candidates")
+        task_id = match.group(1)
+        _write(
+            request.cwd / "specs" / task_id / "story.md",
+            f"# Story {task_id}\n\nareas: core\n\nselection run {len(self.calls)}\n",
+        )
+        return AgentResult("DONE", "story written", selected=task_id)
+
+    def _architect(self, request: AgentRequest) -> AgentResult:
+        spec = request.cwd / "specs" / request.task
+        mode = self.architect.popleft() if self.architect else "ok"
+        if mode == "blocked":
+            _write(spec / "open-questions.md", "# Open questions\n\n1. Which colour should the button be?\n")
+            return AgentResult("BLOCKED", "Which colour should the button be?")
+        _write(spec / "design.md", "# Design\n\nChange app.txt.\n")
+        _write(spec / "acceptance.md", "# Acceptance\n\n- app.txt mentions the task\n")
+        return AgentResult("DONE", "design written")
+
+    def _developer(self, request: AgentRequest) -> AgentResult:
+        if "REBASE MAINTENANCE" in request.prompt:
+            return self._resolve_rebase(request)
+        mode = self.developer.popleft() if self.developer else "ok"
+        if mode == "kill":
+            raise Killed
+        if mode == "fail":
+            return AgentResult("FAIL", "cannot implement this")
+        cwd = request.cwd
+        _write(cwd / "app.txt", f"feature {request.task}\n")
+        _write(cwd / "src" / f"{request.task}.txt", f"implementation of {request.task}\n")
+        if mode == "fail_lint":
+            _write(cwd / "FAIL_LINT", "lint error\n")
+        else:
+            (cwd / "FAIL_LINT").unlink(missing_ok=True)
+        for backlog_file in (cwd / "backlog").glob(f"{request.task}-*.md"):
+            backlog_file.write_text(
+                with_status(backlog_file.read_text(encoding="utf-8"), Status.DONE), encoding="utf-8"
+            )
+        self._commit(request, f"feat({request.task}): implement")
+        return AgentResult("DONE", "implemented")
+
+    def _resolve_rebase(self, request: AgentRequest) -> AgentResult:
+        mode = self.rebase.popleft() if self.rebase else "resolve"
+        if mode != "resolve":
+            return AgentResult("FAIL", "conflict too complex")
+        cwd, env = request.cwd, {**dict(request.env), "GIT_EDITOR": "true"}
+        for _ in range(10):
+            if not _rebase_in_progress(cwd):
+                break
+            for name in git("diff", "--name-only", "--diff-filter=U", cwd=cwd).splitlines():
+                _write(cwd / name, f"resolved {request.task}\n")
+            git("add", "-A", cwd=cwd)
+            git("rebase", "--continue", cwd=cwd, env=env, check=False)
+        return AgentResult("DONE", "rebase resolved")
+
+    def _qa(self, request: AgentRequest) -> AgentResult:
+        verdict = self.qa.popleft() if self.qa else "PASS"
+        _write(request.cwd / "specs" / request.task / "qa-report.md", f"{verdict}\n\n- criterion 1: {verdict}\n")
+        return AgentResult("DONE", f"qa {verdict}")
+
+    def _release_manager(self, request: AgentRequest) -> AgentResult:
+        version = request.task.removeprefix("release-")
+        _write(request.cwd / "CHANGELOG.md", f"# Changelog\n\n## {version}\n\n- T-0001\n")
+        _write(request.cwd / "specs" / f"release-{version}" / "release-notes.md", f"Release {version} notes\n")
+        return AgentResult("DONE", "release prepared")
+
+    def _deployer(self, request: AgentRequest) -> AgentResult:
+        if self.deploy_hook is None:
+            return AgentResult("FAIL", "no deploy hook")
+        return self.deploy_hook(request)
+
+
+def real_deploy(request: AgentRequest) -> AgentResult:
+    """Deployer stub that calls the real agentkit-deploy logic (Deployer) like `agentkit-deploy run`."""
+    match = ENV_RE.search(request.prompt)
+    assert match is not None, request.prompt
+    environment, version = match.group(1), request.task.removeprefix("release-")
+    deployer = Deployer(DeployConfig(request.cwd), SubprocessRunner())
+    try:
+        code = deployer.deploy(environment, version, check=False)
+    except DeployError as exc:
+        return AgentResult("FAIL", str(exc))
+    report = request.cwd / ".agents" / "reports" / f"deploy-{environment}-{version}.md"
+    _write(report, f"# Deploy {version} to {environment}\n\nexit {code}\n")
+    return AgentResult("DONE" if code == 0 else "FAIL", f"deploy exit {code}")
+
+
+# --- project -----------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Project:
+    tmp: Path
+    root: Path
+    origin: Path
+    human: Path
+    profile: Profile
+    gitlab: FakeGitLab = field(default_factory=FakeGitLab)
+    agents: StubAgents = field(default_factory=StubAgents)
+    channel: RecordingChannel = field(default_factory=RecordingChannel)
+    runner: SubprocessRunner = field(default_factory=SubprocessRunner)
+
+    @property
+    def paths(self) -> ProjectPaths:
+        return ProjectPaths(self.root)
+
+    def ctx(self) -> Ctx:
+        return make_ctx(
+            self.paths,
+            self.profile,
+            runner=self.runner,
+            gitlab=self.gitlab,
+            agents=self.agents,
+            channel=self.channel,
+        )
+
+    def run(self) -> int:
+        ctx = self.ctx()
+        try:
+            return run_once(ctx)
+        finally:
+            ctx.conn.close()
+
+    def task(self, task_id: str) -> db.TaskRow:
+        conn = db.open_db(self.paths.db)
+        try:
+            row = db.get_task(conn, task_id)
+        finally:
+            conn.close()
+        assert row is not None, f"{task_id} not in the pipeline"
+        return row
+
+    def release(self, version: str) -> db.ReleaseRow:
+        conn = db.open_db(self.paths.db)
+        try:
+            rel = db.get_release(conn, version)
+        finally:
+            conn.close()
+        assert rel is not None
+        return rel
+
+    def origin_sha(self, ref: str) -> str:
+        return git("rev-parse", ref, cwd=self.origin)
+
+    def sent(self, event_title_part: str = "") -> list[Delivery]:
+        return [d for d in self.channel.sent if event_title_part in d.payload["embeds"][0]["title"]]
+
+    def commit_on_main(
+        self, files: dict[str, str], message: str, *, name: str = HUMAN_NAME, email: str = HUMAN_EMAIL
+    ) -> str:
+        """Commit on the default branch of origin from a separate clone (as the human by default)."""
+        git("fetch", "-q", "origin", cwd=self.human)
+        git("checkout", "-q", "-B", "main", "origin/main", cwd=self.human)
+        for rel, text in files.items():
+            _write(self.human / rel, text)
+        git("add", "-A", cwd=self.human)
+        git("commit", "-q", "-m", message, cwd=self.human, env=identity_env(name, email))
+        git("push", "-q", "origin", "main", cwd=self.human)
+        return git("rev-parse", "HEAD", cwd=self.human)
+
+    def read_main(self, rel: str) -> str:
+        return git("show", f"main:{rel}", cwd=self.origin)
+
+    def merge_into_main(self, branch: str) -> str:
+        """Simulate the human merging an MR in GitLab: a merge commit on main in origin."""
+        git("fetch", "-q", "origin", cwd=self.human)
+        git("checkout", "-q", "-B", "main", "origin/main", cwd=self.human)
+        git("merge", "-q", "--no-ff", f"origin/{branch}", "-m", f"Merge branch '{branch}'", cwd=self.human,
+            env=identity_env(HUMAN_NAME, HUMAN_EMAIL))  # fmt: skip
+        git("push", "-q", "origin", "main", cwd=self.human)
+        return git("rev-parse", "HEAD", cwd=self.human)
+
+
+def create_project(
+    tmp: Path,
+    backlog: dict[str, str],
+    *,
+    max_open_mrs: int = 3,
+    vault_index_envs: tuple[str, ...] = ("staging", "production"),
+) -> Project:
+    vault_password = tmp / "vault-password"
+    vault_password.write_text("dummy-vault-password\n", encoding="utf-8")
+    raw = profile_dict(vault_password, max_open_mrs=max_open_mrs)
+    profile = Profile.model_validate(raw)
+
+    origin = tmp / "origin.git"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp)
+    seed = tmp / "seed"
+    git("init", "-q", "-b", "main", str(seed), cwd=tmp)
+    _write(seed / ".agents" / "profile.yaml", yaml.safe_dump(raw, sort_keys=False))
+    _write(seed / ".agents" / "domain.md", DOMAIN)
+    _write(seed / ".gitignore", GITIGNORE)
+    _write(seed / "app.txt", "base\n")
+    for name, text in backlog.items():
+        _write(seed / "backlog" / name, text)
+    ansible = seed / "deploy" / "ansible"
+    shutil.copytree(KIT_ROOT / "templates" / "ansible", ansible)
+    (ansible / "requirements.yml").unlink()  # the dummy playbooks need no collections (no network in tests)
+    for env in vault_index_envs:
+        _write(ansible / "group_vars" / env / "vault.index", "# names only\nvault_db_password\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "initial", cwd=seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
+    git("push", "-q", str(origin), "main", cwd=seed)
+
+    root = tmp / "project"
+    git("clone", "-q", str(origin), str(root), cwd=tmp)
+    human = tmp / "human"
+    git("clone", "-q", str(origin), str(human), cwd=tmp)
+    project = Project(tmp=tmp, root=root, origin=origin, human=human, profile=profile)
+    project.paths.ensure_runtime_dirs()
+    validated, problems = validate_project(project.paths)
+    assert validated is not None, problems
+    return project
+
+
+def agentctl(project: Project, *args: str) -> int:
+    return cli.main(["--project", str(project.root), *args])

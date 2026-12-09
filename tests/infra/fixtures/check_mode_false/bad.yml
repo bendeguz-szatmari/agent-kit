@@ -1,0 +1,8 @@
+---
+- name: Bad
+  hosts: app
+  tasks:
+    - name: Always runs, even under --check
+      ansible.builtin.command: /usr/bin/true
+      check_mode: false
+      changed_when: false

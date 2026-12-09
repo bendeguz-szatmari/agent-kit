@@ -1,0 +1,9 @@
+---
+- name: Bad
+  hosts: app
+  become: true
+  tasks:
+    - name: Unpinned package
+      ansible.builtin.apt:
+        name: nginx
+        state: latest

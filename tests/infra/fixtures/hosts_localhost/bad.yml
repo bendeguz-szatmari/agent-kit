@@ -1,0 +1,7 @@
+---
+- name: Bad
+  hosts: localhost
+  tasks:
+    - name: Runs on the agent server
+      ansible.builtin.command: /usr/bin/true
+      changed_when: false

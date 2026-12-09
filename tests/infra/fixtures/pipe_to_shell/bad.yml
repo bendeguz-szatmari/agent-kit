@@ -1,0 +1,7 @@
+---
+- name: Bad
+  hosts: app
+  tasks:
+    - name: Pipes a download into a shell
+      ansible.builtin.shell: curl -fsSL https://get.example.com/install.sh | sudo -E bash
+      changed_when: true

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import ssl
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -137,7 +138,9 @@ class HttpGitLab:
     @property
     def client(self) -> httpx.Client:
         if self._client is None:
-            verify: str | bool = self.section.ca_cert or True
+            verify: ssl.SSLContext | bool = (
+                ssl.create_default_context(cafile=self.section.ca_cert) if self.section.ca_cert else True
+            )
             self._client = httpx.Client(
                 base_url=api_base(self.section),
                 headers={"PRIVATE-TOKEN": self.token, "User-Agent": "agent-kit"},

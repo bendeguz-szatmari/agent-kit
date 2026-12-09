@@ -1,0 +1,6 @@
+---
+staging:
+  children:
+    app:
+      hosts:
+        staging-1.example.com:

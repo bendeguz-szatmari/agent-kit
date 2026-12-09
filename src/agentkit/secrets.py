@@ -49,10 +49,16 @@ def parse_index(text: str | None) -> set[str]:
     return {line.strip() for line in (text or "").splitlines() if line.strip() and not line.startswith("#")}
 
 
-def missing_secrets(git: Git, profile: Profile, ref: str, environment: str) -> list[str]:
+def missing_secrets(
+    git: Git, profile: Profile, ref: str, environment: str, values_ref: str | None = None
+) -> list[str]:
+    """Secrets required by the schema at `ref` (the release tag) that are absent from the vault index at
+    `values_ref` (default: same ref). Vault values are environment state, so releases check them on the
+    default branch: `agentctl secrets set` after tagging unblocks a held release."""
     base = profile.deploy.playbook_dir.strip("/")
     specs = parse_schema(git.show_file(ref, f"{base}/secrets.schema.yml"))
-    present = parse_index(git.show_file(ref, f"{base}/group_vars/{environment}/{INDEX_NAME}"))
+    index_ref = values_ref or ref
+    present = parse_index(git.show_file(index_ref, f"{base}/group_vars/{environment}/{INDEX_NAME}"))
     return [name for name in required_for(specs, environment) if name not in present]
 
 

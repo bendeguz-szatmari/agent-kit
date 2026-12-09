@@ -206,7 +206,7 @@ def preflight_problems(ctx: Ctx, rel: db.ReleaseRow, environment: str) -> list[s
     ref = f"refs/tags/{tag_for(rel.version)}"
     problems = [
         f"missing secret `{n}`: run `agentctl secrets set {environment} {n}`"
-        for n in missing_secrets(ctx.git, ctx.profile, ref, environment)
+        for n in missing_secrets(ctx.git, ctx.profile, ref, environment, values_ref=ctx.default_ref)
     ]
     last = db.last_provision(ctx.conn, environment)
     fingerprint = provision_fingerprint(ctx.git, ctx.profile, ref)

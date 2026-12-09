@@ -1,0 +1,9 @@
+---
+- name: Bad
+  hosts: app
+  tasks:
+    - name: Logs a secret
+      ansible.builtin.copy:
+        content: "{{ vault_db_password }}"
+        dest: /etc/demo.secret
+        mode: "0600"

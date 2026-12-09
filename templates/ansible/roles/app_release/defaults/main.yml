@@ -24,9 +24,12 @@ app_release_dir_mode: "0750"
 # How many releases to keep on the host (the active one is never removed).
 app_release_keep: "{{ app_keep_releases | default(5) }}"
 
-# Health check after a switch. Use either a URL (checked from the host itself)
-# or a file that must exist inside the active release. Empty = skip.
-app_release_health_url: ""
+# Health check after a switch. Use either a local port + path (checked from the
+# host itself as http://127.0.0.1:<port><path>, so the URL host stays a literal
+# loopback address for agentkit-infra-check) or a file that must exist inside the
+# active release. Empty = skip.
+app_release_health_port: ""
+app_release_health_path: /
 app_release_health_file: ""
 app_release_health_retries: 30
 app_release_health_delay: 5

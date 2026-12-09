@@ -34,6 +34,10 @@ SHELL_MODULES = {
     "ansible.builtin.raw",
 }
 URL_MODULES = {"get_url", "uri", "ansible.builtin.get_url", "ansible.builtin.uri"}
+# `uri` against the target's own loopback (health checks) reaches nothing outside the host.
+LOOPBACK_URI_MODULES = {"uri", "ansible.builtin.uri"}
+LINT_LOCATION_RE = re.compile(r"^(?P<file>[^\s:]+\.ya?ml):(?P<line>\d+)(?::\d+)?$")
+LINT_RULE_RE = re.compile(r"^(?P<rule>[a-z][a-z0-9-]*(?:\[[a-z0-9-]+\])?): (?P<message>.+)$")
 PLAINTEXT_SECRET_RES = (
     re.compile(
         r"(?i)^\s*[A-Za-z0-9_]*(password|passwd|secret|token|api_key)[A-Za-z0-9_]*\s*:\s*['\"]?(?!\{\{)(?!CHANGEME)[^\s'\"{][^\s'\"]{5,}"
@@ -146,6 +150,8 @@ def rule_url_allowlist(rel: str, node: LineDict, allowlist: frozenset[str]) -> l
             findings.append(
                 Finding("url-allowlist", rel, _line(node), f"{module} url host must be a literal allowlisted host")
             )
+        elif module in LOOPBACK_URI_MODULES and host in LOCAL_HOSTS:
+            continue
         elif not any(host == allowed or host.endswith("." + allowed) for allowed in allowlist):
             findings.append(
                 Finding(
@@ -312,7 +318,9 @@ def make_dummy_vaults(runner: Runner, copy: Path, schema: list[dict[str, Any]], 
     return problems
 
 
-def syntax_findings(runner: Runner, root: Path, schema: list[dict[str, Any]]) -> list[Finding]:
+def syntax_findings(
+    runner: Runner, root: Path, schema: list[dict[str, Any]], collections: Path | None = None
+) -> list[Finding]:
     findings: list[Finding] = []
     with tempfile.TemporaryDirectory(prefix="agentkit-infracheck-") as tmp:
         copy = Path(tmp) / "tree"
@@ -329,6 +337,7 @@ def syntax_findings(runner: Runner, root: Path, schema: list[dict[str, Any]]) ->
             "ANSIBLE_VAULT_PASSWORD_FILE": str(password_file),
             "ANSIBLE_CONFIG": str(copy / "ansible.cfg"),
             "ANSIBLE_NOCOLOR": "1",
+            **_collections_env(collections),
         }
         for playbook in playbooks(copy):
             if is_dummy(playbook.read_text(encoding="utf-8")):
@@ -346,7 +355,25 @@ def syntax_findings(runner: Runner, root: Path, schema: list[dict[str, Any]]) ->
     return findings
 
 
-def lint_findings(runner: Runner, root: Path) -> list[Finding]:
+def _collections_env(collections: Path | None) -> dict[str, str]:
+    return {"ANSIBLE_COLLECTIONS_PATH": str(collections)} if collections is not None else {}
+
+
+def parse_lint_output(output: str) -> list[Finding]:
+    """ansible-lint prints `rule: message` followed by `file:line[:col]`; pair them up."""
+    findings = []
+    pending = ""
+    for raw in output.splitlines():
+        line = raw.strip()
+        if rule := LINT_RULE_RE.match(line):
+            pending = f"{rule['rule']}: {rule['message']}"
+        elif (location := LINT_LOCATION_RE.match(line)) and pending:
+            findings.append(Finding("ansible-lint", location["file"], int(location["line"]), pending))
+            pending = ""
+    return findings
+
+
+def lint_findings(runner: Runner, root: Path, collections: Path | None = None) -> list[Finding]:
     if shutil.which("ansible-lint") is None:
         return [Finding("ansible-lint", ".", 0, "ansible-lint is not installed")]
     result = runner.run(
@@ -361,14 +388,12 @@ def lint_findings(runner: Runner, root: Path) -> list[Finding]:
             "--offline",
         ],
         cwd=root,
+        env=_collections_env(collections),
         timeout=TIMEOUT_LINT,
     )
     if result.ok:
         return []
-    lines = [line for line in result.output.splitlines() if re.match(r"^\S+:\d+", line) or "error" in line.lower()]
-    return [Finding("ansible-lint", line.split(":")[0], 0, line) for line in lines[:50]] or [
-        Finding("ansible-lint", ".", 0, result.output[-800:])
-    ]
+    return parse_lint_output(result.output)[:50] or [Finding("ansible-lint", ".", 0, result.output[-800:])]
 
 
 def galaxy_findings(runner: Runner, root: Path, target: Path) -> list[Finding]:
@@ -396,11 +421,12 @@ def run_checks(runner: Runner, root: Path, allowlist: frozenset[str], skip_lint:
         return [Finding("layout", str(root), 0, "playbook directory not found")]
     schema, _ = load_schema(root)
     with tempfile.TemporaryDirectory(prefix="agentkit-collections-") as collections:
-        findings = galaxy_findings(runner, root, Path(collections))
+        installed = Path(collections)
+        findings = galaxy_findings(runner, root, installed)
         findings += policy_findings(root, allowlist)
-        findings += syntax_findings(runner, root, schema)
+        findings += syntax_findings(runner, root, schema, installed)
         if not skip_lint:
-            findings += lint_findings(runner, root)
+            findings += lint_findings(runner, root, installed)
     return findings
 
 
@@ -425,9 +451,16 @@ def main(argv: list[str] | None = None) -> int:
             print(finding.render())
         return EXIT_FAILURE
     print(f"agentkit-infra-check: OK ({root})")
-    if shutil.which("docker") is None:
-        print("WARNING: docker not available; container idempotency run skipped")
+    print(f"WARNING: container idempotency run skipped: {idempotency_skip_reason()}")
     return EXIT_OK
+
+
+def idempotency_skip_reason() -> str:
+    """Spec §7g step 6 is optional. The reference provision.yml manages systemd units, ufw and PostgreSQL,
+    which a plain `docker run` container cannot host, so the run is not attempted yet."""
+    if shutil.which("docker") is None:
+        return "docker is not available"
+    return "not implemented (needs a systemd-enabled image of deploy.targets.os)"
 
 
 def _resolve_target(directory: Path | None) -> tuple[Path | None, list[str]]:

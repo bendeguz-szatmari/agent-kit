@@ -47,7 +47,9 @@ class ProjectPaths:
 
     @property
     def lock(self) -> Path:
-        return self.state / "lock"
+        """Internal orchestrator lock. Deliberately NOT `.agents/state/lock`, which cron's `flock -n`
+        holds on a different open file description (flock locks would then conflict)."""
+        return self.state / "orchestrator.lock"
 
     @property
     def release_lock(self) -> Path:

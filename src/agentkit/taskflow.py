@@ -12,7 +12,7 @@ from pathlib import Path
 
 from agentkit import db
 from agentkit.agents import AgentRequest, AgentResult
-from agentkit.backlog import Status, Task, TaskType
+from agentkit.backlog import TASK_ID_RE, Status, Task, TaskType
 from agentkit.context import Ctx
 from agentkit.gitlab import file_web_url
 from agentkit.handoff import Handoff, action_for, hand_off
@@ -22,6 +22,7 @@ from agentkit.pm import Decision
 
 log = logging.getLogger(__name__)
 SELECT_PREFIX = "select-"
+TASK_FILE_MAX = 20000
 
 
 @dataclass(frozen=True)
@@ -33,13 +34,30 @@ class StepOutcome:
 # --- agent invocation -----------------------------------------------------------------------------
 
 
+def current_task_file(ctx: Ctx, task_id: str) -> tuple[str, str] | None:
+    """(file name, content) of the task's backlog file on the default branch, the human-owned truth."""
+    name = next((n for n in ctx.git.list_dir(ctx.default_ref, "backlog") if n.startswith(f"{task_id}-")), None)
+    if name is None:
+        return None
+    content = ctx.git.show_file(ctx.default_ref, f"backlog/{name}")
+    return (name, content) if content is not None else None
+
+
 def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
-    return (
+    prompt = (
         f"You are the {role} agent of agent-kit. Task: {task_id}. Your working directory is the task "
         f"worktree {worktree} (a git checkout of the task branch). The project profile is "
         f".agents/profile.yaml and the domain notes are .agents/domain.md, both relative to this worktree. "
         f"Spec files for this task live in specs/{task_id}/. Follow your agent instructions exactly and end "
         f"with the single STATUS line."
+    )
+    current = current_task_file(ctx, task_id) if TASK_ID_RE.match(task_id) else None
+    if current is None:
+        return prompt
+    # The branch may predate the human's latest edit (e.g. answers under ## Clarifications after a block).
+    return (
+        f"{prompt}\n\nCurrent task file backlog/{current[0]} on the default branch (authoritative; it may be "
+        f"newer than the copy in your worktree):\n```markdown\n{current[1][:TASK_FILE_MAX]}\n```"
     )
 
 
@@ -284,9 +302,21 @@ def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: P
     return open_review(ctx, passed, task, wt, gate.summary)
 
 
+def _push_lease(ctx: Ctx, row: db.TaskRow) -> str | None:
+    """Expected remote head for --force-with-lease; None for a first push of a new branch.
+
+    After `agentctl retry` the row is new but the old remote branch may still exist: the human confirmed
+    discarding it, so it is overwritten (with a lease on the state fetched at the start of this run).
+    """
+    if row.mr_iid and row.head_sha:
+        return row.head_sha
+    remote = ctx.git.remote_ref(row.branch)
+    return ctx.git.rev_parse(remote) if ctx.git.ref_exists(remote) else None
+
+
 def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, wt: Path, gate_summary: str) -> db.TaskRow:
     sha = ctx.git.head(wt)
-    ctx.git.push(wt, row.branch, force_with_lease_sha=None if not row.mr_iid else row.head_sha)
+    ctx.git.push(wt, row.branch, force_with_lease_sha=_push_lease(ctx, row))
     ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, gate_summary, ref=row.branch)
     existing = ctx.gitlab.find_open_mr(row.branch)
     section = ctx.profile.gitlab

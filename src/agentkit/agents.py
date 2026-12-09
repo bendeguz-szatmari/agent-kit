@@ -21,6 +21,19 @@ log = logging.getLogger(__name__)
 
 STATUS_RE = re.compile(r"^\s*STATUS:\s*(DONE|BLOCKED|FAIL)\b\s*(?:[-–—:]\s*(.*))?$", re.MULTILINE)
 SELECTED_RE = re.compile(r"^\s*SELECTED:\s*(T-\d{4,})\s*$", re.MULTILINE)
+SECRET_ENV_RE = re.compile(r"(TOKEN|WEBHOOK|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY)", re.IGNORECASE)
+CLAUDE_AUTH_ENV = frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"})
+SCRUB_EXTRA_ENV = "AGENTKIT_SCRUB_ENV"  # comma-separated extra variable names to remove
+
+
+def scrub_env(env: Mapping[str, str]) -> dict[str, str]:
+    """Drop credentials (GitLab token, Discord webhooks, ...) before spawning an agent; keep Claude's auth."""
+    extra = {n.strip() for n in env.get(SCRUB_EXTRA_ENV, "").split(",") if n.strip()}
+    return {
+        k: v for k, v in env.items() if k in CLAUDE_AUTH_ENV or (k not in extra and not SECRET_ENV_RE.search(k))
+    }
+
+
 AGENT_NAMES = {
     "po": "po",
     "architect": "architect",
@@ -167,7 +180,7 @@ class ClaudeCliRunner:
 
     def run(self, request: AgentRequest) -> AgentResult:
         argv = build_command(request)
-        env = merged_env(dict(request.env))
+        env = scrub_env(merged_env(dict(request.env)))
         request.log_path.parent.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         lines = _stream_process(argv, request.cwd, env, request.log_path, request.timeout_s)

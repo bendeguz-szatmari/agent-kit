@@ -1,0 +1,10 @@
+# agentkit: dummy-test-playbook
+---
+- name: Explicit dummy-test playbook may use a local connection
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Noop
+      ansible.builtin.debug:
+        msg: ok

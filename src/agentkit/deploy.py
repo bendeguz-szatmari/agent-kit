@@ -222,6 +222,7 @@ class Deployer:
         workdir = Path(tempfile.mkdtemp(prefix="agentkit-deploy-"))
         try:
             playbook_root = self.git.export_dir(ref, profile.deploy.playbook_dir, workdir / "tree")
+            self._overlay_vaults(profile, playbook_root)
             collections = self._install_collections(playbook_root, workdir)
             argv = [
                 "ansible-playbook",
@@ -254,6 +255,20 @@ class Deployer:
             return result.ok
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    def _overlay_vaults(self, profile: Profile, playbook_root: Path) -> None:
+        """Playbooks come from the tag, but encrypted vault files (human-written environment state) come
+        from the default branch, so secrets set after tagging reach the deploy."""
+        base = profile.deploy.playbook_dir.strip("/")
+        ref = self.default_ref()
+        for env in profile.deploy.environments:
+            for name in ("vault.yml", "vault.index"):
+                content = self.git.show_file(ref, f"{base}/group_vars/{env}/{name}")
+                if content is None:
+                    continue
+                target = playbook_root / "group_vars" / env / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
 
     def _install_collections(self, playbook_root: Path, workdir: Path) -> str:
         requirements = playbook_root / "requirements.yml"
@@ -307,6 +322,8 @@ class Deployer:
         sha = self.tag_sha(previous)
         profile = self.profile_at(sha)
         artifact_dir, manifest_sha = self.verified_artifact(previous)
+        # Defense in depth (spec §7f): a production rollback re-checks that the target version is approved.
+        self.require_approval(profile, environment, previous)
         extra = {"app_version": previous, "artifact_dir": str(artifact_dir)}
         ok = self.ansible(profile, sha, profile.deploy.playbooks.rollback, environment, extra, check=False)
         if not self.dry_run:

@@ -1,0 +1,25 @@
+---
+# Clean baseline: every rule fixture is this tree plus one overlay that breaks exactly one rule.
+- name: Deploy
+  hosts: app
+  become: true
+  vars_files:
+    - group_vars/staging/vault.yml
+  tasks:
+    - name: Write the database config
+      ansible.builtin.copy:
+        content: "db={{ vault_db_password }}\n"
+        dest: /etc/demo.conf
+        mode: "0600"
+      no_log: true
+
+    - name: Health check on the host itself
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080/health"
+        status_code: 200
+
+    - name: Download from an allowlisted host
+      ansible.builtin.get_url:
+        url: https://github.com/example/tool/releases/download/v1.0.0/tool.tar.gz
+        dest: /opt/tool.tar.gz
+        mode: "0644"

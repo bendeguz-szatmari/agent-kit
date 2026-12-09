@@ -1,0 +1,10 @@
+---
+- name: Uses a secret missing from secrets.schema.yml
+  hosts: app
+  tasks:
+    - name: Write the API token
+      ansible.builtin.copy:
+        content: "{{ vault_api_token }}"
+        dest: /etc/demo.token
+        mode: "0600"
+      no_log: true

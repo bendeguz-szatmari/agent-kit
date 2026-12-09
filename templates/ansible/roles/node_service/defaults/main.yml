@@ -14,8 +14,9 @@ node_service_node_args: ""
 # in the artifact). Leave false when the artifact already contains node_modules.
 node_service_install_dependencies: false
 
-# Health URL checked from the host after a deploy or rollback.
-node_service_health_url: "http://127.0.0.1:{{ app_port }}{{ app_health_path }}"
+# Health check after a deploy or rollback: http://127.0.0.1:<port><path> on the host itself.
+node_service_health_port: "{{ app_port }}"
+node_service_health_path: "{{ app_health_path }}"
 
 # Sources allowed to reach app_port directly (e.g. a separate nginx host).
 node_service_firewall_allow_from: []

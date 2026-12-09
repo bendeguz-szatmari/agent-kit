@@ -102,7 +102,9 @@ models:                        # default model per role; pm.py may override
   deployer: sonnet
 
 budget:                        # pm.py rules (percent = subscription limit used)
-  usage_source: statusline     # statusline | none (see README)
+  usage_source: none           # none | statusline. Verified on Claude Code 2.1.341: the statusline is NOT invoked
+                               # during `claude -p`, so usage.json only refreshes while you use Claude Code
+                               # interactively. With `statusline`, stale data (>30 min) forces qa_only mode.
   weekly_downgrade_dev_at: 60  # above this, developer model becomes sonnet
   weekly_qa_only_at: 85        # above this, no new tasks start; only QA/fixes
   weekly_stop_at: 95

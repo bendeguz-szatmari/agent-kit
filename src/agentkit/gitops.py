@@ -100,6 +100,22 @@ class Git:
         )
         return [_identity(line) for line in result.stdout.splitlines() if line.count("\x1f") == 2]
 
+    def commits_touching_after_blob(self, ref: str, path: str, blob: str) -> list[CommitIdentity]:
+        """Commits on ref that touched path after it last had content `blob` (newest first).
+
+        Unlike a `--since` date filter this has no clock-granularity or clock-skew edge cases.
+        """
+        result = self._run("log", "--format=%H%x1f%ae%x1f%ce", ref, "--", path, check=False)
+        commits: list[CommitIdentity] = []
+        for line in result.stdout.splitlines():
+            if line.count("\x1f") != 2:
+                continue
+            commit = _identity(line)
+            if self.blob_sha(commit.sha, path) == blob:
+                break
+            commits.append(commit)
+        return commits
+
     def branch_identities(self, base: str, head: str) -> list[CommitIdentity]:
         result = self._run("log", "--format=%H%x1f%ae%x1f%ce", f"{base}..{head}", check=False)
         return [_identity(line) for line in result.stdout.splitlines() if line.count("\x1f") == 2]

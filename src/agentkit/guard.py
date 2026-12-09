@@ -246,6 +246,14 @@ def check_bash(ctx: Context, command: str) -> Verdict:
     return OK
 
 
+def is_recursive_force(args: list[str]) -> bool:
+    flags = [a for a in args if a.startswith("-")]
+    short = "".join(a[1:] for a in flags if not a.startswith("--"))
+    recursive = "r" in short or "R" in short or "--recursive" in flags
+    force = "f" in short or "--force" in flags
+    return recursive and force
+
+
 def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912 - flat rule list
     if not tokens:
         return OK
@@ -261,7 +269,7 @@ def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912
         return _check_deployer(ctx, tokens)
     if name == "sudo":
         return deny("sudo is not allowed for this role")
-    if name == "rm" and any(t.startswith("-") and "r" in t and "f" in t for t in tokens[1:]):
+    if name == "rm" and is_recursive_force(tokens[1:]):
         return deny("rm -rf is forbidden")
     if name in FORBIDDEN_EXECUTABLES:
         return deny(f"{name} is not allowed for agents")

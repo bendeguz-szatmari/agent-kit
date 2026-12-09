@@ -27,7 +27,8 @@
     name: app_release
     tasks_from: health
   vars:
-    app_release_health_url: "{{ java_service_health_url }}"
+    app_release_health_port: "{{ java_service_health_port }}"
+    app_release_health_path: "{{ java_service_health_path }}"
 
 - name: Remove old releases
   ansible.builtin.include_role:

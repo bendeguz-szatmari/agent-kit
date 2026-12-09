@@ -21,7 +21,7 @@ from agentkit.gitops import Git, askpass_env
 from agentkit.handoff import should_resume
 from agentkit.locks import LockBusyError, exclusive
 from agentkit.logs import setup_logging
-from agentkit.notify import Message, Notifier, channel_from_profile
+from agentkit.notify import Channel, Message, Notifier, channel_from_profile
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.pm import Decision, Mode, decide, read_pause_until, read_usage
 from agentkit.procs import Runner, SubprocessRunner, dry_run_enabled
@@ -43,6 +43,7 @@ def make_ctx(
     agents: AgentRunner | None = None,
     clock: Clock | None = None,
     infra_check_bin: str = "agentkit-infra-check",
+    channel: Channel | None = None,
 ) -> Ctx:
     clock = clock or SystemClock()
     runner = runner or SubprocessRunner()
@@ -52,7 +53,11 @@ def make_ctx(
     if gitlab is None:
         gitlab = DryRunGitLab(profile.gitlab) if dry_run else HttpGitLab.from_env(profile.gitlab)
     notifier = Notifier(
-        profile.notifications, profile.project.name, channel_from_profile(profile.notifications), conn, clock
+        profile.notifications,
+        profile.project.name,
+        channel or channel_from_profile(profile.notifications),
+        conn,
+        clock,
     )
     return Ctx(
         profile=profile,
@@ -125,7 +130,11 @@ def resume_blocked(ctx: Ctx, tasks: dict[str, Task]) -> None:
             continue
         path = f"backlog/{task.file}"
         current = ctx.git.blob_sha(ctx.default_ref, path)
-        commits = ctx.git.commits_touching_since(ctx.default_ref, path, row.blocked_at)
+        commits = (
+            ctx.git.commits_touching_after_blob(ctx.default_ref, path, row.blocked_file_sha)
+            if row.blocked_file_sha
+            else ctx.git.commits_touching_since(ctx.default_ref, path, row.blocked_at)
+        )
         if should_resume(row.blocked_file_sha, current, commits, ctx.profile.git.agent_email):
             log.info("resuming %s after a human edit of %s", row.id, path)
             resume_row(ctx, row)
