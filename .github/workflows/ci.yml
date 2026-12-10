@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      # agentkit-deploy runs Ansible with a minimal PATH (/usr/local/bin:/usr/bin:/bin), exactly as on a
+      # real host, so the tools must live there rather than in ~/.local/bin.
+      - name: Install Ansible toolchain (used by deploy and infra-check tests)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ansible-core
+          uv tool install ansible-lint
+          sudo ln -sf "$HOME/.local/bin/ansible-lint" /usr/local/bin/ansible-lint
+          ansible-playbook --version | head -1
+          ansible-lint --version | head -1
+
+      - name: Configure git identity for test repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+
+      - name: Type check
+        run: uv run mypy
+
+      - name: Shellcheck
+        run: shellcheck install.sh
+
+      - name: Tests
+        run: uv run pytest

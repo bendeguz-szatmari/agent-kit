@@ -5,6 +5,7 @@ description = "Generic headless development agent team for GitLab projects (Clau
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+authors = [{ name = "Bendegúz Szatmári" }]
 dependencies = [
     "pydantic>=2.6,<3",
     "pyyaml>=6.0,<7",
