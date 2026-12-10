@@ -77,4 +77,5 @@ addopts = "-q"
 markers = [
     "e2e: end-to-end tests with a local bare origin and stubbed GitLab/agents",
     "ansible: needs ansible-playbook / ansible-lint",
+    "docker: runs install.sh --system in throwaway distribution containers (slow; AGENTKIT_SKIP_DOCKER=1 skips)",
 ]

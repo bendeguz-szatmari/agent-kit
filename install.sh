@@ -11,8 +11,15 @@
 #       The effective layout is written to <etc-dir>/layout.yaml and, as generated code, into the
 #       installed package (agentkit/_layout.py), which is where the installed tools read it from.
 #
+#       Missing prerequisites (git, jq, sudo, acl, curl, python3, ansible-core, ansible-lint, uv, ...) are
+#       installed first, after confirmation (scripts/deps.sh; --yes, --no-install-deps, --install-claude,
+#       --extra-packages).
+#
 #   ./install.sh [layout options] --print-layout
 #       Print the effective layout and exit (no root needed, changes nothing).
+#
+#   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
+#       Print what --system would install and exit (no root needed, changes nothing).
 #
 #   ./install.sh [--force] <project-path>
 #       Project part, as the orchestrator OS user: agents, skills, settings merge, profile/domain/product templates,
@@ -43,10 +50,17 @@ readonly GITIGNORE_ENTRIES=(
   .agents/exchange/ .agents/runner/
 )
 readonly RUNTIME_DIRS=(logs state work reports artifacts)
+# shellcheck source=scripts/deps.sh
+source "$KIT_DIR/scripts/deps.sh"
 
 FORCE=0
 SYSTEM=0
 PRINT_LAYOUT=0
+PRINT_DEPS=0
+ASSUME_YES=0
+NO_INSTALL_DEPS=0
+INSTALL_CLAUDE=0
+EXTRA_PACKAGES=()
 VENV_DIR="$DEFAULT_PREFIX"
 BIN_DIR="$DEFAULT_BIN_DIR"
 CONFIG_DIR="$DEFAULT_ETC_DIR"
@@ -73,10 +87,18 @@ Usage:
                     [--project <path> --remote-url <git-url>] [layout options]
   ./install.sh [--force] <project-path>
   ./install.sh [layout options] --print-layout
+  ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
 
   --orchestrator-user  the OS user that runs cron/agentctl and holds the GitLab token and webhooks
                        (default: $SUDO_USER). --agent-user is a deprecated alias.
   --deploy-home DIR    home of a newly created deploy user (default: useradd's home base)
+
+Prerequisites (--system installs what is missing, after printing the plan):
+  --yes, -y            do not ask for confirmation (required when stdin is not a terminal)
+  --no-install-deps    only check; fail listing what is missing
+  --print-deps         print what would be installed and exit (no root needed, changes nothing)
+  --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
+  --extra-packages "a b"  extra distro packages, e.g. the project's toolchain
 
 Layout options (absolute paths without spaces or glob characters):
   --prefix DIR         root-owned venv                     (default /opt/agentkit)
@@ -106,12 +128,27 @@ parse_args() {
       --runner-root) RUNNER_ROOT="${2:?--runner-root needs a value}"; shift ;;
       --deploy-home) DEPLOY_HOME="${2:?--deploy-home needs a value}"; shift ;;
       --print-layout) PRINT_LAYOUT=1 ;;
+      --print-deps) PRINT_DEPS=1 ;;
+      -y | --yes) ASSUME_YES=1 ;;
+      --no-install-deps) NO_INSTALL_DEPS=1 ;;
+      --install-claude) INSTALL_CLAUDE=1 ;;
+      --extra-packages) parse_extra_packages "${2?--extra-packages needs a value}"; shift ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
       -*) usage >&2; die "unknown option: $1" ;;
       *) [[ -z "$PROJECT" ]] || die "only one project path allowed"; PROJECT="$1" ;;
     esac
     shift
+  done
+}
+
+parse_extra_packages() {
+  local -a names
+  local name
+  read -r -a names <<<"$1"
+  for name in "${names[@]}"; do
+    valid_package_name "$name" || die "invalid package name in --extra-packages: '$name'"
+    EXTRA_PACKAGES+=("$name")
   done
 }
 
@@ -148,12 +185,13 @@ finalize_layout() {
     valid_layout_path "$DEPLOY_HOME" || die "invalid --deploy-home: '$DEPLOY_HOME'"
   fi
   PYTHON_DIR="$VENV_DIR-python"
+  TOOLS_DIR="$VENV_DIR-tools"
   EXCHANGE_ROOT="$STATE_ROOT/exchange"
   RUNNER_EXEC="$BIN_DIR/agentkit-runner-exec"
   SAFE_PATH="$BIN_DIR"
   [[ "$BIN_DIR" == "/usr/bin" ]] || SAFE_PATH="$SAFE_PATH:/usr/bin"
   [[ "$BIN_DIR" == "/bin" ]] || SAFE_PATH="$SAFE_PATH:/bin"
-  readonly VENV_DIR BIN_DIR CONFIG_DIR STATE_ROOT RUNNER_ROOT DEPLOY_HOME PYTHON_DIR EXCHANGE_ROOT RUNNER_EXEC SAFE_PATH
+  readonly VENV_DIR BIN_DIR CONFIG_DIR STATE_ROOT RUNNER_ROOT DEPLOY_HOME PYTHON_DIR TOOLS_DIR EXCHANGE_ROOT RUNNER_EXEC SAFE_PATH
 }
 
 layout_value() {
@@ -186,44 +224,16 @@ layout_module() {
 # System part (root)
 # --------------------------------------------------------------------------------------------------
 
-find_uv() {
-  local candidate
-  candidate="$(command -v uv || true)"
-  if [[ -z "$candidate" && -n "${SUDO_USER:-}" ]]; then
-    candidate="$(getent passwd "$SUDO_USER" | cut -d: -f6)/.local/bin/uv"
-  fi
-  [[ -n "$candidate" && -x "$candidate" ]] || die "uv not found (install it, or run with UV=/path/to/uv)"
-  printf '%s' "$candidate"
-}
-
-system_python_ok() {
-  /usr/bin/python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, $MIN_PYTHON_MINOR) else 1)" \
-    2>/dev/null
-}
-
 install_venv() {
-  local uv cache
-  uv="${UV:-$(find_uv)}"
+  local cache
   cache="$(mktemp -d)"
-  # Never let the venv point at a Python under /root (unreadable for other users).
-  if system_python_ok; then
-    UV_CACHE_DIR="$cache" "$uv" venv --allow-existing --python /usr/bin/python3 "$VENV_DIR"
-  else
-    log "system python3 < 3.$MIN_PYTHON_MINOR: installing a managed Python into $PYTHON_DIR"
-    UV_CACHE_DIR="$cache" UV_PYTHON_INSTALL_DIR="$PYTHON_DIR" "$uv" python install "3.12"
-    UV_CACHE_DIR="$cache" UV_PYTHON_INSTALL_DIR="$PYTHON_DIR" \
-      "$uv" venv --allow-existing --python "3.12" --python-preference only-managed "$VENV_DIR"
-  fi
-  UV_CACHE_DIR="$cache" "$uv" pip install --python "$VENV_DIR/bin/python" \
+  create_venv "$VENV_DIR" "$ANY_PYTHON_MINOR" "$cache"
+  UV_CACHE_DIR="$cache" "$(find_uv)" pip install --python "$VENV_DIR/bin/python" \
     --reinstall-package agentkit "$KIT_DIR"
   rm -rf "$cache"
   write_layout_module
-  chown -R root:root "$VENV_DIR"
-  chmod -R go-w "$VENV_DIR"
-  if [[ -d "$PYTHON_DIR" ]]; then
-    chown -R root:root "$PYTHON_DIR"
-    chmod -R go-w "$PYTHON_DIR"
-  fi
+  secure_tree "$VENV_DIR"
+  secure_tree "$PYTHON_DIR"
   log "venv: $VENV_DIR (root-owned, read-only for others)"
 }
 
@@ -363,10 +373,14 @@ warn_runner_reaches_orchestrator_home() {
   fi
 }
 
-verify_sudoers_effective() {
+require_sudoers_includedir() {
   sudoers_includes_dropins \
-    || die "/etc/sudoers has no '@includedir /etc/sudoers.d' line, so $SUDOERS_FILE is ignored." \
+    || die "/etc/sudoers has no '@includedir /etc/sudoers.d' line, so $SUDOERS_FILE would be ignored." \
       "Add that line with 'visudo' (as root), then re-run this script."
+}
+
+verify_sudoers_effective() {
+  require_sudoers_includedir
   sudo -l -U "$ORCH_USER" 2>/dev/null | grep -qF "$RUNNER_EXEC" \
     || die "sudo does not apply $SUDOERS_FILE for $ORCH_USER (check: sudo -l -U $ORCH_USER)"
   sudo -l -U "$RUNNER_USER" 2>/dev/null | grep -qF "$BIN_DIR/agentkit-deploy" \
@@ -538,12 +552,17 @@ system_install() {
     [[ -n "$REMOTE_URL" ]] || die "--remote-url is required with --project (the deploy user mirrors it)"
     valid_remote_url "$REMOTE_URL" || die "invalid --remote-url: $REMOTE_URL"
   fi
+  # Checked before anything is installed. Without sudo there is no /etc/sudoers yet: the sudo package
+  # ships one with the includedir line, and verify_sudoers_effective checks it again later.
+  [[ ! -e /etc/sudoers ]] || require_sudoers_includedir
+  ensure_dependencies
   warn_about_previous_layout
   install_venv
   write_layout_file
   link_entry_points
   ensure_deploy_user
   ensure_runner_user
+  install_claude_for_runner
   grant_orchestrator_traverse
   prepare_exchange
   write_runner_config
@@ -563,8 +582,12 @@ system_install() {
   check_system_tools
   log ""
   log "System part done. Next (as $ORCH_USER): ./install.sh ${PROJECT:-<project-path>}"
-  log "One-time: install Claude Code for $RUNNER_USER (system-wide, or in $RUNNER_ROOT/.local/bin) and"
-  log "log in with your subscription:   sudo -u $RUNNER_USER -i claude"
+  if [[ "$INSTALL_CLAUDE" -eq 1 ]]; then
+    log "One-time: log in to Claude Code as $RUNNER_USER with your subscription:   sudo -u $RUNNER_USER -i claude"
+  else
+    log "One-time: install Claude Code for $RUNNER_USER (--install-claude, system-wide, or in"
+    log "$RUNNER_ROOT/.local/bin) and log in with your subscription:   sudo -u $RUNNER_USER -i claude"
+  fi
   log "API-key users: put ANTHROPIC_API_KEY=... in a file owned by $RUNNER_USER (mode 0600, e.g."
   log "$RUNNER_ROOT/.agentkit-env) and add 'env_file: <path>' to $CONFIG_DIR/runner.yaml."
   log "The project's toolchain (JDK, Node, ...) must be usable by $RUNNER_USER: the gate, the build and"
@@ -711,6 +734,10 @@ main() {
   finalize_layout
   if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
     layout_yaml
+    exit 0
+  fi
+  if [[ "$PRINT_DEPS" -eq 1 ]]; then
+    print_dependency_plan
     exit 0
   fi
   if [[ "$SYSTEM" -eq 1 ]]; then

@@ -30,22 +30,26 @@ pipeline refuses to start until `agentkit-validate` passes.
 
 ## 1. Prerequisites
 
-On the machine that runs the agents (a VM or devcontainer, see [Security model](#9-security-model)):
+On the machine that runs the agents (a VM or devcontainer, see [Security model](#9-security-model)), a
+supported Linux distribution: Debian/Ubuntu (apt), RHEL/Rocky/AlmaLinux/CentOS/Fedora (dnf),
+openSUSE/SLES (zypper) or Arch (pacman). `sudo ./install.sh --system` installs whatever is missing (see
+[Prerequisites installed by `--system`](#prerequisites-installed-by---system)):
 
-| Tool | Why |
-|---|---|
-| `uv` | installs the tool venv |
-| `git` | everything |
-| `jq` | `install.sh` merges `.claude/settings.json` |
-| `ansible` (`ansible-core` >= 2.16) | `agentkit-deploy`, `agentkit-infra-check`. Install it **system-wide** (apt, or `pipx install --global`), so the deploy user finds it on sudo's `secure_path` |
-| `ansible-lint` | `agentkit-infra-check` (production profile) |
-| Claude Code (`claude`) | the agents. Install it so the runner user `agentkit-runner` can run it (system-wide, or in `/var/lib/agentkit-runner/.local/bin`) and log in **as that user**: `sudo -u agentkit-runner -i claude` |
-| your project's toolchain | e.g. JDK + Gradle/Maven, or Node + npm/pnpm. The gate and the build run your profile commands as-is |
-| `glab` (optional) | a convenience for you only. The kit itself talks to GitLab over the REST API |
-| `docker` (optional) | `agentkit-infra-check` runs the container idempotency test only if Docker is available |
+| Tool | Why | Installed by `--system` |
+|---|---|---|
+| `git`, `jq`, `sudo`, `acl` (`setfacl`), `curl`, CA certificates, `tar`/`gzip`, `util-linux` (`runuser`), `useradd`, `find` | the installer and the kit | distro packages |
+| `python3` (3.11+) | the tool venv | distro package; if it is older than 3.11, uv installs a managed Python into `/opt/agentkit-python` |
+| `uv` | builds the venvs | pinned release, SHA-256 checked, into `/usr/local/bin` |
+| `ansible` (`ansible-core` >= 2.16) | `agentkit-deploy`, `agentkit-infra-check`. Must be on sudo's `secure_path` for the deploy user | distro package if it is >= 2.16, else pinned into the tools venv |
+| `ansible-lint` | `agentkit-infra-check` (production profile) | pinned, into the tools venv |
+| Claude Code (`claude`) | the agents. The runner user `agentkit-runner` runs it and logs in **as that user**: `sudo -u agentkit-runner -i claude` | only with `--install-claude` (official installer, run as `agentkit-runner`) |
+| your project's toolchain | e.g. JDK + Gradle/Maven, or Node + npm/pnpm. The gate and the build run your profile commands as-is | only what you list in `--extra-packages` |
+| `glab` (optional) | a convenience for you only. The kit itself talks to GitLab over the REST API | no |
+| `docker` (optional) | `agentkit-infra-check` runs the container idempotency test only if Docker is available | no |
 
-Python 3.11+ must be available to `uv`. If `/usr/bin/python3` is older, `install.sh --system` installs a
-managed Python into `/opt/agentkit-python`.
+/etc/sudoers must include `/etc/sudoers.d` (`@includedir /etc/sudoers.d`, the default on every supported
+distribution). The installer never edits `/etc/sudoers`; without that line it stops before installing
+anything and tells you to add it with `visudo`.
 
 ## 2. Install
 
@@ -57,11 +61,12 @@ Installation has two parts.
 git clone <agent-kit-repo> /opt/src/agent-kit     # any location; it is only read during install
 cd /opt/src/agent-kit
 sudo ./install.sh --system --orchestrator-user agent --deploy-user deploy --project /srv/myapp \
-  --remote-url git@gitlab.example.com:group/myapp.git
+  --remote-url git@gitlab.example.com:group/myapp.git [--install-claude] [--extra-packages "openjdk-21-jdk"]
 ```
 
 | Step | Result |
 |---|---|
+| prerequisites | missing tools installed after confirmation, see [below](#prerequisites-installed-by---system) |
 | venv | `/opt/agentkit`, built with `uv venv` + `uv pip install <kit>` (not editable), `chown -R root:root`, `chmod -R go-w` |
 | entry points | `agentctl agentkit-orchestrate agentkit-validate agentkit-deploy agentkit-infra-check agentkit-summary agentkit-statusline agentkit-guard agentkit-askpass agentkit-runner-exec`, symlinked into `/usr/local/bin` |
 | layout | `<etc-dir>/layout.yaml` (`root:root 0644`) and the generated module `agentkit/_layout.py` inside the root-owned venv, see [Locations](#locations-layout-options) |
@@ -75,6 +80,45 @@ sudo ./install.sh --system --orchestrator-user agent --deploy-user deploy --proj
 | `/var/lib/agentkit/myapp/` | the deploy state dir, owned by `deploy`, 0755: deploy records, deploy logs, the bare git mirror `mirror.git` and the staged artifact copies `artifacts/<version>/` |
 | read access for `deploy` | `setfacl -R -m u:deploy:rX` on the project (for `.agents/artifacts/` and `pipeline.db`), plus default ACLs on its directories so new files inherit the access. Parent directories get `u:deploy:--x` when needed. Without `setfacl`, the script prints the group-based alternative |
 | git | no `safe.directory`: the deploy user never runs git in the project. A stale entry from older versions is removed |
+
+#### Prerequisites installed by `--system`
+
+Before anything else, `--system` checks what is missing (on sudo's `secure_path`: `<bin-dir>`, `/usr/bin`,
+`/bin`), prints the plan (`will install: ...`) and asks for confirmation. It installs only what is missing,
+so a second run prints `nothing to install`.
+
+| Flag | Effect |
+|---|---|
+| `--yes`, `-y` | no confirmation prompt. Required when stdin is not a terminal (the script refuses otherwise) |
+| `--no-install-deps` | check only: fail with the list of what is missing, install nothing |
+| `--print-deps` | print the plan and exit 0. No root needed, changes nothing (as non-root on apt, the distro's ansible-core version may be unknown; the install run checks again) |
+| `--install-claude` | after the runner user exists, run the official Claude Code installer (`curl -fsSL https://claude.ai/install.sh \| bash`) **as `agentkit-runner`**, never as root. Skipped if `claude` already resolves for that user. Log in afterwards with `sudo -u agentkit-runner -i claude` |
+| `--extra-packages "a b c"` | extra distro packages (your project's toolchain, e.g. `"openjdk-21-jdk maven"`), installed with the same package manager. Names must match `^[A-Za-z0-9.+:_-]+$` and may not start with `-` |
+
+What gets installed where:
+
+- distro packages through `apt-get` (`--no-install-recommends`), `dnf`, `zypper` (`--no-recommends`) or
+  `pacman -Syu --needed`. An unknown distribution (by `ID`/`ID_LIKE` in `/etc/os-release`) is not guessed:
+  the script lists what is missing and stops.
+- `uv` (if missing): the pinned release tarball for the machine (x86_64/aarch64, glibc or musl) from
+  `github.com/astral-sh/uv/releases`, checked against a SHA-256 hard-coded in `scripts/deps.sh`, installed as
+  `<bin-dir>/uv` and `<bin-dir>/uvx` (`root:root 0755`). No `curl | sh`.
+- the tools venv `<prefix>-tools` (default `/opt/agentkit-tools`, root-owned, `go-w`): pinned `ansible-core`
+  and `ansible-lint`, on `/usr/bin/python3` if it is 3.11 or 3.12 (ansible-core 2.16 supports up to 3.12),
+  else on a managed Python 3.12 in `<prefix>-python`. `ansible-lint` is linked into `<bin-dir>` if it was
+  missing; `ansible`, `ansible-playbook`, `ansible-vault`, `ansible-galaxy` and `ansible-config` only if the
+  distribution has no ansible-core >= 2.16 (e.g. Debian 12, Rocky 9). Existing regular files in `<bin-dir>`
+  are never replaced.
+
+Pinned versions live as constants at the top of `scripts/deps.sh`: `UV_VERSION` with one `UV_SHA256` entry per
+target, `ANSIBLE_CORE_VERSION`, `ANSIBLE_LINT_VERSION`. To bump uv, change `UV_VERSION` and replace every
+checksum with the value from the release's `uv-<target>.tar.gz.sha256` files; to bump ansible, change the
+version constants (ansible-lint's own `ansible-core` requirement must still be met). Re-running `--system`
+does not upgrade tools that are already present; remove `<prefix>-tools` or `<bin-dir>/uv` first to pick up a
+new pin.
+
+Tested in containers (`tests/docker`, `uv run pytest tests/docker -k ubuntu`; CI runs Ubuntu) on Ubuntu 24.04,
+Debian 12, Rocky Linux 9 and Fedora 41.
 
 `--orchestrator-user` defaults to `$SUDO_USER` (`--agent-user` is a deprecated alias). Re-running the command is safe. It refreshes the venv, keeps a
 `token_file:` line that you added by hand, and skips steps that are already done. To update the
@@ -882,5 +926,9 @@ Logs:
 ```bash
 uv sync
 uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest
-~/.local/bin/shellcheck install.sh
+~/.local/bin/shellcheck -x install.sh scripts/deps.sh
 ```
+
+`tests/docker` runs `install.sh --system --yes` in fresh Ubuntu 24.04, Debian 12, Rocky Linux 9 and Fedora 41
+containers (network needed, roughly 15 s to 2 min each) and checks that a second run installs nothing. It
+is skipped without a working Docker or with `AGENTKIT_SKIP_DOCKER=1`; `-k ubuntu` selects one distribution.

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# The docker tests (tests/docker) run install.sh --system in fresh containers and take minutes; only the
+# install-ubuntu job runs them.
+env:
+  AGENTKIT_SKIP_DOCKER: "1"
+
 jobs:
   checks:
     runs-on: ubuntu-24.04
@@ -49,7 +54,26 @@ jobs:
         run: uv run mypy
 
       - name: Shellcheck
-        run: shellcheck install.sh
+        run: shellcheck -x install.sh scripts/deps.sh
 
       - name: Tests
         run: uv run pytest
+
+  install-ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AGENTKIT_SKIP_DOCKER: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: install.sh --system in a fresh ubuntu:24.04 container
+        run: uv run pytest tests/docker -k ubuntu -s
