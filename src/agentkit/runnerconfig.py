@@ -14,10 +14,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationError, field_validator
 
 from agentkit.agents import CLAUDE_AUTH_ENV
-from agentkit.runnerproto import ENV_NAME_RE, Layout
+from agentkit.runnerproto import DEFAULT_MAX_BUNDLE_BYTES, ENV_NAME_RE, Layout
 
 SYSTEM_CONFIG_PATH = Path("/etc/agentkit/runner.yaml")
 RUNNER_EXEC_BIN = "/usr/local/bin/agentkit-runner-exec"
@@ -53,6 +53,7 @@ class RunnerConfig(BaseModel):
     runner_root: Path = DEFAULT_RUNNER_ROOT
     exchange_root: Path = DEFAULT_EXCHANGE_ROOT
     env_file: Path | None = None
+    max_bundle_bytes: PositiveInt = DEFAULT_MAX_BUNDLE_BYTES
 
     @field_validator("runner_user")
     @classmethod
@@ -69,7 +70,7 @@ class RunnerConfig(BaseModel):
         return value
 
     def layout(self, project: str) -> Layout:
-        return Layout(self.runner_root / project, self.exchange_root / project)
+        return Layout(self.runner_root / project, self.exchange_root / project, self.max_bundle_bytes)
 
 
 def load_runner_config(path: Path = SYSTEM_CONFIG_PATH, trusted_uid: int = 0) -> RunnerConfig | None:

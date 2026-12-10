@@ -1,0 +1,76 @@
+"""Tests for agentkit.branchpaths and the MR description sections that use it."""
+
+from __future__ import annotations
+
+from agentkit.branchpaths import build_config_changes, deploy_requirements_path, protected_changes
+from agentkit.mrdesc import GATE_BANNER, release_mr_description, task_mr_description
+
+
+def test_protected_changes_match_approvals_and_vaults_at_any_depth() -> None:
+    paths = [
+        "releases/approvals/1.0.0-production",
+        "releases/notes.md",
+        "deploy/ansible/group_vars/production/vault.yml",
+        "deploy/ansible/group_vars/staging/vault.index",
+        "deploy/ansible/group_vars/staging/vault.yml.example",
+        "vault.yml",
+        "src/app.py",
+    ]
+
+    assert protected_changes(paths) == [
+        "releases/approvals/1.0.0-production",
+        "deploy/ansible/group_vars/production/vault.yml",
+        "deploy/ansible/group_vars/staging/vault.index",
+        "vault.yml",
+    ]
+
+
+def test_build_config_changes_match_common_names_and_extra_paths() -> None:
+    # Arrange
+    paths = [
+        "package.json",
+        "web/pnpm-lock.yaml",
+        "app/build.gradle.kts",
+        "gradle/wrapper/gradle-wrapper.properties",
+        "pom.xml",
+        "pyproject.toml",
+        "tests/conftest.py",
+        "Makefile",
+        "web/vite.config.ts",
+        "web/vitest.config.mts",
+        "playwright.config.ts",
+        ".agents/profile.yaml",
+        "deploy/ansible/requirements.yml",
+        "requirements.yml",
+        "src/main.py",
+        "README.md",
+    ]
+
+    # Act
+    hits = build_config_changes(paths, (deploy_requirements_path("deploy/ansible/"),))
+
+    # Assert
+    assert hits == paths[:13]
+
+
+def test_task_description_has_banner_and_build_config_section() -> None:
+    text = task_mr_description(lambda _name: None, "T-0001", "lint ✓", "url", "alice", ["package.json"])
+
+    assert GATE_BANNER in text
+    assert "## ⚠️ Build/test configuration changed" in text
+    assert "- `package.json`" in text
+
+
+def test_task_description_without_build_config_changes_has_no_section() -> None:
+    text = task_mr_description(lambda _name: None, "T-0001", "lint ✓", "url", "alice")
+
+    assert GATE_BANNER in text
+    assert "Build/test configuration" not in text
+
+
+def test_release_description_has_banner_and_section() -> None:
+    text = release_mr_description("notes", "1.0.0", ["T-0001"], ["pyproject.toml"])
+
+    assert GATE_BANNER in text
+    assert "- `pyproject.toml`" in text
+    assert text.index("Build/test configuration") < text.index("## Release notes")

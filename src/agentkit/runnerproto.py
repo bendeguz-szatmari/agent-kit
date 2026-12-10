@@ -20,6 +20,7 @@ MAX_REQUEST_BYTES = 1_000_000
 MAX_PROMPT_CHARS = 300_000
 MAX_OUTPUT_CHARS = 200_000
 MAX_REPORT_BYTES = 64_000
+DEFAULT_MAX_BUNDLE_BYTES = 2 * 1024**3  # largest outbox bundle O copies back (runner.yaml: max_bundle_bytes)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
@@ -244,13 +245,17 @@ def result_line(reply: BaseModel) -> str:
 class Layout:
     """Where R works (`workspace_root`, R-owned) and where O drops bundles (`exchange`, O-owned).
 
-    `workspace_root.parent` must not be replaceable by R: /var/lib/agentkit-runner (its parent is
-    root's) in system mode, the O-owned `.agents/` in local mode. O opens outbox entries beneath it
-    without following symlinks.
+    In system mode R owns /var/lib/agentkit-runner (its home, `workspace_root.parent`) and everything
+    below it, so R can replace any entry there, including `<project>/` and `outbox/`, with a symlink. O's
+    safety does not rely on those directories being stable: it walks from `workspace_root.parent`
+    (whose own parent, /var/lib, is root's) opening every component with O_NOFOLLOW (`open_beneath`),
+    copies only regular files and directories, and caps a copied bundle at `max_bundle_bytes`. In local
+    mode both areas live in the O-owned `.agents/`.
     """
 
     workspace_root: Path
     exchange: Path
+    max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES
 
     @property
     def work(self) -> Path:

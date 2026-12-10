@@ -2,11 +2,16 @@
 
 Everything here lives in R's own area (`Layout.workspace_root`). The only thing read outside it is a
 bundle file inside the exchange dir, named (never given as a path) by the request.
+
+The wrapper's own commands (git, and the `bash` that starts each step) are resolved once from a fixed
+system PATH, never from R's PATH (R can write ~/.local/bin). The wrapper's git ignores global/system
+config and hooks; R's ~/.local/bin is only on the PATH the steps and agents themselves get.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import glob
 import os
 import secrets
@@ -37,6 +42,16 @@ KILL_GRACE_SECONDS = 5
 DIR_MODES = {"root": 0o711, "work": 0o700, "outbox": 0o755}
 MAX_REPORTS = 20
 INCOMING_REF = "refs/agentkit/incoming"
+SYSTEM_PATH = "/usr/bin:/bin"
+WRAPPER_GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": SYSTEM_PATH}
+WRAPPER_GIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+
+
+@functools.cache
+def system_binary(name: str) -> str:
+    """Absolute path of a system tool from SYSTEM_PATH (falls back to /usr/bin/<name>, which then fails
+    with "executable not found" instead of running something from R's PATH)."""
+    return shutil.which(name, path=SYSTEM_PATH) or f"/usr/bin/{name}"
 
 
 class RunnerWorkError(RuntimeError):
@@ -123,8 +138,8 @@ class Workspace:
     def git(
         self, cwd: Path, *args: str, extra_env: Mapping[str, str] | None = None, check: bool = True
     ) -> Completed:
-        env = {**self.env, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(extra_env or {})}
-        result = run_command(["git", *args], cwd, env, GIT_TIMEOUT)
+        env = {**self.env, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(extra_env or {}), **WRAPPER_GIT_ENV}
+        result = run_command([system_binary("git"), *WRAPPER_GIT_CONFIG, *args], cwd, env, GIT_TIMEOUT)
         if check and not result.ok:
             raise RunnerWorkError(
                 f"git {' '.join(args[:3])} failed ({result.returncode}): {result.output[-2000:]}"
@@ -250,7 +265,7 @@ def run_steps(
                                      output="timeout exhausted"))  # fmt: skip
             break
         started = time.monotonic()
-        result = run_command(["bash", "-c", step.command], checkout, env, remaining)
+        result = run_command([system_binary("bash"), "-c", step.command], checkout, env, remaining)
         reply = StepReply(
             name=step.name,
             returncode=result.returncode,

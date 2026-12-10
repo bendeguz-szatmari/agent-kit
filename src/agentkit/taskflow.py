@@ -15,8 +15,15 @@ from pathlib import Path
 from agentkit import db
 from agentkit.agents import AgentResult
 from agentkit.backlog import TASK_ID_RE, Status, Task, TaskType
+from agentkit.branchpaths import (
+    build_config_changes,
+    deploy_requirements_path,
+    protected_changes,
+    protected_reason,
+)
 from agentkit.clock import iso
 from agentkit.context import Ctx
+from agentkit.gate import status_text
 from agentkit.gitlab import file_web_url
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.mrdesc import task_mr_description
@@ -373,10 +380,29 @@ def _push_lease(ctx: Ctx, row: db.TaskRow) -> str | None:
     return ctx.git.rev_parse(remote) if ctx.git.ref_exists(remote) else None
 
 
+def branch_changes(ctx: Ctx, branch: str) -> list[str]:
+    """Paths the local branch changes relative to the default branch (merge-base diff)."""
+    return ctx.git.changed_paths(ctx.default_ref, f"refs/heads/{branch}")
+
+
+def protected_problem(changed: list[str]) -> str:
+    """Why an agent branch must not be pushed ('' when it touches no human-owned path)."""
+    hits = protected_changes(changed)
+    return protected_reason(hits) if hits else ""
+
+
+def build_config_paths(ctx: Ctx, changed: list[str]) -> list[str]:
+    return build_config_changes(changed, (deploy_requirements_path(ctx.profile.deploy.playbook_dir),))
+
+
 def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str) -> db.TaskRow:
     sha = branch_head(ctx, row.branch)
+    changed = branch_changes(ctx, row.branch)
+    problem = protected_problem(changed)
+    if problem:
+        return _stop(ctx, row, task, None, problem)
     ctx.git.push_branch(row.branch, force_with_lease_sha=_push_lease(ctx, row))
-    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, gate_summary, ref=row.branch)
+    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate_summary), ref=row.branch)
     existing = ctx.gitlab.find_open_mr(row.branch)
     section = ctx.profile.gitlab
     backlog_url = file_web_url(section, ctx.profile.default_branch, f"backlog/{task.file}") if task else ""
@@ -384,7 +410,12 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
         prefix = "[infra] " if row.type == TaskType.INFRA.value else ""
         title = f"{prefix}{row.id}: {task.title if task else row.title}"
         description = task_mr_description(
-            lambda name: branch_file(ctx, row, name), row.id, gate_summary, backlog_url, section.human_reviewer
+            lambda name: branch_file(ctx, row, name),
+            row.id,
+            gate_summary,
+            backlog_url,
+            section.human_reviewer,
+            build_config_paths(ctx, changed),
         )
         existing = ctx.gitlab.create_mr(
             row.branch, ctx.profile.default_branch, title, description, section.human_reviewer

@@ -10,7 +10,14 @@ Hardening (see README "Security model"):
 - Subprocesses get a from-scratch environment and a temp cwd; ANSIBLE_CONFIG is pinned.
 - Artifacts are copied (no symlinks) into the deploy-owned state dir and the COPY is verified and
   deployed; human-approved environments only ever get a copy staged by an earlier auto-env deploy.
-- Deploy records and logs live in the deploy-owned state dir; the orchestrator only reads them.
+- Deploy records and logs live in the deploy-owned state dir; the orchestrator only reads the records.
+- The caller (the runner user, via sudo) never sees raw Ansible output, which can carry secrets: check/run/
+  rollback print only a summary (task names with changed/failed per host, PLAY RECAP, exit code). The full
+  masked output goes to logs/ (0700, files 0600, deploy user only). Only `provision` (the human's path
+  through agentctl) prints full output and runs check mode with --diff.
+- check/run/rollback hold an exclusive lock on <state_dir>/deploy.lock; a `started` record is written
+  before Ansible runs, the final record after, so an interrupted deploy stays visible.
+- A human-approved environment never moves backwards through `run`; `rollback` is the only way back.
 """
 
 from __future__ import annotations
@@ -19,12 +26,13 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,7 +42,7 @@ from typing import Any
 import httpx
 import yaml
 
-from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK
+from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, ansibleout
 from agentkit.approvals import approval_path, check_approval
 from agentkit.artifactstore import ArtifactError, ArtifactStore, StagedArtifact
 from agentkit.build import tag_for
@@ -49,10 +57,12 @@ from agentkit.deploystate import (
     under_sudo,
 )
 from agentkit.gitops import Git
+from agentkit.locks import LockBusyError, exclusive
 from agentkit.manifest import verify_artifact
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.procs import CommandError, Runner, SubprocessRunner, dry_run_enabled
 from agentkit.profile import Profile, ProfileError, parse_profile
+from agentkit.versioncmp import VersionError, is_older
 
 VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 ENV_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -66,6 +76,11 @@ PROFILE_PATH = ".agents/profile.yaml"
 FALLBACK_BRANCH = "main"
 RECORD_MODE = 0o644
 DIR_MODE = 0o755
+LOG_MODE = 0o600
+LOG_DIR_MODE = 0o700
+LOCK_NAME = "deploy.lock"
+LOCKED_COMMANDS = ("check", "run", "rollback")
+STARTED = "started"
 
 
 class DeployError(Exception):
@@ -136,12 +151,21 @@ class Deployer:
         return out
 
     def history(self, environment: str) -> list[dict[str, Any]]:
-        return [r for r in self._records(f"*-{environment}-*.json") if r.get("environment") == environment]
+        """Final records (success/failed) of an environment, oldest first; `started` markers excluded."""
+        records = self._records(f"*-{environment}-*.json")
+        return [r for r in records if r.get("environment") == environment and r.get("result") != STARTED]
 
     def successful_versions(self, environment: str) -> list[str]:
         return [r["version"] for r in self.history(environment) if r.get("result") == "success"]
 
-    def record(self, environment: str, version: str, action: str, result: str, manifest_sha: str) -> Path:
+    def current_version(self, environment: str) -> str | None:
+        """The version the last successful run/rollback put on the environment."""
+        successes = self.successful_versions(environment)
+        return successes[-1] if successes else None
+
+    def record(
+        self, environment: str, version: str, action: str, result: str, manifest_sha: str, deploy_id: str = ""
+    ) -> Path:
         directory = self.config.state_dir
         _ensure_dir(directory)
         now = datetime.now(UTC)
@@ -152,8 +176,10 @@ class Deployer:
             "result": result,
             "manifest_sha256": manifest_sha,
             "at": now.isoformat(timespec="seconds"),
+            "deploy_id": deploy_id,
         }
-        path = directory / f"{now.strftime('%Y%m%dT%H%M%S%f')}-{environment}-{version}-{action}.json"
+        suffix = f"-{STARTED}" if result == STARTED else ""
+        path = directory / f"{now.strftime('%Y%m%dT%H%M%S%f')}-{environment}-{version}-{action}{suffix}.json"
         path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
         path.chmod(RECORD_MODE)
         return path
@@ -163,6 +189,24 @@ class Deployer:
     def validate_env(self, profile: Profile, environment: str) -> None:
         if not ENV_RE.match(environment) or environment not in profile.deploy.environments:
             raise DeployError(f"unknown environment: {environment}", EXIT_CONFIG)
+
+    def require_not_older(self, profile: Profile, environment: str, version: str) -> None:
+        """`run` on a human-approved environment never goes back to an older version (replay of an old
+        approval); `rollback` is the only way back."""
+        if profile.deploy.environments[environment].approval != "human":
+            return
+        current = self.current_version(environment)
+        if current is None:
+            return
+        try:
+            older = is_older(version, current)
+        except VersionError as exc:
+            raise DeployError(f"cannot compare {version} with the deployed {current}: {exc}") from exc
+        if older:
+            raise DeployError(
+                f"{version} is older than {current}, currently deployed on {environment}; use `rollback` "
+                "to go back to the previous version"
+            )
 
     def validate_target(self, profile: Profile, environment: str, version: str) -> None:
         self.validate_env(profile, environment)
@@ -227,7 +271,9 @@ class Deployer:
         ref = self.default_ref()
         path = approval_path(version, environment)
         exists = self.git.show_file(ref, path) is not None
-        result = check_approval(exists, self.git.path_identities(ref, path), profile.git.agent_email)
+        result = check_approval(
+            exists, self.git.path_identities(ref, path), profile.git.agent_email, self.git.first_parent_shas(ref)
+        )
         if not result.approved:
             raise DeployError(f"{environment} deploy of {version} not approved: {result.reason}")
         auto = [name for name, env in environments.items() if env.approval == "auto"]
@@ -237,43 +283,59 @@ class Deployer:
     # --- ansible ---------------------------------------------------------------------------------------
 
     def ansible(
-        self, profile: Profile, ref: str, playbook: str, environment: str, extra: dict[str, str], check: bool
+        self,
+        profile: Profile,
+        ref: str,
+        playbook: str,
+        environment: str,
+        extra: dict[str, str],
+        check: bool,
+        full_output: bool = False,
     ) -> bool:
+        """Run ansible-playbook. The caller sees only a sanitized summary unless full_output (provision,
+        the human's path), which also adds --diff to check mode."""
         tree = Path(tempfile.mkdtemp(prefix="tree-", dir=self.workdir))
         try:
             playbook_root = self.git.export_dir(ref, profile.deploy.playbook_dir, tree)
             self._overlay_vaults(profile, playbook_root)
-            env = self._ansible_env(playbook_root, tree)
-            argv = ansible_argv(profile, playbook_root, playbook, environment, extra, check)
+            env = self._ansible_env(playbook_root, tree, environment)
+            argv = ansible_argv(profile, playbook_root, playbook, environment, extra, check, diff=full_output)
             if self.dry_run:
                 print("dry-run:", " ".join(argv))
                 return True
             result = self.runner.run(argv, cwd=playbook_root, env=env, timeout=ANSIBLE_TIMEOUT)
-            self._write_log(
-                environment, extra.get("app_version", "provision"), argv, result.output, result.returncode
-            )
+            label = f"deploy-{environment}-{extra.get('app_version', 'provision')}"
+            log_path = self._write_log(label, argv, result.output, result.returncode)
+            if full_output:
+                print(mask_secrets(result.output)[-6000:])
+            else:
+                print(ansibleout.summarize(result.output, result.returncode))
+            print(f"log (deploy user only): {log_path}")
             return result.ok
         finally:
             shutil.rmtree(tree, ignore_errors=True)
 
-    def _ansible_env(self, playbook_root: Path, tree: Path) -> dict[str, str]:
+    def _ansible_env(self, playbook_root: Path, tree: Path, environment: str) -> dict[str, str]:
         return {
             "ANSIBLE_CONFIG": ansible_config(playbook_root),
             "ANSIBLE_NOCOLOR": "1",
             "ANSIBLE_RETRY_FILES_ENABLED": "0",
-            "ANSIBLE_COLLECTIONS_PATH": self._install_collections(playbook_root, tree),
+            "ANSIBLE_COLLECTIONS_PATH": self._install_collections(playbook_root, tree, environment),
         }
 
-    def _write_log(self, environment: str, version: str, argv: list[str], output: str, code: int) -> None:
-        masked = mask_secrets(output)
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    def _write_log(self, label: str, argv: Sequence[str], output: str, code: int) -> Path:
+        """Full masked output, readable only by the deploy user (logs/ 0700, file 0600)."""
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
         _ensure_dir(self.config.state_dir)
-        _ensure_dir(self.config.logs)
-        log_path = self.config.logs / f"deploy-{environment}-{version}-{stamp}.log"
-        log_path.write_text(f"$ {' '.join(argv)}\n{masked}\n[exit {code}]\n", encoding="utf-8")
-        log_path.chmod(RECORD_MODE)
-        print(masked[-6000:])
-        print(f"log: {log_path}")
+        logs = self.config.logs
+        logs.mkdir(mode=LOG_DIR_MODE, parents=True, exist_ok=True)
+        logs.chmod(LOG_DIR_MODE)  # also tightens a logs/ dir created 0755 by older versions
+        log_path = logs / f"{label}-{stamp}.log"
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, LOG_MODE)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"$ {' '.join(argv)}\n{mask_secrets(output)}\n[exit {code}]\n")
+        log_path.chmod(LOG_MODE)
+        return log_path
 
     def _overlay_vaults(self, profile: Profile, playbook_root: Path) -> None:
         """Playbooks come from the tag, but encrypted vault files (human-written environment state) come
@@ -290,7 +352,7 @@ class Deployer:
                 target.unlink(missing_ok=True)
                 target.write_text(content, encoding="utf-8")
 
-    def _install_collections(self, playbook_root: Path, tree: Path) -> str:
+    def _install_collections(self, playbook_root: Path, tree: Path, environment: str) -> str:
         requirements = playbook_root / "requirements.yml"
         target = tree / "collections"
         if not requirements.is_file() or self.dry_run:
@@ -301,7 +363,10 @@ class Deployer:
             timeout=GALAXY_TIMEOUT,
         )
         if not result.ok:
-            raise DeployError(f"ansible-galaxy failed: {result.output[-500:]}")
+            log_path = self._write_log(f"galaxy-{environment}", result.argv, result.output, result.returncode)
+            raise DeployError(
+                f"ansible-galaxy failed (exit {result.returncode}); log (deploy user only): {log_path}"
+            )
         return str(target)
 
     # --- subcommands -----------------------------------------------------------------------------------
@@ -312,12 +377,29 @@ class Deployer:
         self.validate_target(profile, environment, version)
         if not check:
             self.require_approval(profile, environment, version)
+            self.require_not_older(profile, environment, version)
         staged = self.staged_artifact(profile, environment, version)
         extra = {"app_version": version, "artifact_dir": str(staged.path.resolve())}
-        ok = self.ansible(profile, sha, profile.deploy.playbooks.deploy, environment, extra, check)
-        if not check and not self.dry_run:
-            self.record(environment, version, "run", "success" if ok else "failed", staged.manifest_sha)
+        playbook = profile.deploy.playbooks.deploy
+        if check or self.dry_run:
+            ok = self.ansible(profile, sha, playbook, environment, extra, check)
+        else:
+            ok = self._recorded(environment, version, "run", staged.manifest_sha,
+                                lambda: self.ansible(profile, sha, playbook, environment, extra, check=False))  # fmt: skip
         return EXIT_OK if ok else EXIT_FAILURE
+
+    def _recorded(
+        self, environment: str, version: str, action: str, manifest_sha: str, run: Callable[[], bool]
+    ) -> bool:
+        """`started` record, then run, then the final record (also when run raises)."""
+        deploy_id = secrets.token_hex(8)
+        self.record(environment, version, action, STARTED, manifest_sha, deploy_id)
+        ok = False
+        try:
+            ok = run()
+        finally:
+            self.record(environment, version, action, "success" if ok else "failed", manifest_sha, deploy_id)
+        return ok
 
     def smoke(self, environment: str) -> int:
         profile = self.profile_at(self.default_ref())
@@ -343,9 +425,12 @@ class Deployer:
         self.require_approval(profile, environment, previous)
         staged = self.staged_artifact(profile, environment, previous)
         extra = {"app_version": previous, "artifact_dir": str(staged.path.resolve())}
-        ok = self.ansible(profile, sha, profile.deploy.playbooks.rollback, environment, extra, check=False)
-        if not self.dry_run:
-            self.record(environment, previous, "rollback", "success" if ok else "failed", staged.manifest_sha)
+        playbook = profile.deploy.playbooks.rollback
+        if self.dry_run:
+            ok = self.ansible(profile, sha, playbook, environment, extra, check=False)
+        else:
+            ok = self._recorded(environment, previous, "rollback", staged.manifest_sha,
+                                lambda: self.ansible(profile, sha, playbook, environment, extra, check=False))  # fmt: skip
         print(f"rollback {environment} -> {previous}: {'OK' if ok else 'FAILED'}")
         return EXIT_OK if ok else EXIT_FAILURE
 
@@ -359,7 +444,9 @@ class Deployer:
             raise DeployError(f"{ref} is not on the default branch")
         profile = self.profile_at(sha)
         self.validate_env(profile, environment)
-        ok = self.ansible(profile, sha, profile.deploy.playbooks.provision, environment, {}, check)
+        ok = self.ansible(
+            profile, sha, profile.deploy.playbooks.provision, environment, {}, check, full_output=True
+        )
         return EXIT_OK if ok else EXIT_FAILURE
 
 
@@ -376,7 +463,13 @@ def ansible_config(playbook_root: Path) -> str:
 
 
 def ansible_argv(
-    profile: Profile, playbook_root: Path, playbook: str, environment: str, extra: dict[str, str], check: bool
+    profile: Profile,
+    playbook_root: Path,
+    playbook: str,
+    environment: str,
+    extra: dict[str, str],
+    check: bool,
+    diff: bool = False,
 ) -> list[str]:
     argv = [
         "ansible-playbook",
@@ -388,7 +481,7 @@ def ansible_argv(
     ]
     for key, value in extra.items():
         argv += ["--extra-vars", f"{key}={value}"]
-    return argv + (["--check", "--diff"] if check else [])
+    return argv + (["--check"] if check else []) + (["--diff"] if check and diff else [])
 
 
 @contextmanager
@@ -455,10 +548,25 @@ def dispatch(deployer: Deployer, args: argparse.Namespace) -> int:
     return deployer.provision(args.environment, args.ref, args.check)
 
 
+@contextmanager
+def deploy_lock(config: DeployConfig, command: str) -> Iterator[None]:
+    """Exclusive, non-blocking lock for check/run/rollback; other subcommands run unlocked."""
+    if command not in LOCKED_COMMANDS:
+        yield
+        return
+    _ensure_dir(config.state_dir)
+    try:
+        with exclusive(config.state_dir / LOCK_NAME):
+            yield
+    except LockBusyError as exc:
+        raise DeployError("another check/run/rollback is in progress; try again when it has finished") from exc
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)  # argparse rejects unknown/extra arguments (exit 2)
     try:
-        with session(load_config(), dry_run=dry_run_enabled(args.dry_run)) as deployer:
+        config = load_config()
+        with deploy_lock(config, args.command), session(config, dry_run=dry_run_enabled(args.dry_run)) as deployer:
             return dispatch(deployer, args)
     except DeployError as exc:
         print(f"agentkit-deploy: {exc}", file=sys.stderr)

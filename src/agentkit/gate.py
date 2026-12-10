@@ -25,6 +25,7 @@ FAILED_TEST_PATTERNS = (
     re.compile(r"^\[ERROR\]\s+(\S+)\s+.*<<<\s*FAILURE", re.MULTILINE),  # maven surefire
 )
 MAX_FAILED_NAMES = 20
+STATUS_PREFIX = "runner-reported: "
 TAIL_LINES = 40
 
 
@@ -58,6 +59,11 @@ class GateResult:
             lines += ["", "Last output lines:", "```", step.tail, "```"]
         lines += ["", f"Full log: {self.log_path}"]
         return "\n".join(lines) + "\n"
+
+
+def status_text(summary: str) -> str:
+    """Commit status description: the gate runs on the agent runner, so its result is runner-reported."""
+    return f"{STATUS_PREFIX}{summary}"
 
 
 def summarize(steps: tuple[StepResult, ...]) -> str:
@@ -131,7 +137,7 @@ class Gate:
         if not report or self.gitlab is None:
             return
         try:
-            self.gitlab.set_status(sha, state, name, text, ref=ref)
+            self.gitlab.set_status(sha, state, name, status_text(text), ref=ref)
         except GitLabError as exc:
             log_file = self.log_dir / "agentkit-gitlab-errors.log"
             log_file.parent.mkdir(parents=True, exist_ok=True)

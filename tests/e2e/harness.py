@@ -239,7 +239,7 @@ class StubAgents:
     """
 
     architect: deque[str] = field(default_factory=deque)  # ok | blocked
-    developer: deque[str] = field(default_factory=deque)  # ok | fail_lint | fail | kill
+    developer: deque[str] = field(default_factory=deque)  # ok|fail_lint|fail|kill|forge_approval|build_config
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
     deploy_hook: Callable[[AgentRequest], AgentResult] | None = None
@@ -292,6 +292,10 @@ class StubAgents:
         cwd = request.cwd
         _write(cwd / "app.txt", f"feature {request.task}\n")
         _write(cwd / "src" / f"{request.task}.txt", f"implementation of {request.task}\n")
+        if mode == "forge_approval":
+            _write(cwd / "releases" / "approvals" / "9.9.9-production", "approved\n")
+        if mode == "build_config":
+            _write(cwd / "package.json", "{}\n")
         if mode == "fail_lint":
             _write(cwd / "FAIL_LINT", "lint error\n")
         else:

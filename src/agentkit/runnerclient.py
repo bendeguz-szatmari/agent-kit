@@ -101,7 +101,8 @@ class RunnerClient:
         return open_beneath(root.parent, (root.name, "outbox"))
 
     def fetch(self, outbox_bundle: str, src_ref: str, dest_ref: str) -> None:
-        """Copy R's outbox bundle (regular file, no symlinks anywhere) and fetch one ref from the copy."""
+        """Copy R's outbox bundle (regular file, no symlinks anywhere, at most `max_bundle_bytes`) and fetch
+        one ref from the copy (objects fsck-checked)."""
         if not BUNDLE_RE.match(outbox_bundle):
             raise RunnerError(f"runner returned an invalid bundle name: {outbox_bundle!r}")
         copy = self._exchange() / f"incoming-{outbox_bundle}"
@@ -109,7 +110,7 @@ class RunnerClient:
         try:
             fd = self._outbox_fd()
             try:
-                copy_file_at(fd, outbox_bundle, copy, outbox_bundle)
+                copy_file_at(fd, outbox_bundle, copy, outbox_bundle, self.layout.max_bundle_bytes)
             finally:
                 os.close(fd)
             self.git.fetch_bundle(copy, f"+{src_ref}:{dest_ref}")

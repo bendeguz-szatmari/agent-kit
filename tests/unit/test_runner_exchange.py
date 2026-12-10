@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,7 +16,7 @@ from agentkit.clock import FixedClock
 from agentkit.gitops import Git, Identity
 from agentkit.procs import SubprocessRunner
 from agentkit.runner import LocalRunnerTransport
-from agentkit.runnerclient import RunnerClient, git_identity
+from agentkit.runnerclient import RunnerClient, RunnerError, git_identity
 from agentkit.runnerconfig import local_layout
 from agentkit.runnerexec import ResultBackend
 from agentkit.runnerproto import AgentCall, ArtifactGlob, StepSpec
@@ -125,6 +125,22 @@ def test_symlinked_outbox_bundle_is_refused(repo: Path, tmp_path: Path) -> None:
 
     with pytest.raises(Exception, match="not a regular file"):
         client.fetch("T-0001-developer.bundle", "refs/heads/feat/T-0001", "refs/heads/feat/T-0001")
+
+
+def test_oversized_outbox_bundle_is_refused_and_not_left_behind(repo: Path) -> None:
+    # Arrange: a 10-byte cap and a 20-byte "bundle" in the outbox
+    layout = replace(local_layout(repo), max_bundle_bytes=10)
+    transport = LocalRunnerTransport(layout, ResultBackend(WritingAgent()))
+    client = RunnerClient(
+        transport, Git(SubprocessRunner(), repo), "project", FixedClock(datetime(2026, 12, 1, tzinfo=UTC))
+    )
+    layout.outbox.mkdir(parents=True)
+    (layout.outbox / "T-0001-developer.bundle").write_bytes(b"x" * 20)
+
+    # Act / Assert
+    with pytest.raises(RunnerError, match="over the limit of 10"):
+        client.fetch("T-0001-developer.bundle", "refs/heads/feat/T-0001", "refs/heads/feat/T-0001")
+    assert list(layout.exchange.iterdir()) == []
 
 
 def test_rebase_conflict_leaves_the_clone_for_the_agent(repo: Path) -> None:

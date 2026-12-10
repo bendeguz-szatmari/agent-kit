@@ -289,8 +289,8 @@ agent's working tree, and the commands come from the orchestrator's (default-bra
 the commit under test. Each step's timeout is the remaining gate
 budget, out of `gate.timeout_minutes`. If the commit touches `playbook_dir` (compared with the default
 branch), `agentkit-infra-check` becomes a required step. The gate posts commit status `gate.status_name`
-as `running`, then `success` or `failed`, with a description such as `lint ✓ unit ✓ e2e ✗ (3 failed)`,
-truncated to 255 characters. Logs go to `.agents/logs/gate-<ref>-<sha>-<ts>.log` and results to
+as `running`, then `success` or `failed`, with a description such as
+`runner-reported: lint ✓ unit ✓ e2e ✗ (3 failed)`, truncated to 255 characters. Logs go to `.agents/logs/gate-<ref>-<sha>-<ts>.log` and results to
 `gate_runs`.
 
 Why there is no GitLab CI:
@@ -300,6 +300,16 @@ Why there is no GitLab CI:
   codes. An MR is opened, and a rebased MR is pushed, only when **both** are green.
 - **The result still shows on the MR:** the commit status creates an *external* pipeline that GitLab
   displays, and "Pipelines must succeed" can use it (see [10](#10-gitlab-offering-and-tier-matrix)).
+
+**The gate is advisory.** It runs as the runner user, the same OS user that runs the agents, so an agent
+could in principle tamper with what the gate executes or reports (build files, test config, tools in its
+home). Hence the `runner-reported:` prefix on the status, a banner in every agent MR, and an MR section
+**⚠️ Build/test configuration changed** listing changed paths such as `package.json`, lockfiles,
+`*.gradle*` and the Gradle wrapper, `pom.xml`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`,
+`Makefile`, `*.config.{js,ts,mjs,cjs}`, vitest/jest/playwright configs, `.agents/profile.yaml` and
+`<playbook_dir>/requirements.yml`. Review those changes before trusting a green gate. The wrapper itself
+runs `git` and `bash` from `/usr/bin:/bin` (never from the runner's `~/.local/bin`), with
+`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and hooks disabled; the steps keep the runner's PATH.
 
 `agentctl gate --local [<ref>]` runs the same gate without reporting to GitLab.
 `agentctl gate <ref>` reports the status.
@@ -349,10 +359,22 @@ of the checkout) into its outbox; the orchestrator copies them again without fol
   (symlinks and special files are refused), verifies the **copy** against the build's manifest checksum
   and deploys the copy. Every later deploy of that version (production, rollbacks) uses that copy as-is,
   re-verified, never re-copied: production gets exactly the bytes staging got.
-- `run` for production re-checks the approval file and its commit authors, requires a successful deploy
+- `run` for production re-checks the approval file and its commit authors (no agent identity, and every
+  commit that touched it on the default branch's **first-parent** chain), requires a successful deploy
   of the version to an `approval: auto` environment, and refuses when no staged copy exists.
+- `run` on an `approval: human` environment refuses a version **older** than the one currently deployed
+  there successfully (semantic-version order), so an old approval cannot be replayed to downgrade
+  production. `rollback` is the only way back.
 - `rollback` redeploys the previous successful version with that version's own `rollback.yml`.
-- `provision` (run only by you through `agentctl provision`) accepts only refs on the default branch.
+- `check`, `run` and `rollback` take an exclusive lock (`<state_dir>/deploy.lock`) and fail fast when
+  another one is running. `run`/`rollback` write a `started` record before Ansible and the final record
+  after; a `started` without a result shows as **interrupted** in `agentctl status` and `agentctl artifacts`.
+- The caller (the deployer agent, as the runner user) never sees raw Ansible output: `check` (check mode,
+  **no** `--diff`), `run` and `rollback` print only `TASK <name> on <host>: changed|failed` lines, the
+  `PLAY RECAP` and the exit code. The full output (secrets masked) is logged to `<state_dir>/logs/`
+  (`0700`, files `0600`, deploy user only).
+- `provision` (run only by you through `agentctl provision`) accepts only refs on the default branch, and
+  is the only subcommand that prints full Ansible output and runs check mode with `--diff`.
 
 ### Profile examples (`build` and `stack.commands`)
 
@@ -441,7 +463,7 @@ All commands accept `--project <path>` (by default the git root of the cwd) and 
 | Command | What it does |
 |---|---|
 | `agentctl new "<title>" [--no-edit]` | creates `backlog/T-NNNN-<slug>.md` (status `idea`) and opens `$EDITOR` |
-| `agentctl status [<id>]` | tasks and releases table. With an ID: runs, gate runs and the blocked reason |
+| `agentctl status [<id>]` | tasks and releases table, plus interrupted deploys. With an ID: runs, gate runs and the blocked reason |
 | `agentctl resume <id>` | resumes a blocked or needs_human task from its step |
 | `agentctl resume release <version>` | resumes a `build_failed` / `deploy_failed` release |
 | `agentctl retry <id> [--yes]` | restarts from planning and discards the branch (asks for confirmation) |
@@ -451,7 +473,7 @@ All commands accept `--project <path>` (by default the git root of the cwd) and 
 | `agentctl approve-production <version> [--yes]` | commits the production approval file as you |
 | `agentctl gate [--local] [<ref>]` | runs the gate. `--local` does not report to GitLab |
 | `agentctl build --trial [<ref>]` | trial build into a temp directory. Lists the artifacts, stores nothing |
-| `agentctl artifacts` | stored artifacts, checksums, and where each one is deployed |
+| `agentctl artifacts` | stored artifacts, checksums, where each one is deployed, and interrupted deploys |
 | `agentctl secrets list\|check <env>` | names that are set / missing according to `secrets.schema.yml`. Values are never shown |
 | `agentctl secrets set <env> <name>` | prompts without echo, encrypts as the deploy user (`sudo -u deploy ansible-vault`), commits `vault.yml` and `vault.index`, pushes |
 | `agentctl provision <env> [--check] [--ref R] [--yes]` | `provision.yml` from the latest tag (or `--ref` on the default branch). Always shows `--check --diff` first. Production asks you to type the environment name. Records the result in SQLite |
@@ -516,7 +538,9 @@ locale, the optional `env_file`).
    artifacts as plain files) into its outbox. Short results (verdict data, step output, the deployer's
    report) return as one validated JSON line on stdout.
 3. O copies an outbox file by opening every path component with `O_NOFOLLOW` (regular files and
-   directories only), then `git fetch <copy> +refs/heads/<branch>:refs/heads/<branch>`. A bundle is data:
+   directories only, bundles capped at `max_bundle_bytes`), then `git fetch <copy>
+   +refs/heads/<branch>:refs/heads/<branch>` with `transfer.fsckObjects`/`fetch.fsckObjects` on and
+   submodule recursion off. A bundle is data:
    nothing in R's repository, hooks or config executes as O. O reads spec files (QA verdict, infra request,
    story areas, notes) with `git show` from its own repository, and commits the gate report itself with
    git plumbing (no checkout).
@@ -536,6 +560,12 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 - **Protect** the default branch (push and merge: Maintainers only, no force push) and `v*` tags (create:
   Maintainers). The orchestrator pushes only `feat/*`, `release/*` and `infra/*`. Production approval
   works only because it can't push the default branch.
+- **Merge with merge commits or squash, not fast-forward.** An approval counts only when every commit that
+  touched it is on the default branch's first-parent chain, so a file merged in from an agent branch never
+  counts; with fast-forward merges agent commits would land on that chain. The orchestrator also refuses
+  to push or open any agent MR whose diff touches `releases/approvals/**`, `**/vault.yml` or
+  `**/vault.index` (the task goes to `needs_human`). Where your GitLab tier allows it, also protect
+  `releases/approvals/` (and the vault files) with CODEOWNERS approval or push rules.
 - Make **production credentials** reachable only by the deploy OS user: the SSH key in
   `/home/deploy/.ssh`, and the vault password file `0600 deploy:deploy`.
 - Run the whole thing in a VM or devcontainer that holds nothing else of value.
@@ -546,7 +576,7 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 |---|---|---|
 | `/opt/agentkit`, `/opt/agentkit-python` | `root:root`, `go-w` | nobody but root changes the wrappers |
 | `/usr/local/bin/agentkit-*`, `agentctl` | root-owned symlinks into the venv | — |
-| `/etc/agentkit/runner.yaml` | `root:root 0644` | runner user, runner root, exchange root, optional `env_file`. Its presence turns isolation on |
+| `/etc/agentkit/runner.yaml` | `root:root 0644` | runner user, runner root, exchange root, optional `env_file`, optional `max_bundle_bytes` (largest outbox bundle the orchestrator copies back, default 2 GiB). Its presence turns isolation on |
 | `/etc/agentkit/deploy.yaml` | `root:root 0644` | pins `project_root`, `remote_url`, `state_dir` (and optional `token_file`) for sudo runs. cwd and env are ignored under sudo |
 | `/etc/agentkit/agent.env` | `root:agent 0640` | tokens and webhooks for cron. Readable by the orchestrator user only |
 | `/etc/sudoers.d/agentkit` | `root:root 0440` | — |
@@ -554,7 +584,7 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 | `/var/lib/agentkit/exchange/<project>/` | orchestrator user 0755, bundles 0644 | the only thing the runner reads from the orchestrator |
 | `/var/lib/agentkit-runner/` | `agentkit-runner 0750`, ACL `u:agent:--x` | runner home: Claude login, clones (`<project>/work/`, 0700), outbox (`<project>/outbox/`, 0755) |
 | `/home/deploy` | `deploy 0700` | SSH key, vault password |
-| `/var/lib/agentkit/<project>/` | `deploy 0755`, files 0644 | the deploy state dir: deploy records, logs, `mirror.git`, staged artifact copies with pinned checksums. Written only by the deploy user |
+| `/var/lib/agentkit/<project>/` | `deploy 0755`, records 0644 | the deploy state dir: deploy records (read by the orchestrator), `logs/` (`0700`, files `0600`: full Ansible output, deploy user only), `mirror.git`, staged artifact copies with pinned checksums. Written only by the deploy user |
 
 **Defense in depth inside Claude Code** (useful, but **not** a security boundary):
 
@@ -580,10 +610,20 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 
 **Residual risks** (know them, then decide):
 
-- **Artifact integrity is anchored at your staging review.** The build runs agent-written code (as the
-  runner user), so it decides what the artifact contains. The runner can no longer touch
-  `.agents/artifacts/` or SQLite, but a malicious build can still produce malicious bytes. Approve
-  production only for what you checked on staging, and never commit approvals ahead of time.
+- **Artifacts are not provenance-verified.** The runner user builds them, running agent-written code, so
+  it decides what the artifact contains; the manifest checksum only proves that production gets the
+  bytes staging got. The runner can't touch `.agents/artifacts/` or SQLite, but a malicious build can
+  still produce malicious bytes. **Your staging review is the trust anchor:** approve production only for
+  what you checked on staging, and never commit approvals ahead of time. (Future: an independent CI
+  rebuild of the tag and a checksum comparison.)
+- **The gate is advisory (runner-reported).** It runs as the same OS user as the agents; see
+  [6](#6-the-test-gate-why-it-replaces-gitlab-ci). Review build/test configuration changes in every MR.
+- **The runner user holds the Claude credential** (its Claude login, or the API key in `env_file`). Any
+  agent can read and use it. Use a dedicated account or key with a spending limit, and rotate it if an
+  agent misbehaves.
+- **Bundles give the runner the full history**, including the encrypted `vault.yml` files. Vault
+  ciphertext is only as strong as its password: use a long random vault password (it stays with the
+  deploy user).
 - **The guard is not a sandbox.** It parses command text, and a determined model can find shell forms it
   does not anticipate. It also reads the profile from the agent's own clone (the branch). The OS users, the
   sudoers rules, the root-owned wrappers, the bundle exchange and the checks in `agentkit-deploy` are the

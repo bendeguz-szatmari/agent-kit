@@ -249,7 +249,8 @@ grant_orchestrator_traverse() {
     setfacl -m "u:$ORCH_USER:--x" "$RUNNER_ROOT"
     log "acl: $ORCH_USER may traverse $RUNNER_ROOT (no listing, no reading)"
   else
-    warn "setfacl not found: chmod 0711 $RUNNER_ROOT so $ORCH_USER can reach the runner's outbox"
+    chmod 0711 "$RUNNER_ROOT"
+    warn "setfacl not found: $RUNNER_ROOT is now 0711 (everyone may traverse, nobody else may list or read) so $ORCH_USER can reach the runner's outbox"
   fi
 }
 
@@ -259,10 +260,10 @@ prepare_exchange() {
   log "exchange: $EXCHANGE_ROOT (owner $ORCH_USER, 0755; bundles 0644, readable by $RUNNER_USER)"
 }
 
-# Keep a hand-added env_file line (API-key users) when rewriting the generated config.
+# Keep hand-added env_file (API-key users) and max_bundle_bytes lines when rewriting the generated config.
 existing_env_file_line() {
   [[ -f "$CONFIG_DIR/runner.yaml" ]] || return 0
-  grep -E '^env_file: ' "$CONFIG_DIR/runner.yaml" || true
+  grep -E '^(env_file|max_bundle_bytes): ' "$CONFIG_DIR/runner.yaml" || true
 }
 
 write_runner_config() {
@@ -298,12 +299,15 @@ protect_project() {
   log "project: $PROJECT is o-rwx; $RUNNER_USER has no access"
 }
 
-# Deploy-owned state: records, logs, the git mirror and staged artifact copies. Readable by the agent
-# user (the orchestrator ingests the records), writable only by the deploy user.
+# Deploy-owned state: records, logs, the git mirror and staged artifact copies. The records (*.json, 0644)
+# are readable by the agent user (the orchestrator ingests them); logs/ holds full Ansible output and is
+# deploy-only (0700, files 0600). Everything is writable only by the deploy user.
 prepare_state_dir() {
   install -d -o root -g root -m 0755 "$STATE_ROOT"
   install -d -o "$DEPLOY_USER" -g "$(id -gn "$DEPLOY_USER")" -m 0755 "$STATE_DIR"
-  log "deploy state: $STATE_DIR (owner $DEPLOY_USER, 0755)"
+  install -d -o "$DEPLOY_USER" -g "$(id -gn "$DEPLOY_USER")" -m 0700 "$STATE_DIR/logs"
+  find "$STATE_DIR/logs" -type f -exec chmod 0600 {} +
+  log "deploy state: $STATE_DIR (owner $DEPLOY_USER, 0755; logs/ 0700, deploy user only)"
 }
 
 grant_traverse_on_ancestors() {

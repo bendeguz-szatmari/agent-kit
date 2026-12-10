@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 SECTION_MAX = 6000
+MAX_LISTED_PATHS = 50
 SpecReader = Callable[[str], str | None]  # spec file name -> content (from `git show`), None if missing
+GATE_BANNER = (
+    "> ℹ️ The test gate ran on the agent runner (the same OS user that runs the agents), so its commit status "
+    "is runner-reported and advisory. Review the diff itself, especially build and test configuration."
+)
 
 
 def _clean(content: str | None) -> str:
@@ -15,8 +20,33 @@ def _clean(content: str | None) -> str:
     return text if len(text) <= SECTION_MAX else text[:SECTION_MAX] + "\n\n…(truncated)"
 
 
-def task_mr_description(read: SpecReader, task_id: str, gate_summary: str, backlog_url: str, reviewer: str) -> str:
-    parts = [f"Task **{task_id}** · backlog file: {backlog_url}", ""]
+def build_config_section(paths: Sequence[str]) -> list[str]:
+    """Markdown lines listing changed build/test configuration paths (nothing when there are none)."""
+    if not paths:
+        return []
+    listed = [f"- `{p}`" for p in paths[:MAX_LISTED_PATHS]]
+    more = [f"- …and {len(paths) - MAX_LISTED_PATHS} more"] if len(paths) > MAX_LISTED_PATHS else []
+    return [
+        "## ⚠️ Build/test configuration changed",
+        "",
+        "These files decide what the gate and the build run. Check them before trusting the gate result:",
+        "",
+        *listed,
+        *more,
+        "",
+    ]
+
+
+def task_mr_description(
+    read: SpecReader,
+    task_id: str,
+    gate_summary: str,
+    backlog_url: str,
+    reviewer: str,
+    build_config: Sequence[str] = (),
+) -> str:
+    parts = [f"Task **{task_id}** · backlog file: {backlog_url}", "", GATE_BANNER, ""]
+    parts += build_config_section(build_config)
     infra_notes = _clean(read("infra-notes.md"))
     if infra_notes:
         parts += [
@@ -40,7 +70,13 @@ def task_mr_description(read: SpecReader, task_id: str, gate_summary: str, backl
     return "\n".join(parts).strip() + "\n"
 
 
-def release_mr_description(notes_text: str | None, version: str, tasks: list[str]) -> str:
+def release_mr_description(
+    notes_text: str | None, version: str, tasks: list[str], build_config: Sequence[str] = ()
+) -> str:
     notes = _clean(notes_text) or "(release-manager wrote no notes)"
     listing = "\n".join(f"- {t}" for t in tasks)
-    return f"Release **{version}**\n\n## Release notes\n\n{notes}\n\n## Tasks\n\n{listing}\n"
+    config = "\n".join(build_config_section(build_config))
+    config = f"{config}\n" if config else ""
+    return (
+        f"Release **{version}**\n\n{GATE_BANNER}\n\n{config}## Release notes\n\n{notes}\n\n## Tasks\n\n{listing}\n"
+    )

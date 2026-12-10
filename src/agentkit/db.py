@@ -23,6 +23,7 @@ TASK_STEPS = (
     "merged",
     "dropped",
 )
+DEPLOY_STARTED = "started"
 ACTIVE_TASK_STEPS = ("planning", "designing", "infra", "developing", "testing", "gating")
 RELEASE_STEPS = (
     "release_mr_open",
@@ -371,6 +372,23 @@ def deployments(conn: sqlite3.Connection, environment: str | None = None) -> lis
             "SELECT * FROM deployments WHERE environment = ? ORDER BY id", (environment,)
         ).fetchall()
     return [_from_row(DeploymentRow, r) for r in rows]
+
+
+def interrupted_deployments(rows: list[DeploymentRow]) -> list[DeploymentRow]:
+    """`started` records with no final record after them for the same environment, version and action.
+
+    agentkit-deploy serializes check/run/rollback with a lock and writes `started` before Ansible and the
+    final record after, so a `started` that is not followed by its final record was interrupted (or is
+    still running right now)."""
+    interrupted = []
+    for index, row in enumerate(rows):
+        if row.result != DEPLOY_STARTED:
+            continue
+        key = (row.environment, row.version, row.action)
+        following = next((r for r in rows[index + 1 :] if (r.environment, r.version, r.action) == key), None)
+        if following is None or following.result == DEPLOY_STARTED:
+            interrupted.append(row)
+    return interrupted
 
 
 def add_provision(conn: sqlite3.Connection, provision: ProvisionRow) -> None:

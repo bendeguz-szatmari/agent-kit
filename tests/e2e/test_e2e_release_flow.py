@@ -111,9 +111,12 @@ def test_release_flow_same_artifact_on_staging_and_production(
     assert rel.step == "released"
     conn = db.open_db(project.paths.db)
     try:
-        runs = [d for d in db.deployments(conn) if d.action == "run"]
+        rows = db.deployments(conn)
     finally:
         conn.close()
+    runs = [d for d in rows if d.action == "run" and d.result != "started"]
+    assert [d.result for d in rows if d.action == "run"] == ["started", "success", "started", "success"]
+    assert db.interrupted_deployments(rows) == []
     assert [(d.environment, d.version, d.result) for d in runs] == [
         ("staging", VERSION, "success"),
         ("production", VERSION, "success"),

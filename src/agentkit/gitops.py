@@ -15,6 +15,15 @@ from agentkit.procs import CommandError, Result, Runner
 
 GIT_TIMEOUT = 300
 ASKPASS_BIN = "agentkit-askpass"
+# Bundles come from the runner user: verify every object and never follow submodules.
+BUNDLE_FETCH_CONFIG = (
+    "-c",
+    "transfer.fsckObjects=true",
+    "-c",
+    "fetch.fsckObjects=true",
+    "-c",
+    "fetch.recurseSubmodules=false",
+)
 
 
 @dataclass(frozen=True)
@@ -100,6 +109,11 @@ class Git:
         result = self._run("log", "--format=%H%x1f%ae%x1f%ce", "--follow", ref, "--", path, check=False)
         return [_identity(line) for line in result.stdout.splitlines() if line.count("\x1f") == 2]
 
+    def first_parent_shas(self, ref: str) -> frozenset[str]:
+        """Commits on ref's first-parent chain (direct commits and merge/squash commits, not merged-in ones)."""
+        result = self._run("rev-list", "--first-parent", ref, check=False)
+        return frozenset(line for line in result.stdout.split() if line) if result.ok else frozenset()
+
     def commits_touching_since(self, ref: str, path: str, since_iso: str) -> list[CommitIdentity]:
         result = self._run(
             "log", "--format=%H%x1f%ae%x1f%ce", f"--since={since_iso}", ref, "--", path, check=False
@@ -163,7 +177,7 @@ class Git:
 
     def fetch_bundle(self, path: Path, refspec: str) -> None:
         """Fetch one refspec from a bundle file: data only, nothing in it is executed."""
-        self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", str(path), refspec)
+        self._run(*BUNDLE_FETCH_CONFIG, "fetch", "-q", "--no-tags", "--no-write-fetch-head", str(path), refspec)
 
     def commit_file(self, branch: str, path: str, content: str, message: str, identity: Identity) -> str:
         """Commit one file onto a branch without a checkout (temporary index + plumbing)."""

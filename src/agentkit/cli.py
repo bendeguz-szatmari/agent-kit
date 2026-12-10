@@ -148,6 +148,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"\n{'VERSION':<12} {'STEP':<22} MR")
         for rel in releases:
             print(f"{rel.version:<12} {rel.step:<22} {rel.mr_url}")
+    for dep in db.interrupted_deployments(db.deployments(conn)):
+        print(f"deploy interrupted: {dep.action} {dep.version} on {dep.environment} (started {dep.at}, no result)")
     return EXIT_OK
 
 
@@ -275,13 +277,15 @@ def cmd_artifacts(args: argparse.Namespace) -> int:
     ctx = ctx_from(args, need_gitlab=False)
     ingest_deploy_results(ctx)
     root = ctx.paths.artifacts
+    rows = db.deployments(ctx.conn)
+    interrupted = db.interrupted_deployments(rows)
     for path in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
         rel = db.get_release(ctx.conn, path.name)
-        envs = sorted(
-            {d.environment for d in db.deployments(ctx.conn) if d.version == path.name and d.result == "success"}
-        )
+        envs = sorted({d.environment for d in rows if d.version == path.name and d.result == "success"})
+        broken = sorted({d.environment for d in interrupted if d.version == path.name})
         print(
             f"{path.name:<12} manifest {rel.artifact_manifest_sha256[:16] if rel else '?':<16} deployed: {', '.join(envs) or '-'}"
+            + (f" interrupted: {', '.join(broken)}" if broken else "")
         )
     return EXIT_OK
 

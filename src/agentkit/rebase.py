@@ -8,11 +8,21 @@ from dataclasses import replace
 from agentkit import db
 from agentkit.backlog import Task
 from agentkit.context import Ctx
+from agentkit.gate import status_text
 from agentkit.gitlab import GitLabError
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.pm import Decision
 from agentkit.runnerclient import RunnerError
-from agentkit.taskflow import branch_file, branch_head, qa_role, read_verdict, run_role, task_role
+from agentkit.taskflow import (
+    branch_changes,
+    branch_file,
+    branch_head,
+    protected_problem,
+    qa_role,
+    read_verdict,
+    run_role,
+    task_role,
+)
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +80,7 @@ def rebase_one(ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None,
     if outcome.clean:
         gate = ctx.gate().run(branch_head(ctx, row.branch), subject=row.id, ref=row.branch, report=False)
         if gate.passed:
-            _push(ctx, row, remote_sha, gate.summary)
+            _push(ctx, row, task, remote_sha, gate.summary)
             return
         problem = f"gate failed after rebase: {gate.summary}\n\n{gate.report_markdown()}"
     else:
@@ -115,26 +125,28 @@ def _resolve_with_agents(
         gate = ctx.gate().run(branch_head(ctx, row.branch), subject=row.id, ref=row.branch, report=False)
         ok, gate_summary = gate.passed, gate.summary
     if ok:
-        _push(ctx, row, remote_sha, gate_summary)
+        _push(ctx, row, task, remote_sha, gate_summary)
         return
     _restore(ctx, row, remote_sha)
-    reason = f"automatic rebase failed: {problem[:600]}"
+    _needs_human(ctx, row, task, f"automatic rebase failed: {problem[:600]}")
+
+
+def _needs_human(ctx: Ctx, row: db.TaskRow, task: Task | None, reason: str) -> None:
+    file = task.file if task else ""
     hand_off(
-        ctx,
-        row,
-        task,
-        Handoff(
-            "needs_human",
-            "rebase",
-            reason,
-            action_for(row.id, task.file if task else "", "needs_human", reason),
-        ),
+        ctx, row, task, Handoff("needs_human", "rebase", reason, action_for(row.id, file, "needs_human", reason))
     )
 
 
-def _push(ctx: Ctx, row: db.TaskRow, remote_sha: str, summary: str) -> None:
+def _push(ctx: Ctx, row: db.TaskRow, task: Task | None, remote_sha: str, summary: str) -> None:
+    """Force-push the rebased branch, unless it now touches human-owned paths (then hand off)."""
+    problem = protected_problem(branch_changes(ctx, row.branch))
+    if problem:
+        _restore(ctx, row, remote_sha)
+        _needs_human(ctx, row, task, problem)
+        return
     sha = branch_head(ctx, row.branch)
     ctx.git.push_branch(row.branch, force_with_lease_sha=remote_sha)
-    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, summary, ref=row.branch)
+    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(summary), ref=row.branch)
     db.update_task(ctx.conn, row, ctx.now(), head_sha=sha, gate_result="success")
     log.info("rebased %s onto %s", row.id, ctx.default_ref)

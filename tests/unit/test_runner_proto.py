@@ -211,3 +211,16 @@ def test_sudo_transport_runs_exactly_the_runner_exec_without_env_passthrough(
     assert lines == ["line one"]
     assert invocation.result == '{"removed": true}'
     assert invocation.returncode == 0
+
+
+def test_max_bundle_bytes_defaults_to_two_gib_and_reaches_the_layout() -> None:
+    assert RunnerConfig().layout("demo").max_bundle_bytes == 2 * 1024**3
+
+    config = RunnerConfig.model_validate({"max_bundle_bytes": 1000})
+
+    assert config.layout("demo").max_bundle_bytes == 1000
+
+
+def test_max_bundle_bytes_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="greater than 0"):
+        RunnerConfig.model_validate({"max_bundle_bytes": 0})

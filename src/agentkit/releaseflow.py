@@ -11,12 +11,20 @@ from agentkit.approvals import approval_path, check_approval
 from agentkit.backlog import Task, milestone_complete, milestones
 from agentkit.build import Builder, BuildError, tag_for
 from agentkit.context import Ctx
+from agentkit.gate import status_text
 from agentkit.gitlab import GitLabError
 from agentkit.mrdesc import release_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision, Mode
 from agentkit.secrets import missing_secrets, provision_fingerprint
-from agentkit.taskflow import RoleSpec, branch_head, run_role
+from agentkit.taskflow import (
+    RoleSpec,
+    branch_changes,
+    branch_head,
+    build_config_paths,
+    protected_problem,
+    run_role,
+)
 
 log = logging.getLogger(__name__)
 DEPLOY_STEPS = ("deploying_staging", "deploying_production")
@@ -105,10 +113,20 @@ def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, tas
     if not gate.passed:
         log.warning("gate failed on release branch %s: %s", version, gate.summary)
         return
+    changed = branch_changes(ctx, branch)
+    problem = protected_problem(changed)
+    if problem:
+        log.warning("release branch %s not pushed: %s", version, problem)
+        ctx.notifier.notify(
+            Message(
+                "needs_human", f"release:{version}:protected", f"Release {version} not opened", problem, "", ""
+            )
+        )
+        return
     ctx.git.push_branch(branch)
-    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, gate.summary, ref=branch)
+    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate.summary), ref=branch)
     notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/release-notes.md")
-    description = release_mr_description(notes, version, task_ids)
+    description = release_mr_description(notes, version, task_ids, build_config_paths(ctx, changed))
     mr = ctx.gitlab.find_open_mr(branch) or ctx.gitlab.create_mr(
         branch,
         ctx.profile.default_branch,
@@ -301,7 +319,10 @@ def approved(ctx: Ctx, version: str, environment: str) -> bool:
     path = approval_path(version, environment)
     exists = ctx.git.show_file(ctx.default_ref, path) is not None
     return check_approval(
-        exists, ctx.git.path_identities(ctx.default_ref, path), ctx.profile.git.agent_email
+        exists,
+        ctx.git.path_identities(ctx.default_ref, path),
+        ctx.profile.git.agent_email,
+        ctx.git.first_parent_shas(ctx.default_ref),
     ).approved
 
 

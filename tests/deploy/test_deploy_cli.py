@@ -25,9 +25,14 @@ MARKER_TASK = """
 """
 
 
-def records(project: DeployProject) -> list[dict[str, str]]:
+def all_records(project: DeployProject) -> list[dict[str, str]]:
     directory = project.state
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(directory.glob("*.json"))]
+
+
+def records(project: DeployProject) -> list[dict[str, str]]:
+    """Final deploy records (the `started` markers left out)."""
+    return [r for r in all_records(project) if r["result"] != "started"]
 
 
 def test_check_runs_ansible_without_changing_target_or_history(deploy_project: DeployProject) -> None:

@@ -14,6 +14,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from agentkit.manifest import verify_artifact
 
@@ -22,6 +23,7 @@ FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 DIR_MODE = 0o755
 FILE_MODE = 0o644
 PIN_SUFFIX = ".manifest.sha256"
+COPY_CHUNK_BYTES = 1024 * 1024
 
 
 class ArtifactError(Exception):
@@ -71,9 +73,10 @@ def copy_tree_from_fd(dir_fd: int, dest: Path, label: str) -> None:
     _copy_dir(dir_fd, dest, label)
 
 
-def copy_file_at(dir_fd: int, name: str, dest: Path, label: str) -> None:
-    """Copy the regular file `name` in dir_fd to dest (must not exist); refuse symlinks/special files."""
-    _copy_file(dir_fd, name, dest, label)
+def copy_file_at(dir_fd: int, name: str, dest: Path, label: str, max_bytes: int | None = None) -> None:
+    """Copy the regular file `name` in dir_fd to dest (must not exist); refuse symlinks/special files and,
+    with max_bytes, files larger than that (dest is removed again)."""
+    _copy_file(dir_fd, name, dest, label, max_bytes)
 
 
 def copy_file_nofollow(src: Path, dest: Path) -> None:
@@ -108,17 +111,37 @@ def _copy_subdir(parent_fd: int, name: str, dest: Path, label: str) -> None:
         os.close(fd)
 
 
-def _copy_file(dir_fd: int, name: str, dest: Path, label: str) -> None:
+def _copy_file(dir_fd: int, name: str, dest: Path, label: str, max_bytes: int | None = None) -> None:
     try:
         fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
     except OSError as exc:
         raise ArtifactError(f"{label} is not a regular file: {exc.strerror}") from exc
     with os.fdopen(fd, "rb") as source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise ArtifactError(f"{label} is not a regular file")
+        if max_bytes is not None and info.st_size > max_bytes:
+            raise ArtifactError(f"{label} is {info.st_size} bytes, over the limit of {max_bytes}")
         with dest.open("xb") as target:
-            shutil.copyfileobj(source, target)
+            try:
+                _copy_bounded(source, target, label, max_bytes)
+            except ArtifactError:
+                dest.unlink(missing_ok=True)
+                raise
     dest.chmod(FILE_MODE)
+
+
+def _copy_bounded(source: BinaryIO, target: BinaryIO, label: str, max_bytes: int | None) -> None:
+    """copyfileobj that stops once more than max_bytes were read (the file may grow while copying)."""
+    if max_bytes is None:
+        shutil.copyfileobj(source, target)
+        return
+    copied = 0
+    while chunk := source.read(COPY_CHUNK_BYTES):
+        copied += len(chunk)
+        if copied > max_bytes:
+            raise ArtifactError(f"{label} grew over the limit of {max_bytes} bytes while copying")
+        target.write(chunk)
 
 
 @dataclass(frozen=True)

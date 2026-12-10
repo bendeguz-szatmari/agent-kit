@@ -6,11 +6,11 @@ Result (success / failed and rolled back / blocked / failed, manual action neede
 ## Artifact
 Version, tag, commit SHA, manifest checksum, files with their SHA-256.
 
-## Check mode (diff summary)
-Hosts touched, tasks that would change, files and services affected. Unexpected changes: none / list.
+## Check mode (summary)
+Hosts touched and tasks that would change (from the `TASK ... : changed` lines and PLAY RECAP). Unexpected changes: none / list.
 
 ## Run result
-Result of `agentkit-deploy run`, changed/failed task counts, short output excerpt if it failed.
+Result of `agentkit-deploy run`, changed/failed task counts, the failed task names if it failed.
 
 ## Smoke check
 Result of `agentkit-deploy smoke` (and of the second smoke check after a rollback, if any).
