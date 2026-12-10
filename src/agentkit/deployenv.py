@@ -31,7 +31,7 @@ def base_env() -> dict[str, str]:
 def git_env(config: DeployConfig) -> dict[str, str]:
     env = {
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_GLOBAL": global_config(config),
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_DIR": str(config.mirror),
     }
@@ -40,6 +40,21 @@ def git_env(config: DeployConfig) -> dict[str, str]:
     token = config.token_file.read_text(encoding="utf-8").strip()
     askpass = shutil.which(ASKPASS_BIN, path=SAFE_PATH) or ASKPASS_BIN
     return env | {"GIT_ASKPASS": askpass, "AGENTKIT_TOKEN_ENV": TOKEN_ENV, TOKEN_ENV: token}
+
+
+def global_config(config: DeployConfig) -> str:
+    """/dev/null, or for a local-path remote owned by another OS user a deploy-owned file that trusts exactly
+    that root-configured path. (Git's local transport drops command-line `-c` settings for upload-pack, so
+    `-c safe.directory` is not enough; repository config is never trusted for this.)"""
+    path = config.remote_url.removeprefix("file://")
+    if not path.startswith("/"):
+        return "/dev/null"
+    target = config.mirror.parent / "gitconfig"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = f"[safe]\n\tdirectory = {path}\n"
+    if not target.is_file() or target.read_text(encoding="utf-8") != content:
+        target.write_text(content, encoding="utf-8")
+    return str(target)
 
 
 @dataclass(frozen=True)
@@ -86,7 +101,6 @@ def sync_mirror(runner: Runner, config: DeployConfig) -> Git:
         _git(
             runner,
             mirror.parent,
-            *_remote_opts(config.remote_url),
             "fetch",
             "--prune",
             "--prune-tags",
@@ -98,7 +112,6 @@ def sync_mirror(runner: Runner, config: DeployConfig) -> Git:
         _git(
             runner,
             mirror.parent,
-            *_remote_opts(config.remote_url),
             "clone",
             "--mirror",
             "--quiet",
@@ -107,13 +120,6 @@ def sync_mirror(runner: Runner, config: DeployConfig) -> Git:
             str(mirror),
         )
     return Git(runner, mirror)
-
-
-def _remote_opts(url: str) -> tuple[str, ...]:
-    """A local-path remote owned by another OS user trips git's ownership check. The URL comes from the
-    root-owned deploy.yaml, so trusting exactly that path (command-line config, honoured by git) is safe."""
-    path = url.removeprefix("file://")
-    return ("-c", f"safe.directory={path}") if path.startswith("/") else ()
 
 
 def _ensure_remote_url(runner: Runner, mirror: Path, url: str) -> None:
