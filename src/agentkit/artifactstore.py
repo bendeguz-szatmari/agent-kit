@@ -19,6 +19,7 @@ from typing import BinaryIO
 from agentkit.manifest import verify_artifact
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+PATH_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 DIR_MODE = 0o755
 FILE_MODE = 0o644
@@ -49,23 +50,32 @@ def copy_tree_nofollow(src: Path, dest: Path) -> None:
 
 
 def open_beneath(base: Path, parts: tuple[str, ...]) -> int:
-    """Open base/parts[0]/.../parts[-1] as a directory fd without following a symlink at any step."""
-    try:
-        fd = os.open(base, DIR_FLAGS)
-    except OSError as exc:
-        raise ArtifactError(f"{base} is not a plain directory: {exc.strerror}") from exc
+    """Open base/parts[0]/.../parts[-1] as a readable directory fd without following a symlink at any step.
+
+    Intermediate directories are opened with O_PATH, which needs only search (x) permission: the
+    orchestrator has traverse-only access to the runner's root by design. The final directory is opened
+    for reading so files can be opened relative to it."""
     for part in parts:
         if part in ("", ".", "..") or "/" in part:
-            os.close(fd)
             raise ArtifactError(f"invalid path component: {part!r}")
+    if not parts:
+        return _open_dir(base, DIR_FLAGS, None, str(base))
+    fd = _open_dir(base, PATH_FLAGS, None, str(base))
+    for index, part in enumerate(parts):
+        flags = DIR_FLAGS if index == len(parts) - 1 else PATH_FLAGS
         try:
-            child = os.open(part, DIR_FLAGS, dir_fd=fd)
-        except OSError as exc:
-            raise ArtifactError(f"{part} under {base} is not a plain directory: {exc.strerror}") from exc
+            child = _open_dir(part, flags, fd, f"{part} under {base}")
         finally:
             os.close(fd)
         fd = child
     return fd
+
+
+def _open_dir(path: Path | str, flags: int, dir_fd: int | None, label: str) -> int:
+    try:
+        return os.open(path, flags, dir_fd=dir_fd)
+    except OSError as exc:
+        raise ArtifactError(f"{label} is not a plain directory: {exc.strerror}") from exc
 
 
 def copy_tree_from_fd(dir_fd: int, dest: Path, label: str) -> None:

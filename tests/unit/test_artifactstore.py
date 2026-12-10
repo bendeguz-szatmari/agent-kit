@@ -65,3 +65,35 @@ def test_stage_with_wrong_checksum_leaves_nothing(tmp_path: Path) -> None:
 
     assert store.get(VERSION) is None
     assert list((tmp_path / "store").iterdir()) == []
+
+
+def test_open_beneath_traverses_directories_without_read_permission(tmp_path: Path) -> None:
+    # Arrange: like the runner root, the middle directory grants search (x) but not read (r)
+    from agentkit.artifactstore import open_beneath
+
+    middle = tmp_path / "runner-root"
+    (middle / "project" / "outbox").mkdir(parents=True)
+    (middle / "project" / "outbox" / "x.bundle").write_text("data", encoding="utf-8")
+    middle.chmod(0o311)
+    try:
+        # Act
+        fd = open_beneath(tmp_path, ("runner-root", "project", "outbox"))
+        try:
+            names = os.listdir(fd)
+        finally:
+            os.close(fd)
+    finally:
+        middle.chmod(0o755)
+
+    # Assert
+    assert names == ["x.bundle"]
+
+
+def test_open_beneath_still_refuses_a_symlinked_component(tmp_path: Path) -> None:
+    from agentkit.artifactstore import ArtifactError, open_beneath
+
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+
+    with pytest.raises(ArtifactError):
+        open_beneath(tmp_path, ("link",))
