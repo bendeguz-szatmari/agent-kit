@@ -242,6 +242,7 @@ class StubAgents:
     developer: deque[str] = field(default_factory=deque)  # ok|fail_lint|fail|kill|forge_approval|build_config
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
+    po: deque[str] = field(default_factory=deque)  # ok | wrong_path
     deploy_hook: Callable[[AgentRequest], AgentResult] | None = None
     calls: list[AgentRequest] = field(default_factory=list)
 
@@ -265,8 +266,9 @@ class StubAgents:
         if match is None:
             return AgentResult("BLOCKED", "no candidates")
         task_id = match.group(1)
+        spec_dir = request.task if (self.po.popleft() if self.po else "ok") == "wrong_path" else task_id
         _write(
-            request.cwd / "specs" / task_id / "story.md",
+            request.cwd / "specs" / spec_dir / "story.md",
             f"# Story {task_id}\n\nareas: core\n\nselection run {len(self.calls)}\n",
         )
         return AgentResult("DONE", "story written", selected=task_id)

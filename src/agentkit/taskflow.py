@@ -58,13 +58,23 @@ def current_task_file(ctx: Ctx, task_id: str) -> tuple[str, str] | None:
     return (name, content) if content is not None else None
 
 
+def _spec_location(task_id: str) -> str:
+    if TASK_ID_RE.match(task_id):
+        return f"Spec files for this task live in specs/{task_id}/."
+    if task_id == "selection":
+        return (
+            "No task is selected yet: write the story to specs/<ID>/story.md, where <ID> is the task ID you "
+            "select (for example specs/T-0012/story.md)."
+        )
+    return f"Spec files for this run live in specs/{task_id}/."
+
+
 def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
     prompt = (
         f"You are the {role} agent of agent-kit. Task: {task_id}. Your working directory is the task "
         f"worktree {worktree} (a git checkout of the task branch). The project profile is "
         f".agents/profile.yaml and the domain notes are .agents/domain.md, both relative to this worktree. "
-        f"Spec files for this task live in specs/{task_id}/. Follow your agent instructions exactly and end "
-        f"with the single STATUS line."
+        f"{_spec_location(task_id)} Follow your agent instructions exactly and end with the single STATUS line."
     )
     current = current_task_file(ctx, task_id) if TASK_ID_RE.match(task_id) else None
     if current is None:
@@ -229,6 +239,10 @@ def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskR
         log.info("po selected nothing workable: %s %s", result.status, result.reason)
         return None
     task = by_id[result.selected]
+    if ctx.git.show_file(f"refs/heads/{selection}", f"specs/{task.id}/story.md") is None:
+        ctx.git.delete_branch(selection)
+        log.warning("po selected %s but wrote no specs/%s/story.md; not starting it", task.id, task.id)
+        return None
     branch = f"feat/{task.id}"
     ctx.git.move_branch(selection, branch)
     now = ctx.now()

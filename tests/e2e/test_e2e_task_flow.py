@@ -84,3 +84,17 @@ def test_killed_run_resumes_at_recorded_step(make_project: Callable[..., Project
     assert project.agents.roles() == ["po", "architect", "developer", "developer", "qa"]
     assert project.task("T-0001").step == "review"
     assert len(project.gitlab.created) == 1
+
+
+def test_task_not_started_when_po_writes_story_to_wrong_path(make_project: Callable[..., Project]) -> None:
+    # Arrange: the po selects T-0001 but writes specs/selection/story.md (seen with a real model)
+    project = make_project(BACKLOG)
+    project.agents.po.append("wrong_path")
+
+    # Act
+    project.run()
+
+    # Assert: no task row, no feat branch; the next run selects again
+    with pytest.raises(AssertionError):
+        project.task("T-0001")
+    assert project.agents.roles().count("po") >= 1
