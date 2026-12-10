@@ -628,7 +628,9 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   does not anticipate. It also reads the profile from the agent's own clone (the branch). The OS users, the
   sudoers rules, the root-owned wrappers, the bundle exchange and the checks in `agentkit-deploy` are the
   boundary.
-- **The runner user can read anything world-readable** on the host and use the network. Keep secrets out
+- **The runner user can read anything world-readable** on the host and use the network. That includes the
+  orchestrator's home when it is `755` (a common default): run `chmod 750 ~` for the orchestrator user
+  (install.sh warns about it) and give the runner its own Claude Code install. Keep secrets out
   of world-readable files; its own Claude login is readable by every agent (it is the agents' identity).
   Agents of different tasks share the runner user and could interfere with each other's clones.
 - **What the runner can still do through the orchestrator:** push agent-authored branches (after the
