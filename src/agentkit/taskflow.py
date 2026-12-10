@@ -32,6 +32,7 @@ from agentkit.pm import Decision
 from agentkit.profile import Profile
 from agentkit.runnerclient import AgentRun, RunnerError, git_identity
 from agentkit.runnerproto import AgentCall, StepSpec
+from agentkit.specparse import read_verdict
 
 log = logging.getLogger(__name__)
 SELECT_PREFIX = "select-"
@@ -270,14 +271,6 @@ def _stop(
     text = reason or (f"{result.status}: {result.reason}" if result else "stopped")
     file = task.file if task else ""
     return hand_off(ctx, row, task, Handoff(event, row.step, text, action_for(row.id, file, event, text)))
-
-
-def read_verdict(text: str | None) -> str:
-    try:
-        first = (text or "").lstrip().splitlines()[0].strip().upper()
-    except IndexError:
-        return "MISSING"
-    return "PASS" if first.startswith("PASS") else "FAIL" if first.startswith("FAIL") else "MISSING"
 
 
 def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:

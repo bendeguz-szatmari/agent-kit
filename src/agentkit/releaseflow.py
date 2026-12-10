@@ -8,7 +8,7 @@ from pathlib import Path
 
 from agentkit import db
 from agentkit.approvals import approval_path, check_approval
-from agentkit.backlog import Task, milestone_complete, milestones
+from agentkit.backlog import Task, milestone_complete, milestone_key, milestones
 from agentkit.build import Builder, BuildError, tag_for
 from agentkit.context import Ctx
 from agentkit.gate import status_text
@@ -31,7 +31,7 @@ DEPLOY_STEPS = ("deploying_staging", "deploying_production")
 
 
 def version_for(milestone: str) -> str:
-    return milestone.removeprefix("v")
+    return milestone_key(milestone)
 
 
 def builder(ctx: Ctx) -> Builder:
@@ -126,7 +126,9 @@ def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, tas
     ctx.git.push_branch(branch)
     ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate.summary), ref=branch)
     notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/release-notes.md")
-    description = release_mr_description(notes, version, task_ids, build_config_paths(ctx, changed))
+    description = release_mr_description(
+        notes, version, task_ids, build_config_paths(ctx, changed), _checklist_markdown(ctx, milestone)
+    )
     mr = ctx.gitlab.find_open_mr(branch) or ctx.gitlab.create_mr(
         branch,
         ctx.profile.default_branch,
@@ -148,6 +150,22 @@ def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, tas
             updated_at=now,
         ),
     )
+
+
+def _checklist_markdown(ctx: Ctx, milestone: str) -> str:
+    from agentkit.report import staging_checklist
+    from agentkit.reportcollect import milestone_report
+
+    report = milestone_report(ctx, milestone)
+    return "\n".join(staging_checklist(report)).strip() if report else ""
+
+
+def _checklist_compact(ctx: Ctx, milestone: str) -> str:
+    from agentkit.report import compact_checklist
+    from agentkit.reportcollect import milestone_report
+
+    report = milestone_report(ctx, milestone)
+    return f"\n\nCheck on staging:\n{compact_checklist(report)}" if report and report.done else ""
 
 
 # --- advance ---------------------------------------------------------------------------------------------
@@ -309,7 +327,8 @@ def on_deploying_staging(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.Releas
         "production_approval_needed",
         waiting,
         f"Release {rel.version} is on staging",
-        f"Check staging, then run `agentctl approve-production {rel.version}` to deploy to {envs}.",
+        f"Check staging, then run `agentctl approve-production {rel.version}` to deploy to {envs}."
+        + _checklist_compact(ctx, rel.milestone),
         "awaiting_production",
     )
     return waiting

@@ -127,9 +127,9 @@ cd /opt/src/agent-kit
 | Source | Target |
 |---|---|
 | `agents/*.md` | `.claude/agents/` |
-| `skills/configure-project/` | `.claude/skills/configure-project/` |
+| `skills/configure-project/`, `skills/plan-backlog/` | `.claude/skills/` |
 | `settings/settings.json` | merged into `.claude/settings.json` with `jq`: objects deep-merged, arrays unioned without duplicates, your scalar values kept (the kit's win only with `--force`) |
-| `templates/profile.yaml`, `templates/domain.md` | `.agents/` |
+| `templates/profile.yaml`, `templates/domain.md`, `templates/product.md` | `.agents/` |
 | `templates/backlog/{README.md,task.md}` | `backlog/` |
 | `templates/` (without `ansible/`) | `.agents/kit/templates/` (spec templates the agents read) |
 | `templates/ansible/` | `.agents/kit/ansible/` (reference roles for the infra agent) |
@@ -138,8 +138,8 @@ cd /opt/src/agent-kit
 | — | `agentctl db init` (SQLite schema) |
 
 Existing files are never overwritten unless you pass `--force`, and re-running the script changes
-nothing. Commit `.claude/`, `.agents/profile.yaml`, `.agents/domain.md`, `.agents/kit/`, `backlog/` and
-`specs/`. The agents read `.agents/kit/` from their clones, so it must be in git.
+nothing. Commit `.claude/`, `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`,
+`.agents/kit/`, `backlog/` and `specs/`. The agents read `.agents/kit/` from their clones, so it must be in git.
 
 Next step: **run `claude`, then `/configure-project`.**
 
@@ -164,10 +164,59 @@ decides on its own.
    an access check, a check that `human_reviewer` exists, and a test commit status on a throwaway branch.
 7. GitLab project settings: protected default branch, protected `v*` tags, "Pipelines must succeed".
 8. Discord (see [11](#11-discord-setup)), with one test message per severity.
-9. Offers to help write the first backlog tasks.
+9. Offers to help write the first backlog tasks. For a larger product, use `/plan-backlog` instead (see
+   [3a](#3a-from-product-description-to-backlog)).
 
 The project's `settings.json` denies `agentctl`, `agentkit-*`, `git push` and `ansible*` to Claude, so
 the skill asks you to run those commands yourself with the `!` prefix.
+
+## 3a. From product description to backlog
+
+You describe the product once, in as much detail as you like; the kit breaks it into milestones and small
+tasks, you approve them, and you get one view of what is done and what to check on staging.
+
+1. **Product description.** Put your long description (often drafted with Claude elsewhere) into
+   `.agents/product.md`, replacing the skeleton entirely if you like. It is free-form; nothing validates
+   it. `.agents/domain.md` stays the short, authoritative summary. The po and architect agents search
+   `product.md` for the sections relevant to their task (they never read it end to end), and the task file
+   with its `## Clarifications` wins over it.
+2. **`/plan-backlog`** (in `claude`, interactive). It reads `product.md`, `domain.md`, the profile,
+   `backlog/MILESTONES.md` and every task. It offers to draft `domain.md` while that is still the skeleton
+   (shows the diff, asks), proposes milestones (versions `0.1.0`, `0.2.0`, ... with a goal and 2-5 exit
+   criteria each) and writes `backlog/MILESTONES.md` after you confirm. Then, milestone by milestone, it
+   proposes small vertical-slice tasks (one MR each, with `depends_on`, `areas`, `priority`, and
+   `type: infra` where deployment work is needed) as a table, and writes them after your approval, always
+   with `status: idea`. It never changes tasks that are not `idea` and commits nothing. Re-run it for the
+   next milestone.
+3. **Review** the files, run `! agentkit-validate`, then commit and push them to the default branch.
+4. **Approve:** `agentctl promote 0.1.0` (or task IDs) sets the `idea` tasks to `todo`, shows the list,
+   asks, and commits and pushes as you. Named tasks that are not `idea` are skipped.
+5. **Pipeline:** the orchestrator works through the `todo` tasks; you review and merge their MRs.
+6. **Report:** `agentctl report [<milestone>]` prints Markdown per milestone: goal and exit criteria,
+   counts, a table of tasks (done / in review with the MR / in progress at a step / blocked or needs human
+   with the reason / todo / idea / dropped, QA round, gate), the acceptance criteria of done tasks with the
+   QA result per criterion, and the release state (staging, production, approval).
+7. **Staging checklist:** the report ends with "Check on staging before approving production", a checkbox
+   list of every acceptance criterion of every done task, plus deployment changes from `infra-notes.md`
+   (new secrets, re-provisioning). The release MR and the `production_approval_needed` message include it.
+8. **Approve production** after checking: `agentctl approve-production <version>`.
+
+`backlog/MILESTONES.md` format (checked by `agentkit-validate`: one heading per version, and every task's
+`milestone` must be listed):
+
+```markdown
+# Milestones
+
+## 0.1.0: Walking skeleton that can be deployed
+Exit criteria:
+- A visitor can open the home page on staging
+- The health check is green on staging
+
+Optional free text.
+```
+
+Milestones are three-part versions because the milestone becomes the release version (tag `v0.1.0`), and
+deployments compare versions.
 
 ## 4. Run
 
@@ -198,6 +247,8 @@ SHELL=/bin/sh
 
 */30 * * * * cd /srv/myapp && . /etc/agentkit/agent.env && flock -n .agents/state/lock agentkit-orchestrate
 0 8 * * *    cd /srv/myapp && . /etc/agentkit/agent.env && agentkit-summary
+# optional: weekly milestone report to the Discord log channel (Monday 08:05)
+5 8 * * 1    cd /srv/myapp && . /etc/agentkit/agent.env && agentctl report --post > /dev/null
 ```
 
 - `PATH` must contain `/usr/local/bin` (the kit). `claude` runs as `agentkit-runner` with sudo's
@@ -468,6 +519,8 @@ All commands accept `--project <path>` (by default the git root of the cwd) and 
 | `agentctl resume release <version>` | resumes a `build_failed` / `deploy_failed` release |
 | `agentctl retry <id> [--yes]` | restarts from planning and discards the branch (asks for confirmation) |
 | `agentctl drop <id> [--yes]` | sets `status: dropped` in the backlog file, commits and pushes as you, closes the MR |
+| `agentctl promote <milestone-or-id>... [--yes]` | sets `status: todo` on the given `idea` tasks (a milestone means all of its `idea` tasks), shows them, asks, then commits and pushes as you on the default branch. Named tasks that are not `idea` are skipped |
+| `agentctl report [<milestone>] [--post] [--out FILE]` | Markdown progress per milestone (all by default): tasks, acceptance criteria with QA results, release state, and the staging checklist. `--out` writes a file, `--post` also sends a compact summary to the Discord log channel |
 | `agentctl pause` / `unpause` | creates or removes `.agents/state/paused` |
 | `agentctl release tag <version> [--yes]` | tags the merged release commit, pushes the tag, creates the GitLab release |
 | `agentctl approve-production <version> [--yes]` | commits the production approval file as you |

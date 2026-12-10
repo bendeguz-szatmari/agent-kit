@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable, Sequence
 
 SECTION_MAX = 6000
+CHECKLIST_MAX = 20000
+HEADING_UP_RE = re.compile(r"^#(#+ )", re.MULTILINE)
 MAX_LISTED_PATHS = 50
 SpecReader = Callable[[str], str | None]  # spec file name -> content (from `git show`), None if missing
 GATE_BANNER = (
@@ -71,12 +73,22 @@ def task_mr_description(
 
 
 def release_mr_description(
-    notes_text: str | None, version: str, tasks: list[str], build_config: Sequence[str] = ()
+    notes_text: str | None,
+    version: str,
+    tasks: list[str],
+    build_config: Sequence[str] = (),
+    staging_checklist: str = "",
 ) -> str:
     notes = _clean(notes_text) or "(release-manager wrote no notes)"
     listing = "\n".join(f"- {t}" for t in tasks)
     config = "\n".join(build_config_section(build_config))
     config = f"{config}\n" if config else ""
+    checklist = staging_checklist.strip()
+    if len(checklist) > CHECKLIST_MAX:
+        checklist = checklist[:CHECKLIST_MAX] + f"\n\n…(truncated: run `agentctl report {version}`)"
+    checklist = HEADING_UP_RE.sub(r"\1", checklist)  # one level up: it sits under the description's `##`
+    checklist = "\n" + checklist + "\n" if checklist else ""
     return (
         f"Release **{version}**\n\n{GATE_BANNER}\n\n{config}## Release notes\n\n{notes}\n\n## Tasks\n\n{listing}\n"
+        f"{checklist}"
     )

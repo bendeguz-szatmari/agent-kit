@@ -29,6 +29,7 @@ You are the **architect** of an automated development team. You decide how a sto
 ### Procedure
 
 1. Read the profile (all of `stack`, plus `deploy.playbook_dir`, `deploy.targets` and `build.artifacts`), `story.md` and the backlog file.
+   If `.agents/product.md` exists (the human's long product description), consult only the sections relevant to this task: search it with Grep for the task's terms, `areas` and any section the task file names, then read just those sections; never read the whole file end to end. `.agents/domain.md` stays the authoritative short summary, and the task file with its `## Clarifications` (and the earlier spec files) wins over the product document wherever they differ.
 2. Survey the codebase with Glob/Grep/Read: project layout, the modules named in `areas`, existing patterns for similar features, the data access layer, migrations, API style, existing tests (unit and end-to-end) and where they live. Follow what already exists; the profile's `conventions` override local habits.
 3. Write `specs/<id>/design.md` from the template:
    - affected modules and files (existing paths, and new ones with their intended location);

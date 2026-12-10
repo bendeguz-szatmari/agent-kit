@@ -14,6 +14,12 @@ TASK_ID_RE = re.compile(r"^T-\d{4,}$")
 FILE_RE = re.compile(r"^(T-\d{4,})-[a-z0-9][a-z0-9-]*\.md$")
 FRONT_MATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
 STATUS_LINE_RE = re.compile(r"^status:\s*\S+.*$", re.MULTILINE)
+MILESTONES_FILE = "MILESTONES.md"
+SKIPPED_FILES = ("README.md", "task.md", MILESTONES_FILE)
+MILESTONE_VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+MILESTONE_HEADING_RE = re.compile(r"^##\s+(.*?)\s*$")
+EXIT_CRITERIA_RE = re.compile(r"^\**\s*exit criteria\s*:?\s*\**\s*:?\s*$", re.IGNORECASE)
+BULLET_RE = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+?)\s*$")
 
 
 class Status(StrEnum):
@@ -60,6 +66,26 @@ class Task(BaseModel):
         return match.group(1).strip() if match else ""
 
 
+class Milestone(BaseModel):
+    """One `## <version>: <goal>` section of backlog/MILESTONES.md."""
+
+    model_config = ConfigDict(frozen=True)
+
+    version: str
+    goal: str
+    exit_criteria: tuple[str, ...] = ()
+    notes: str = ""
+
+    @property
+    def key(self) -> str:
+        return milestone_key(self.version)
+
+
+def milestone_key(milestone: str) -> str:
+    """Normalized milestone/version (`v0.2.0` and `0.2.0` are the same milestone, as in releases)."""
+    return milestone.strip().removeprefix("v")
+
+
 class BacklogError(Exception):
     def __init__(self, problems: list[str]) -> None:
         super().__init__("\n".join(problems))
@@ -84,11 +110,12 @@ def parse_task(filename: str, text: str) -> Task:
 
 
 def parse_backlog(files: Mapping[str, str]) -> dict[str, Task]:
-    """Parse and validate a whole backlog given {file name: content}. README.md and task.md are skipped."""
+    """Parse and validate a whole backlog given {file name: content}. README.md, task.md and MILESTONES.md
+    are not tasks; MILESTONES.md, when present, must list every task's milestone."""
     problems: list[str] = []
     tasks: dict[str, Task] = {}
     for filename in sorted(files):
-        if filename in ("README.md", "task.md"):
+        if filename in SKIPPED_FILES:
             continue
         name_match = FILE_RE.match(filename)
         if not name_match:
@@ -106,6 +133,8 @@ def parse_backlog(files: Mapping[str, str]) -> dict[str, Task]:
             continue
         tasks[task.id] = task
     problems.extend(_dependency_problems(tasks))
+    if MILESTONES_FILE in files:
+        problems.extend(milestone_problems(files[MILESTONES_FILE], tasks))
     if problems:
         raise BacklogError(problems)
     return tasks
@@ -122,6 +151,103 @@ def _dependency_problems(tasks: Mapping[str, Task]) -> list[str]:
     if cycle:
         problems.append(f"dependency cycle: {' -> '.join(cycle)}")
     return problems
+
+
+def parse_milestones(text: str) -> tuple[Milestone, ...]:
+    """Every `## <version>: <goal>` section in file order (duplicates kept; see milestone_problems).
+
+    Format: a `## 0.1.0: <one-line goal>` heading, then a line `Exit criteria:` followed by a bullet list,
+    then optional free text until the next `## ` heading. Anything before the first heading is ignored.
+    """
+    return tuple(_milestone(heading, body) for heading, body in _sections(text))
+
+
+def _sections(text: str) -> list[tuple[str, list[str]]]:
+    sections: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        match = MILESTONE_HEADING_RE.match(line)
+        if match:
+            sections.append((match.group(1), []))
+        elif sections:
+            sections[-1][1].append(line)
+    return sections
+
+
+def _milestone(heading: str, body: list[str]) -> Milestone:
+    version, _, goal = heading.partition(":")
+    criteria, notes = _exit_criteria(body)
+    return Milestone(version=version.strip(), goal=goal.strip(), exit_criteria=criteria, notes=notes)
+
+
+def _exit_criteria(body: list[str]) -> tuple[tuple[str, ...], str]:
+    start = next((i for i, line in enumerate(body) if EXIT_CRITERIA_RE.match(line.strip())), None)
+    if start is None:
+        return (), "\n".join(body).strip()
+    criteria: list[str] = []
+    end = start + 1
+    for line in body[start + 1 :]:
+        bullet = BULLET_RE.match(line)
+        if bullet:
+            criteria.append(bullet.group(1))
+        elif line.strip():
+            break
+        end += 1
+    notes = "\n".join([*body[:start], *body[end:]]).strip()
+    return tuple(criteria), notes
+
+
+def milestone_problems(text: str, tasks: Mapping[str, Task]) -> list[str]:
+    """MILESTONES.md checks: heading format, unique versions, and every task milestone listed."""
+    parsed = parse_milestones(text)
+    problems = [
+        f"{MILESTONES_FILE}: heading `## {m.version}: {m.goal}` must be `## <version>: <goal>` with a "
+        "version like 0.1.0"
+        for m in parsed
+        if not MILESTONE_VERSION_RE.match(m.version) or not m.goal
+    ]
+    seen: set[str] = set()
+    for milestone in parsed:
+        if milestone.key in seen:
+            problems.append(f"{MILESTONES_FILE}: duplicate milestone {milestone.version}")
+        seen.add(milestone.key)
+    problems.extend(
+        f"{task.file}: milestone {task.milestone} is not listed in {MILESTONES_FILE}"
+        for task in sorted(tasks.values(), key=lambda t: t.id)
+        if task.milestone and milestone_key(task.milestone) not in seen
+    )
+    return problems
+
+
+def select_promotions(
+    tasks: Mapping[str, Task], targets: Iterable[str]
+) -> tuple[tuple[Task, ...], tuple[Task, ...], tuple[str, ...]]:
+    """(idea tasks to promote, explicitly named non-idea tasks refused, unknown targets) for `agentctl promote`.
+
+    A target is a task ID or a milestone; a milestone selects all of its `idea` tasks.
+    """
+    promote: dict[str, Task] = {}
+    refused: dict[str, Task] = {}
+    unknown: list[str] = []
+    for target in targets:
+        if TASK_ID_RE.match(target):
+            task = tasks.get(target)
+            if task is None:
+                unknown.append(target)
+            elif task.status is Status.IDEA:
+                promote.setdefault(task.id, task)
+            else:
+                refused.setdefault(task.id, task)
+            continue
+        members = sorted(
+            (t for t in tasks.values() if t.milestone and milestone_key(t.milestone) == milestone_key(target)),
+            key=lambda t: t.id,
+        )
+        if not members:
+            unknown.append(target)
+        for task in members:
+            if task.status is Status.IDEA:
+                promote.setdefault(task.id, task)
+    return tuple(promote.values()), tuple(refused.values()), tuple(unknown)
 
 
 def find_cycle(tasks: Mapping[str, Task]) -> list[str]:

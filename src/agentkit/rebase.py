@@ -13,13 +13,13 @@ from agentkit.gitlab import GitLabError
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.pm import Decision
 from agentkit.runnerclient import RunnerError
+from agentkit.specparse import read_verdict
 from agentkit.taskflow import (
     branch_changes,
     branch_file,
     branch_head,
     protected_problem,
     qa_role,
-    read_verdict,
     run_role,
     task_role,
 )

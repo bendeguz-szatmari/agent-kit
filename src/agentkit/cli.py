@@ -9,22 +9,35 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
 from agentkit.approvals import approval_path
-from agentkit.backlog import FILE_RE, Status, next_task_id, read_backlog_dir, slugify, with_status
+from agentkit.backlog import (
+    FILE_RE,
+    BacklogError,
+    Status,
+    next_task_id,
+    parse_backlog,
+    read_backlog_dir,
+    select_promotions,
+    slugify,
+    with_status,
+)
 from agentkit.build import tag_for
 from agentkit.context import Ctx
 from agentkit.gitlab import GitLabError
 from agentkit.gitops import Git
 from agentkit.locks import LockBusyError, exclusive
+from agentkit.notify import build_payload
 from agentkit.orchestrator import make_ctx, pm_decision
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.procs import SubprocessRunner, dry_run_enabled
-from agentkit.profile import ProfileError, load_profile
+from agentkit.profile import ProfileError, Severity, load_profile
 from agentkit.releaseflow import builder, ingest_deploy_results
+from agentkit.report import discord_message, render_report
+from agentkit.reportcollect import ReportError, collect
 from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
 from agentkit.taskflow import reset_for_retry, resume_row
 
@@ -82,19 +95,25 @@ def human_git(ctx: Ctx) -> Git:
 
 
 def human_commit_on_default(ctx: Ctx, rel_path: str, content: str, message: str) -> str:
+    return human_commit_files_on_default(ctx, {rel_path: content}, message)
+
+
+def human_commit_files_on_default(ctx: Ctx, files: Mapping[str, str], message: str) -> str:
+    """One commit on the default branch as the human (own identity and credentials), pushed."""
     git = human_git(ctx)
     git.fetch()
     with tempfile.TemporaryDirectory(prefix="agentctl-") as tmp:
         wt = Path(tmp) / "wt"
         git.worktree_add_detached(wt, ctx.default_ref)
         try:
-            target = wt / rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            for rel_path, content in files.items():
+                target = wt / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
             ident = git.out("config", "user.email", cwd=wt)
             if ident.lower() == ctx.profile.git.agent_email.lower():
                 raise CliError("your git user.email equals the agent identity; refusing to commit as the agent")
-            git._run("add", "--", rel_path, cwd=wt)
+            git._run("add", "--", *files, cwd=wt)
             git._run("commit", "-m", message, cwd=wt)
             sha = git.head(wt)
             if not ctx.dry_run:
@@ -195,6 +214,58 @@ def cmd_drop(args: argparse.Namespace) -> int:
         ctx, f"backlog/{name}", with_status(files[name], Status.DROPPED), f"chore(backlog): drop {args.id}"
     )
     print(f"{args.id} set to dropped in {sha[:10]}; the orchestrator stops working on it")
+    return EXIT_OK
+
+
+def cmd_promote(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    human_git(ctx).fetch()
+    files = ctx.git.read_dir(ctx.default_ref, "backlog")
+    try:
+        tasks = parse_backlog(files)
+    except BacklogError as exc:
+        raise CliError("backlog invalid on the default branch:\n" + "\n".join(exc.problems), EXIT_CONFIG) from exc
+    promote, refused, unknown = select_promotions(tasks, args.targets)
+    for target in unknown:
+        print(f"unknown task or milestone: {target}", file=sys.stderr)
+    for task in refused:
+        print(f"skipped {task.id} ({task.status.value}, not idea): {task.title}", file=sys.stderr)
+    if not promote:
+        raise CliError("nothing to promote (only `idea` tasks can be promoted)")
+    print("Promote to todo:")
+    for task in promote:
+        print(f"  {task.id} [{task.milestone or '-'}] p{task.priority} {task.title}")
+    if not args.yes and not confirm(f"Set {len(promote)} task(s) to todo, commit and push as you? [y/N]"):
+        return EXIT_FAILURE
+    changes = {f"backlog/{t.file}": with_status(files[t.file], Status.TODO) for t in promote}
+    ids = ", ".join(t.id for t in promote)
+    sha = human_commit_files_on_default(ctx, changes, f"chore(backlog): promote {ids} to todo")
+    print(f"promoted {ids} in {sha[:10]}; the pipeline may pick them up on the next run")
+    return EXIT_OK
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    ctx = ctx_from(args, need_gitlab=False)
+    ingest_deploy_results(ctx)
+    try:
+        reports = collect(ctx, args.milestone)
+    except (ReportError, BacklogError) as exc:
+        raise CliError(str(exc)) from exc
+    text = render_report(reports, ctx.profile.project.name, ctx.now())
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+        print(f"report written to {args.out}")
+    else:
+        print(text, end="")
+    if not args.post:
+        return EXIT_OK
+    message = discord_message(reports, ctx.profile.project.name)
+    delivery = build_payload(message, Severity.LOW, ctx.profile.project.name, "", ctx.clock.now())
+    if ctx.dry_run:
+        print(json.dumps(delivery.payload, indent=2))
+        return EXIT_OK
+    if not ctx.notifier.send_raw(delivery):
+        raise CliError("could not post the report to the Discord log channel (webhook configured?)")
     return EXIT_OK
 
 
@@ -417,6 +488,19 @@ def cmd_infra_bootstrap(args: argparse.Namespace) -> int:
 # --- parser ----------------------------------------------------------------------------------------------
 
 
+AddCommand = Callable[[str, Callable[[argparse.Namespace], int], str], argparse.ArgumentParser]
+
+
+def _add_planning_commands(add: AddCommand) -> None:
+    p = add("promote", cmd_promote, "set idea tasks (IDs or whole milestones) to todo, commit and push as you")
+    p.add_argument("targets", nargs="+", metavar="milestone-or-task-id")
+    p.add_argument("--yes", action="store_true")
+    p = add("report", cmd_report, "milestone progress and staging checklist (Markdown)")
+    p.add_argument("milestone", nargs="?")
+    p.add_argument("--post", action="store_true", help="also post a compact summary to the Discord log channel")
+    p.add_argument("--out", type=Path, default=None, help="write the Markdown to this file")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agentctl", description=__doc__)
     parser.add_argument("--project", type=Path, default=None)
@@ -439,6 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
         p = add(name, func, f"{name} a task")
         p.add_argument("id")
         p.add_argument("--yes", action="store_true")
+    _add_planning_commands(add)
     add("pause", cmd_pause, "stop the orchestrator")
     add("unpause", cmd_pause, "let the orchestrator run again")
     p = add("release", cmd_release_tag, "release tag <version>")

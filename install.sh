@@ -10,7 +10,7 @@
 #       project for the deploy user, and no access at all to the project for the runner user.
 #
 #   ./install.sh [--force] <project-path>
-#       Project part, as the orchestrator OS user: agents, skill, settings merge, profile/domain templates,
+#       Project part, as the orchestrator OS user: agents, skills, settings merge, profile/domain/product templates,
 #       backlog/specs skeleton, .gitignore entries, SQLite init. Never overwrites existing files
 #       unless --force.
 #
@@ -525,8 +525,10 @@ project_install() {
   log "Installing agent-kit project files into $PROJECT$([[ "$FORCE" -eq 1 ]] && echo " (--force)")"
   copy_tree "$KIT_DIR/agents" "$PROJECT/.claude/agents"
   copy_tree "$KIT_DIR/skills/configure-project" "$PROJECT/.claude/skills/configure-project"
+  copy_tree "$KIT_DIR/skills/plan-backlog" "$PROJECT/.claude/skills/plan-backlog"
   copy_file "$KIT_DIR/templates/profile.yaml" "$PROJECT/.agents/profile.yaml"
   copy_file "$KIT_DIR/templates/domain.md" "$PROJECT/.agents/domain.md"
+  copy_file "$KIT_DIR/templates/product.md" "$PROJECT/.agents/product.md"
   copy_file "$KIT_DIR/templates/backlog/README.md" "$PROJECT/backlog/README.md"
   copy_file "$KIT_DIR/templates/backlog/task.md" "$PROJECT/backlog/task.md"
   copy_kit_templates
@@ -539,6 +541,7 @@ project_install() {
   init_database
   log ""
   log "Done. Next step: Run \`claude\`, then \`/configure-project\`"
+  log "Then put your product description into .agents/product.md and run \`/plan-backlog\`"
 }
 
 main() {

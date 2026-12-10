@@ -18,6 +18,8 @@ agentctl new "Export inspection report as PDF"
 ```
 
 It picks the next free ID, copies `task.md`, sets `status: idea` and opens the file in `$EDITOR`.
+To plan many tasks from `.agents/product.md`, run `/plan-backlog` in `claude` instead. Approve `idea` tasks
+with `agentctl promote <task-id|milestone> ...` (sets `todo`, commits and pushes as you).
 (`task.md` in this folder is the template; it is not a task.)
 
 ## Format
@@ -29,7 +31,7 @@ title: Export inspection report as PDF
 type: feature           # feature | infra (default: feature)
 status: todo            # idea | todo | done | dropped
 priority: 2             # 1 = highest
-milestone: v0.3         # optional; groups tasks into a release
+milestone: 0.3.0        # optional; groups tasks into a release (version x.y.z)
 depends_on: [T-0009]    # task IDs that must be done (merged) first
 areas: [reports, export] # optional hint: modules/folders it will likely touch
 ---
@@ -43,6 +45,25 @@ Optional links, examples, screenshots.
 ## Clarifications
 Answers to the agents' open questions go here (add them when a task is blocked).
 ```
+
+## Milestones (`MILESTONES.md`, optional)
+
+`/plan-backlog` writes `backlog/MILESTONES.md` (you may also write it by hand). It is not a task file.
+
+```markdown
+# Milestones
+
+## 0.1.0: Walking skeleton that can be deployed
+Exit criteria:
+- A visitor can open the home page on staging
+- The health check is green on staging
+
+Optional free text.
+```
+
+One `## <version>: <goal>` heading per milestone, a line `Exit criteria:` followed by `- ` bullets, then
+optional free text. `agentctl report` shows the goal and exit criteria next to the progress, and
+`agentctl promote <milestone>` approves all `idea` tasks of a milestone at once.
 
 ## Statuses (human-level only)
 
@@ -61,8 +82,11 @@ Answers to the agents' open questions go here (add them when a task is blocked).
 - `type: infra` tasks (e.g. "add Redis", "move a test environment to a new host", "enable HTTPS") are
   handled by the infra agent instead of the developer. Their merge request title starts with `[infra]`.
 - `milestone`: when every task with the same milestone is `done`, the release manager prepares a release.
+- `milestone` is a release version `MAJOR.MINOR.PATCH` (e.g. `0.3.0`; a leading `v` is ignored): the
+  release is `0.3.0` and its tag `v0.3.0`.
 - Validation (`agentkit-validate`, also run before every pipeline run) checks: unique IDs, ID matches the
-  file name, known status and type, existing `depends_on` IDs, no dependency cycles. The pipeline does not
+  file name, known status and type, existing `depends_on` IDs, no dependency cycles, and (when
+  `MILESTONES.md` exists) that every task's milestone is listed there once. The pipeline does not
   start while a backlog file is invalid.
 
 ## When a task is blocked

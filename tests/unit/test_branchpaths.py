@@ -74,3 +74,15 @@ def test_release_description_has_banner_and_section() -> None:
     assert GATE_BANNER in text
     assert "- `pyproject.toml`" in text
     assert text.index("Build/test configuration") < text.index("## Release notes")
+
+
+def test_release_description_appends_staging_checklist_one_heading_level_up() -> None:
+    checklist = (
+        "### Check on staging before approving production\n\n- [ ] AC-1: x\n\n#### Deployment changes\n\n- y"
+    )
+
+    text = release_mr_description("notes", "1.0.0", ["T-0001"], (), checklist)
+
+    assert text.index("## Tasks") < text.index("## Check on staging before approving production")
+    assert "\n### Deployment changes\n" in text
+    assert "- [ ] AC-1: x" in text

@@ -280,7 +280,11 @@ class StubAgents:
             _write(spec / "open-questions.md", "# Open questions\n\n1. Which colour should the button be?\n")
             return AgentResult("BLOCKED", "Which colour should the button be?")
         _write(spec / "design.md", "# Design\n\nChange app.txt.\n")
-        _write(spec / "acceptance.md", "# Acceptance\n\n- app.txt mentions the task\n")
+        _write(
+            spec / "acceptance.md",
+            "# Acceptance criteria\n\n## AC-1: app.txt mentions the task\n- **Given** the app\n"
+            "- **When** app.txt is read\n- **Then** it names the task\n",
+        )
         return AgentResult("DONE", "design written")
 
     def _developer(self, request: AgentRequest) -> AgentResult:
@@ -325,7 +329,11 @@ class StubAgents:
 
     def _qa(self, request: AgentRequest) -> AgentResult:
         verdict = self.qa.popleft() if self.qa else "PASS"
-        _write(request.cwd / "specs" / request.task / "qa-report.md", f"{verdict}\n\n- criterion 1: {verdict}\n")
+        _write(
+            request.cwd / "specs" / request.task / "qa-report.md",
+            f"{verdict}\n# QA report\n\n## Results per criterion\n| Criterion | Result | Test(s) | Evidence |\n"
+            f"|---|---|---|---|\n| AC-1 | {verdict.lower()} | e2e | stub |\n",
+        )
         return AgentResult("DONE", f"qa {verdict}")
 
     def _release_manager(self, request: AgentRequest) -> AgentResult:
