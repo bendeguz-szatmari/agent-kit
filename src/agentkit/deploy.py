@@ -196,15 +196,26 @@ class Deployer:
             raise DeployError(str(exc)) from exc
 
     def _built_manifest_sha(self, version: str) -> str:
-        """The build's checksum from SQLite (agent-produced; the human approves what staging got)."""
-        try:
-            conn = sqlite3.connect(f"file:{self.paths.db}?mode=ro", uri=True)
-            row = conn.execute(
-                "SELECT artifact_manifest_sha256 FROM releases WHERE version = ?", (version,)
-            ).fetchone()
-            conn.close()
-        except sqlite3.Error:
-            row = None
+        """The build's checksum from SQLite (agent-produced; the human approves what staging got).
+
+        The database is in WAL mode and lives in an agent-owned directory where the deploy user cannot
+        create the `-shm` file a read-only open needs, so read a private snapshot copy instead."""
+        with tempfile.TemporaryDirectory(prefix="agentkit-db-") as tmp:
+            snapshot = Path(tmp) / "pipeline.db"
+            try:
+                for suffix in ("", "-wal"):
+                    source = Path(f"{self.paths.db}{suffix}")
+                    if source.is_file():
+                        shutil.copyfile(source, f"{snapshot}{suffix}")
+                conn = sqlite3.connect(snapshot)
+                try:
+                    row = conn.execute(
+                        "SELECT artifact_manifest_sha256 FROM releases WHERE version = ?", (version,)
+                    ).fetchone()
+                finally:
+                    conn.close()
+            except (OSError, sqlite3.Error) as exc:
+                raise DeployError(f"cannot read the build record for {version}: {exc}") from exc
         if not row or not row[0]:
             raise DeployError(f"no built artifact recorded for version {version}")
         return str(row[0])

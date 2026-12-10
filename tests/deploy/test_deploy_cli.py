@@ -260,3 +260,17 @@ def test_dry_run_prints_argv_and_records_nothing(
     assert "--extra-vars app_version=1.0.0" in out
     assert records(deploy_project) == []
     assert list(deploy_project.target.iterdir()) == []
+
+
+def test_build_record_is_read_when_state_dir_is_read_only(deploy_project: DeployProject) -> None:
+    # Arrange: like the real setup, the deploy user cannot create pipeline.db-shm next to the WAL database
+    state = deploy_project.root / ".agents" / "state"
+    state.chmod(0o555)
+    try:
+        # Act
+        result = deploy.main(["check", "staging", "1.0.0"])
+    finally:
+        state.chmod(0o755)
+
+    # Assert
+    assert result == EXIT_OK
