@@ -1,7 +1,7 @@
 """`agentkit-runner-exec <agent|exec|rebase|cleanup>`: the only code the orchestrator runs as the runner user.
 
 Started by the orchestrator through `sudo -n -u agentkit-runner` (env_reset), with one JSON request on
-stdin. Configuration comes only from the root-owned /etc/agentkit/runner.yaml. Works only inside
+stdin. Configuration comes only from the root-owned `<etc_dir>/runner.yaml` (agentkit.syslayout). Works only inside
 `<runner_root>/<project>/`; reads only named bundles from `<exchange_root>/<project>/`. Streams the
 agent's stream-json lines on stdout and ends with one `AGENTKIT-RUNNER-RESULT <json>` line.
 Exit 0 = processed (see the result), 1 = runner failure, 2 = invalid request or configuration.
@@ -54,6 +54,7 @@ from agentkit.runnerwork import (
     run_steps,
     tail,
 )
+from agentkit.syslayout import load_layout
 
 log = logging.getLogger(__name__)
 Emit = Callable[[str], None]
@@ -252,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_runner_config()
         if config is None:
-            raise RunnerConfigError("/etc/agentkit/runner.yaml is missing (run install.sh --system)")
+            raise RunnerConfigError(f"{load_layout().runner_config} is missing (run install.sh --system)")
         extra = read_env_file(config.env_file, os.getuid()) if config.env_file else {}
     except RunnerConfigError as exc:
         print(f"agentkit-runner-exec: {exc}", file=sys.stderr)

@@ -1,7 +1,8 @@
 """RunnerTransport: how the orchestrator (O) reaches `agentkit-runner-exec` (the runner user R).
 
-- SudoRunnerTransport: `sudo -n -u <runner_user> /usr/local/bin/agentkit-runner-exec <sub>`, request on
-  stdin, no environment passed through (sudoers resets it). Selected when /etc/agentkit/runner.yaml exists.
+- SudoRunnerTransport: `sudo -n -u <runner_user> <bin_dir>/agentkit-runner-exec <sub>`, request on
+  stdin, no environment passed through (sudoers resets it). Selected when `<etc_dir>/runner.yaml` exists
+  (locations from agentkit.syslayout).
 - LocalRunnerTransport: the same runner logic in-process as the current user. No isolation: dev/tests.
 """
 
@@ -19,9 +20,6 @@ from pathlib import Path
 from typing import Protocol
 
 from agentkit.runnerconfig import (
-    FALLBACK_PATH,
-    RUNNER_EXEC_BIN,
-    SYSTEM_CONFIG_PATH,
     RunnerConfig,
     child_env,
     load_runner_config,
@@ -29,6 +27,7 @@ from agentkit.runnerconfig import (
 )
 from agentkit.runnerexec import AgentBackend, ClaudeBackend, Runtime, handle_safely
 from agentkit.runnerproto import RESULT_PREFIX, Layout
+from agentkit.syslayout import load_layout
 
 log = logging.getLogger(__name__)
 KILL_GRACE_SECONDS = 10
@@ -77,7 +76,7 @@ class _LineSplitter:
 @dataclass(frozen=True)
 class SudoRunnerTransport:
     config: RunnerConfig
-    exec_bin: str = RUNNER_EXEC_BIN
+    exec_bin: str = field(default_factory=lambda: load_layout().runner_exec_bin)
 
     @property
     def isolated(self) -> bool:
@@ -91,7 +90,7 @@ class SudoRunnerTransport:
 
     def env(self) -> dict[str, str]:
         """sudo itself gets nothing of O's environment (env_reset also applies on the sudoers side)."""
-        return {"PATH": FALLBACK_PATH, "LANG": "C.UTF-8"}
+        return {"PATH": load_layout().safe_path, "LANG": "C.UTF-8"}
 
     def invoke(self, subcommand: str, payload: str, on_line: OnLine, timeout_s: float) -> Invocation:
         splitter = _LineSplitter(on_line)
@@ -142,7 +141,7 @@ def _warn_isolation_off(root: str) -> None:
     log.warning(
         "runner isolation is OFF: agents and repo code run as the orchestrator's own OS user "
         "(no %s; LocalRunnerTransport is for development and tests only) [%s]",
-        SYSTEM_CONFIG_PATH,
+        load_layout().runner_config,
         root,
     )
 
@@ -172,7 +171,7 @@ class LocalRunnerTransport:
 def select_transport(
     project_root: Path,
     *,
-    config_path: Path = SYSTEM_CONFIG_PATH,
+    config_path: Path | None = None,
     trusted_uid: int = 0,
     backend: AgentBackend | None = None,
 ) -> RunnerTransport:

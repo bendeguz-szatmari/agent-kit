@@ -224,3 +224,24 @@ def test_max_bundle_bytes_defaults_to_two_gib_and_reaches_the_layout() -> None:
 def test_max_bundle_bytes_must_be_positive() -> None:
     with pytest.raises(ValueError, match="greater than 0"):
         RunnerConfig.model_validate({"max_bundle_bytes": 0})
+
+
+def test_sudo_transport_uses_the_layout_bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = tmp_path / "layout.yaml"
+    layout.write_text("bin_dir: /opt/kit/bin\nrunner_root: /srv/runner\nstate_dir: /srv/state\n", encoding="utf-8")
+    monkeypatch.setenv("AGENTKIT_LAYOUT_FILE", str(layout))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+
+    transport = SudoRunnerTransport(RunnerConfig())
+
+    assert transport.argv("cleanup") == [
+        "sudo",
+        "-n",
+        "-u",
+        "agentkit-runner",
+        "/opt/kit/bin/agentkit-runner-exec",
+        "cleanup",
+    ]
+    assert transport.env()["PATH"] == "/opt/kit/bin:/usr/bin:/bin"
+    assert transport.layout("demo").workspace_root == Path("/srv/runner/demo")
+    assert transport.layout("demo").exchange == Path("/srv/state/exchange/demo")

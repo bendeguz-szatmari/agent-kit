@@ -1,4 +1,4 @@
-"""Runner configuration: /etc/agentkit/runner.yaml (root-owned) and the from-scratch child environment.
+"""Runner configuration: `<etc_dir>/runner.yaml` (root-owned, see agentkit.syslayout) and the from-scratch child environment.
 
 The file's presence switches the orchestrator to the sudo transport (agents and repo code run as the
 runner user). Without it everything runs as the current user (LocalRunnerTransport, no isolation).
@@ -14,18 +14,14 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError, field_validator
 
 from agentkit.agents import CLAUDE_AUTH_ENV
 from agentkit.runnerproto import DEFAULT_MAX_BUNDLE_BYTES, ENV_NAME_RE, Layout
+from agentkit.syslayout import LayoutError, load_layout
 
-SYSTEM_CONFIG_PATH = Path("/etc/agentkit/runner.yaml")
-RUNNER_EXEC_BIN = "/usr/local/bin/agentkit-runner-exec"
 DEFAULT_RUNNER_USER = "agentkit-runner"
-DEFAULT_RUNNER_ROOT = Path("/var/lib/agentkit-runner")
-DEFAULT_EXCHANGE_ROOT = Path("/var/lib/agentkit/exchange")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-FALLBACK_PATH = "/usr/local/bin:/usr/bin:/bin"
 # The only variables a runner child inherits from the caller. Everything else (GITLAB_TOKEN, webhooks,
 # AGENTKIT_*, ...) is dropped, also in local mode where the caller is the orchestrator itself.
 PASSTHROUGH_ENV = (
@@ -50,8 +46,8 @@ class RunnerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     runner_user: str = DEFAULT_RUNNER_USER
-    runner_root: Path = DEFAULT_RUNNER_ROOT
-    exchange_root: Path = DEFAULT_EXCHANGE_ROOT
+    runner_root: Path = Field(default_factory=lambda: load_layout().runner_root)
+    exchange_root: Path = Field(default_factory=lambda: load_layout().exchange_root)
     env_file: Path | None = None
     max_bundle_bytes: PositiveInt = DEFAULT_MAX_BUNDLE_BYTES
 
@@ -73,8 +69,13 @@ class RunnerConfig(BaseModel):
         return Layout(self.runner_root / project, self.exchange_root / project, self.max_bundle_bytes)
 
 
-def load_runner_config(path: Path = SYSTEM_CONFIG_PATH, trusted_uid: int = 0) -> RunnerConfig | None:
-    """None when the file does not exist; an error when it exists but is not trustworthy or invalid."""
+def load_runner_config(path: Path | None = None, trusted_uid: int = 0) -> RunnerConfig | None:
+    """None when the file does not exist; an error when it exists but is not trustworthy or invalid.
+    `path` defaults to the layout's `<etc_dir>/runner.yaml`."""
+    try:
+        path = path or load_layout().runner_config
+    except LayoutError as exc:
+        raise RunnerConfigError(str(exc)) from exc
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -126,7 +127,7 @@ def child_env(source: Mapping[str, str], extra: Mapping[str, str] | None = None)
     from `source`, then `extra` (the env_file)."""
     entry = pwd.getpwuid(os.getuid())
     home = entry.pw_dir
-    path = source.get("PATH") or FALLBACK_PATH
+    path = source.get("PATH") or load_layout().safe_path
     env = {k: source[k] for k in PASSTHROUGH_ENV if k in source}
     env.update(
         {

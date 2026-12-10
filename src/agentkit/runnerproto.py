@@ -245,10 +245,10 @@ def result_line(reply: BaseModel) -> str:
 class Layout:
     """Where R works (`workspace_root`, R-owned) and where O drops bundles (`exchange`, O-owned).
 
-    In system mode R owns /var/lib/agentkit-runner (its home, `workspace_root.parent`) and everything
+    In system mode R owns the layout's runner_root (its home, `workspace_root.parent`) and everything
     below it, so R can replace any entry there, including `<project>/` and `outbox/`, with a symlink. O's
     safety does not rely on those directories being stable: it walks from `workspace_root.parent`
-    (whose own parent, /var/lib, is root's) opening every component with O_NOFOLLOW (`open_beneath`),
+    (whose own parent is root's; install.sh checks it) opening every component with O_NOFOLLOW (`open_beneath`),
     copies only regular files and directories, and caps a copied bundle at `max_bundle_bytes`. In local
     mode both areas live in the O-owned `.agents/`.
     """

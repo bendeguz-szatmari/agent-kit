@@ -97,3 +97,80 @@ def test_open_beneath_still_refuses_a_symlinked_component(tmp_path: Path) -> Non
 
     with pytest.raises(ArtifactError):
         open_beneath(tmp_path, ("link",))
+
+
+@pytest.fixture
+def without_o_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate macOS/BSD: the os module has no O_PATH (and no O_SEARCH, the most restrictive fallback)."""
+    monkeypatch.delattr(os, "O_PATH", raising=False)
+    monkeypatch.delattr(os, "O_SEARCH", raising=False)
+
+
+@pytest.mark.usefixtures("without_o_path")
+def test_path_flags_fall_back_to_rdonly_nofollow_directory_without_o_path() -> None:
+    from agentkit.artifactstore import path_flags
+
+    flags = path_flags()
+
+    assert flags == os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+@pytest.mark.usefixtures("without_o_path")
+def test_open_beneath_works_without_o_path(tmp_path: Path) -> None:
+    from agentkit.artifactstore import open_beneath
+
+    (tmp_path / "a" / "b" / "c").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "c" / "f").write_text("x", encoding="utf-8")
+
+    fd = open_beneath(tmp_path, ("a", "b", "c"))
+    try:
+        names = os.listdir(fd)
+    finally:
+        os.close(fd)
+
+    assert names == ["f"]
+
+
+@pytest.mark.usefixtures("without_o_path")
+@pytest.mark.parametrize("parts", [("link",), ("link", "inner"), ("a", "link", "inner")])
+def test_open_beneath_refuses_symlinks_without_o_path(tmp_path: Path, parts: tuple[str, ...]) -> None:
+    from agentkit.artifactstore import ArtifactError, open_beneath
+
+    (tmp_path / "real" / "inner").mkdir(parents=True)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "a" / "link").symlink_to(tmp_path / "real")
+
+    with pytest.raises(ArtifactError):
+        open_beneath(tmp_path, parts)
+
+
+def test_open_beneath_refuses_an_intermediate_symlink(tmp_path: Path) -> None:
+    from agentkit.artifactstore import ArtifactError, open_beneath
+
+    (tmp_path / "real" / "inner").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+
+    with pytest.raises(ArtifactError):
+        open_beneath(tmp_path, ("link", "inner"))
+
+
+def test_agentkit_imports_on_a_platform_without_o_path() -> None:
+    # A fresh interpreter (no module reloads in this process) with os.O_PATH removed before any import.
+    import subprocess
+    import sys
+
+    code = (
+        "import os\n"
+        "for name in ('O_PATH', 'O_SEARCH'):\n"
+        "    if hasattr(os, name): delattr(os, name)\n"
+        "import importlib, pkgutil, agentkit\n"
+        "for mod in pkgutil.iter_modules(agentkit.__path__):\n"
+        "    importlib.import_module('agentkit.' + mod.name)\n"
+        "from agentkit.artifactstore import PATH_FLAGS\n"
+        "assert PATH_FLAGS & os.O_NOFOLLOW and PATH_FLAGS & os.O_DIRECTORY\n"
+    )
+
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0, result.stderr

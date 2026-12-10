@@ -19,7 +19,25 @@ from typing import BinaryIO
 from agentkit.manifest import verify_artifact
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-PATH_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def path_flags() -> int:
+    """Flags for opening an intermediate directory without following a symlink.
+
+    Linux: O_PATH (needs only search permission). Elsewhere O_PATH does not exist: O_SEARCH where the
+    platform's os module exposes it (search-only access mode), else O_RDONLY. O_DIRECTORY | O_NOFOLLOW is
+    kept in every variant, so a symlink is refused at each step on every platform."""
+    nofollow_dir = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    o_path = getattr(os, "O_PATH", None)
+    if o_path is not None:
+        return int(o_path) | nofollow_dir
+    o_search = getattr(os, "O_SEARCH", None)
+    if o_search is not None:
+        return int(o_search) | nofollow_dir
+    return os.O_RDONLY | nofollow_dir
+
+
+PATH_FLAGS = path_flags()
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 DIR_MODE = 0o755
 FILE_MODE = 0o644
@@ -52,17 +70,18 @@ def copy_tree_nofollow(src: Path, dest: Path) -> None:
 def open_beneath(base: Path, parts: tuple[str, ...]) -> int:
     """Open base/parts[0]/.../parts[-1] as a readable directory fd without following a symlink at any step.
 
-    Intermediate directories are opened with O_PATH, which needs only search (x) permission: the
-    orchestrator has traverse-only access to the runner's root by design. The final directory is opened
+    Intermediate directories are opened with PATH_FLAGS (O_PATH on Linux, which needs only search (x)
+    permission: the orchestrator has traverse-only access to the runner's root by design). The final directory is opened
     for reading so files can be opened relative to it."""
     for part in parts:
         if part in ("", ".", "..") or "/" in part:
             raise ArtifactError(f"invalid path component: {part!r}")
     if not parts:
         return _open_dir(base, DIR_FLAGS, None, str(base))
-    fd = _open_dir(base, PATH_FLAGS, None, str(base))
+    path_mode = path_flags()
+    fd = _open_dir(base, path_mode, None, str(base))
     for index, part in enumerate(parts):
-        flags = DIR_FLAGS if index == len(parts) - 1 else PATH_FLAGS
+        flags = DIR_FLAGS if index == len(parts) - 1 else path_mode
         try:
             child = _open_dir(part, flags, fd, f"{part} under {base}")
         finally:

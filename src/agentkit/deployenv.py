@@ -17,15 +17,15 @@ from pathlib import Path
 from agentkit.deploystate import DeployConfig
 from agentkit.gitops import Git
 from agentkit.procs import DEFAULT_TIMEOUT_SECONDS, CommandError, Result, Runner
+from agentkit.syslayout import load_layout
 
-SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 ASKPASS_BIN = "agentkit-askpass"
 TOKEN_ENV = "AGENTKIT_DEPLOY_TOKEN"
 GIT_TIMEOUT = 600
 
 
 def base_env() -> dict[str, str]:
-    return {"PATH": SAFE_PATH, "HOME": pwd.getpwuid(os.geteuid()).pw_dir, "LANG": "C.UTF-8"}
+    return {"PATH": load_layout().safe_path, "HOME": pwd.getpwuid(os.geteuid()).pw_dir, "LANG": "C.UTF-8"}
 
 
 def git_env(config: DeployConfig) -> dict[str, str]:
@@ -38,7 +38,7 @@ def git_env(config: DeployConfig) -> dict[str, str]:
     if config.token_file is None:
         return env
     token = config.token_file.read_text(encoding="utf-8").strip()
-    askpass = shutil.which(ASKPASS_BIN, path=SAFE_PATH) or ASKPASS_BIN
+    askpass = shutil.which(ASKPASS_BIN, path=load_layout().safe_path) or ASKPASS_BIN
     return env | {"GIT_ASKPASS": askpass, "AGENTKIT_TOKEN_ENV": TOKEN_ENV, TOKEN_ENV: token}
 
 

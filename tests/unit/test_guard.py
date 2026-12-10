@@ -227,3 +227,27 @@ def test_is_recursive_force_allows_plain_rm() -> None:
     from agentkit.guard import is_recursive_force
 
     assert not is_recursive_force(["-f", "file"])
+
+
+def test_deployer_command_path_comes_from_the_layout(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = tmp_path / "layout.yaml"
+    layout.write_text("bin_dir: /opt/kit/bin\n", encoding="utf-8")
+    monkeypatch.setenv("AGENTKIT_LAYOUT_FILE", str(layout))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    ctx = ctx_for(project, "deployer")
+
+    assert bash(ctx, "sudo -n -u deploy /opt/kit/bin/agentkit-deploy run staging 1.2.3")
+    assert not bash(ctx, DEPLOY_OK)
+
+
+def test_deploy_users_passwd_home_is_protected(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pwd
+
+    entry = pwd.struct_passwd(("deploy", "x", 999, 999, "", "/srv/deployhome", "/bin/bash"))
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: entry)
+    ctx = ctx_for(project, "developer")
+
+    assert not write(ctx, "/srv/deployhome/.ssh/id_ed25519.pub")
+    assert not write(ctx, "/home/deploy/notes.txt")

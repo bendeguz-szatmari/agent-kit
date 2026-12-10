@@ -17,6 +17,7 @@ from agentkit.mrdesc import release_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision, Mode
 from agentkit.secrets import missing_secrets, provision_fingerprint
+from agentkit.syslayout import load_layout
 from agentkit.taskflow import (
     RoleSpec,
     branch_changes,
@@ -253,13 +254,20 @@ def preflight_problems(ctx: Ctx, rel: db.ReleaseRow, environment: str) -> list[s
     return problems
 
 
+def deploy_command_prefix(ctx: Ctx) -> str:
+    """The only command form the deployer may run (the guard enforces the same prefix)."""
+    return f"sudo -n -u {ctx.profile.deploy.deploy_os_user} {load_layout().deploy_bin}"
+
+
 def _deploy(ctx: Ctx, d: Decision, rel: db.ReleaseRow, environment: str) -> bool:
     """The deployer agent runs as the runner user in a checkout of the default branch; agentkit-deploy
     (via sudo, as the deploy user) reads the artifacts. Its report comes back as reply data."""
     manifest = ctx.paths.artifacts / rel.version / "manifest.json"
     summary = manifest.read_text(encoding="utf-8")[:4000] if manifest.is_file() else "{}"
     extra = (
-        f"Deploy version {rel.version} to environment `{environment}`. Artifact manifest (checksum "
+        f"Deploy version {rel.version} to environment `{environment}`. Deploy command prefix (use exactly "
+        f"this, followed by the subcommand and its arguments): `{deploy_command_prefix(ctx)}`. "
+        f"Artifact manifest (checksum "
         f"{rel.artifact_manifest_sha256}):\n```json\n{summary}\n```\nWrite your report to "
         f".agents/reports/deploy-{environment}-{rel.version}.md."
     )

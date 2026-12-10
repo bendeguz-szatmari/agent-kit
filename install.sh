@@ -2,12 +2,17 @@
 # agent-kit installer.
 #
 #   sudo ./install.sh --system [--deploy-user deploy] [--orchestrator-user <user>]
-#                         [--project <path> --remote-url <git-url>]
-#       Root part, once per server: root-owned venv in /opt/agentkit, entry points in /usr/local/bin,
+#                         [--project <path> --remote-url <git-url>] [layout options]
+#       Root part, once per server: root-owned venv in <prefix>, entry points in <bin-dir>,
 #       the runner OS user agentkit-runner (runs every agent and all repo code; holds no secrets),
-#       /etc/agentkit/runner.yaml, the deploy OS user, /etc/agentkit/deploy.yaml, /etc/sudoers.d/agentkit,
-#       the exchange dir, the deploy-owned state dir (/var/lib/agentkit/<project>), read access to the
+#       <etc-dir>/runner.yaml, the deploy OS user, <etc-dir>/deploy.yaml, /etc/sudoers.d/agentkit,
+#       the exchange dir, the deploy-owned state dir (<state-dir>/<project>), read access to the
 #       project for the deploy user, and no access at all to the project for the runner user.
+#       The effective layout is written to <etc-dir>/layout.yaml and, as generated code, into the
+#       installed package (agentkit/_layout.py), which is where the installed tools read it from.
+#
+#   ./install.sh [layout options] --print-layout
+#       Print the effective layout and exit (no root needed, changes nothing).
 #
 #   ./install.sh [--force] <project-path>
 #       Project part, as the orchestrator OS user: agents, skills, settings merge, profile/domain/product templates,
@@ -19,18 +24,16 @@ set -euo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly KIT_DIR
-readonly VENV_DIR="/opt/agentkit"
-readonly PYTHON_DIR="/opt/agentkit-python"
-readonly BIN_DIR="/usr/local/bin"
-readonly CONFIG_DIR="/etc/agentkit"
+# Layout defaults: keep in sync with agentkit.syslayout.SystemLayout.
+readonly DEFAULT_PREFIX="/opt/agentkit"
+readonly DEFAULT_BIN_DIR="/usr/local/bin"
+readonly DEFAULT_ETC_DIR="/etc/agentkit"
+readonly DEFAULT_STATE_DIR="/var/lib/agentkit"
+readonly DEFAULT_RUNNER_ROOT="/var/lib/agentkit-runner"
+readonly LAYOUT_KEYS=(prefix bin_dir etc_dir state_dir runner_root)
 readonly SUDOERS_FILE="/etc/sudoers.d/agentkit"
-readonly STATE_ROOT="/var/lib/agentkit"
-readonly SAFE_PATH="/usr/local/bin:/usr/bin:/bin"
 readonly MIN_PYTHON_MINOR=11
 readonly RUNNER_USER="agentkit-runner"
-readonly RUNNER_ROOT="/var/lib/agentkit-runner"
-readonly EXCHANGE_ROOT="$STATE_ROOT/exchange"
-readonly RUNNER_EXEC="$BIN_DIR/agentkit-runner-exec"
 readonly ENTRY_POINTS=(
   agentctl agentkit-orchestrate agentkit-validate agentkit-deploy agentkit-infra-check
   agentkit-summary agentkit-statusline agentkit-guard agentkit-askpass agentkit-runner-exec
@@ -43,6 +46,13 @@ readonly RUNTIME_DIRS=(logs state work reports artifacts)
 
 FORCE=0
 SYSTEM=0
+PRINT_LAYOUT=0
+VENV_DIR="$DEFAULT_PREFIX"
+BIN_DIR="$DEFAULT_BIN_DIR"
+CONFIG_DIR="$DEFAULT_ETC_DIR"
+STATE_ROOT="$DEFAULT_STATE_DIR"
+RUNNER_ROOT="$DEFAULT_RUNNER_ROOT"
+DEPLOY_HOME=""
 DEPLOY_USER="deploy"
 ORCH_USER="${SUDO_USER:-}"
 PROJECT=""
@@ -59,12 +69,22 @@ die() {
 usage() {
   cat <<'EOF'
 Usage:
-  sudo ./install.sh --system [--deploy-user deploy] [--orchestrator-user <user>]
-                    [--project <path> --remote-url <git-url>]
+  sudo ./install.sh --system [--deploy-user deploy] [--deploy-home DIR] [--orchestrator-user <user>]
+                    [--project <path> --remote-url <git-url>] [layout options]
   ./install.sh [--force] <project-path>
+  ./install.sh [layout options] --print-layout
 
   --orchestrator-user  the OS user that runs cron/agentctl and holds the GitLab token and webhooks
                        (default: $SUDO_USER). --agent-user is a deprecated alias.
+  --deploy-home DIR    home of a newly created deploy user (default: useradd's home base)
+
+Layout options (absolute paths without spaces or glob characters):
+  --prefix DIR         root-owned venv                     (default /opt/agentkit)
+  --bin-dir DIR        entry point symlinks, sudoers paths (default /usr/local/bin)
+  --etc-dir DIR        deploy.yaml, runner.yaml, layout.yaml, agent.env (default /etc/agentkit)
+  --state-dir DIR      deploy state dirs and the exchange  (default /var/lib/agentkit)
+  --runner-root DIR    runner user's home and work root    (default /var/lib/agentkit-runner)
+  --print-layout       print the effective layout and exit
 EOF
 }
 
@@ -79,6 +99,13 @@ parse_args() {
         warn "--agent-user is deprecated; use --orchestrator-user (agents now run as $RUNNER_USER)"
         ORCH_USER="${2:?--agent-user needs a value}"; shift ;;
       --project) PROJECT="${2:?--project needs a value}"; shift ;;
+      --prefix) VENV_DIR="${2:?--prefix needs a value}"; shift ;;
+      --bin-dir) BIN_DIR="${2:?--bin-dir needs a value}"; shift ;;
+      --etc-dir) CONFIG_DIR="${2:?--etc-dir needs a value}"; shift ;;
+      --state-dir) STATE_ROOT="${2:?--state-dir needs a value}"; shift ;;
+      --runner-root) RUNNER_ROOT="${2:?--runner-root needs a value}"; shift ;;
+      --deploy-home) DEPLOY_HOME="${2:?--deploy-home needs a value}"; shift ;;
+      --print-layout) PRINT_LAYOUT=1 ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
       -*) usage >&2; die "unknown option: $1" ;;
@@ -89,6 +116,71 @@ parse_args() {
 }
 
 valid_user_name() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; }
+
+# Same rule as agentkit.syslayout: absolute, no '..', no spaces, glob or shell characters, not "/".
+valid_layout_path() {
+  [[ "$1" =~ ^/[A-Za-z0-9._/+@:-]+$ && "$1" != "/" && "/$1/" != *"/../"* ]]
+}
+
+strip_trailing_slashes() {
+  local path="$1"
+  while [[ "$path" == */ && "$path" != "/" ]]; do path="${path%/}"; done
+  printf '%s' "$path"
+}
+
+# Validate the layout options, then freeze every location derived from them.
+finalize_layout() {
+  local pair var value
+  VENV_DIR="$(strip_trailing_slashes "$VENV_DIR")"
+  BIN_DIR="$(strip_trailing_slashes "$BIN_DIR")"
+  CONFIG_DIR="$(strip_trailing_slashes "$CONFIG_DIR")"
+  STATE_ROOT="$(strip_trailing_slashes "$STATE_ROOT")"
+  RUNNER_ROOT="$(strip_trailing_slashes "$RUNNER_ROOT")"
+  for pair in --prefix:VENV_DIR --bin-dir:BIN_DIR --etc-dir:CONFIG_DIR --state-dir:STATE_ROOT \
+    --runner-root:RUNNER_ROOT; do
+    var="${pair#*:}"
+    value="${!var}"
+    valid_layout_path "$value" \
+      || die "invalid ${pair%%:*}: '$value' (absolute path without '..', spaces or glob characters)"
+  done
+  if [[ -n "$DEPLOY_HOME" ]]; then
+    DEPLOY_HOME="$(strip_trailing_slashes "$DEPLOY_HOME")"
+    valid_layout_path "$DEPLOY_HOME" || die "invalid --deploy-home: '$DEPLOY_HOME'"
+  fi
+  PYTHON_DIR="$VENV_DIR-python"
+  EXCHANGE_ROOT="$STATE_ROOT/exchange"
+  RUNNER_EXEC="$BIN_DIR/agentkit-runner-exec"
+  SAFE_PATH="$BIN_DIR"
+  [[ "$BIN_DIR" == "/usr/bin" ]] || SAFE_PATH="$SAFE_PATH:/usr/bin"
+  [[ "$BIN_DIR" == "/bin" ]] || SAFE_PATH="$SAFE_PATH:/bin"
+  readonly VENV_DIR BIN_DIR CONFIG_DIR STATE_ROOT RUNNER_ROOT DEPLOY_HOME PYTHON_DIR EXCHANGE_ROOT RUNNER_EXEC SAFE_PATH
+}
+
+layout_value() {
+  case "$1" in
+    prefix) printf '%s' "$VENV_DIR" ;;
+    bin_dir) printf '%s' "$BIN_DIR" ;;
+    etc_dir) printf '%s' "$CONFIG_DIR" ;;
+    state_dir) printf '%s' "$STATE_ROOT" ;;
+    runner_root) printf '%s' "$RUNNER_ROOT" ;;
+    *) die "unknown layout key: $1" ;;
+  esac
+}
+
+layout_yaml() {
+  local key
+  printf '# agent-kit system layout (generated by install.sh; re-run it instead of editing).\n'
+  for key in "${LAYOUT_KEYS[@]}"; do printf '%s: %s\n' "$key" "$(layout_value "$key")"; done
+}
+
+# Values were validated by finalize_layout (no quotes, backslashes or spaces), so plain quoting is exact.
+layout_module() {
+  local key
+  printf '"""Generated by install.sh --system: the effective system layout. Do not edit; re-run install.sh."""\n\n'
+  printf 'LAYOUT = {\n'
+  for key in "${LAYOUT_KEYS[@]}"; do printf '    "%s": "%s",\n' "$key" "$(layout_value "$key")"; done
+  printf '}\n'
+}
 
 # --------------------------------------------------------------------------------------------------
 # System part (root)
@@ -125,6 +217,7 @@ install_venv() {
   UV_CACHE_DIR="$cache" "$uv" pip install --python "$VENV_DIR/bin/python" \
     --reinstall-package agentkit "$KIT_DIR"
   rm -rf "$cache"
+  write_layout_module
   chown -R root:root "$VENV_DIR"
   chmod -R go-w "$VENV_DIR"
   if [[ -d "$PYTHON_DIR" ]]; then
@@ -134,8 +227,46 @@ install_venv() {
   log "venv: $VENV_DIR (root-owned, read-only for others)"
 }
 
+# The installed tools read their layout from this root-owned module, never from env vars or cwd.
+write_layout_module() {
+  local package_dir
+  package_dir="$("$VENV_DIR/bin/python" -I -c 'import agentkit, os; print(os.path.dirname(agentkit.__file__))')"
+  [[ -d "$package_dir" && "$package_dir" == "$VENV_DIR"/* ]] || die "agentkit package not found inside $VENV_DIR"
+  layout_module >"$package_dir/_layout.py"
+  log "layout: $package_dir/_layout.py (generated, root-owned)"
+}
+
+# Earlier installs with other locations are left in place: warn so the admin can remove them.
+warn_about_previous_layout() {
+  local file key old new
+  local -a files=("$CONFIG_DIR/layout.yaml")
+  [[ "$CONFIG_DIR" == "$DEFAULT_ETC_DIR" ]] || files+=("$DEFAULT_ETC_DIR/layout.yaml")
+  for file in "${files[@]}"; do
+    [[ -f "$file" ]] || continue
+    for key in "${LAYOUT_KEYS[@]}"; do
+      old="$(sed -n "s/^$key: //p" "$file" | head -n 1)"
+      new="$(layout_value "$key")"
+      if [[ -n "$old" && "$old" != "$new" ]]; then
+        warn "$file: previous $key was $old, now $new. The old location is NOT removed; clean it up yourself"
+        warn "  (old symlinks, venv, config, state or sudoers paths) once nothing uses it any more."
+      fi
+    done
+  done
+}
+
+write_layout_file() {
+  local tmp
+  install -d -o root -g root -m 0755 "$CONFIG_DIR"
+  tmp="$(mktemp)"
+  layout_yaml >"$tmp"
+  install -o root -g root -m 0644 "$tmp" "$CONFIG_DIR/layout.yaml"
+  rm -f "$tmp"
+  log "layout: $CONFIG_DIR/layout.yaml (root:root 0644)"
+}
+
 link_entry_points() {
   local name
+  install -d -o root -g root -m 0755 "$BIN_DIR"
   for name in "${ENTRY_POINTS[@]}"; do
     [[ -x "$VENV_DIR/bin/$name" ]] || die "entry point missing in venv: $name"
     ln -sfn "$VENV_DIR/bin/$name" "$BIN_DIR/$name"
@@ -143,14 +274,25 @@ link_entry_points() {
   log "entry points linked into $BIN_DIR"
 }
 
+user_home() { getent passwd "$1" | cut -d: -f6; }
+
 ensure_deploy_user() {
+  local home
   if id -u "$DEPLOY_USER" >/dev/null 2>&1; then
-    log "deploy user exists: $DEPLOY_USER"
+    home="$(user_home "$DEPLOY_USER")"
+    [[ -z "$DEPLOY_HOME" || "$DEPLOY_HOME" == "$home" ]] \
+      || warn "deploy user $DEPLOY_USER already exists with home $home; --deploy-home $DEPLOY_HOME ignored"
+    log "deploy user exists: $DEPLOY_USER (home $home)"
     return
   fi
-  useradd --system --create-home --home-dir "/home/$DEPLOY_USER" --shell /bin/bash "$DEPLOY_USER"
-  chmod 0700 "/home/$DEPLOY_USER"
-  log "created deploy user: $DEPLOY_USER (home /home/$DEPLOY_USER, 0700)"
+  if [[ -n "$DEPLOY_HOME" ]]; then
+    useradd --system --create-home --home-dir "$DEPLOY_HOME" --shell /bin/bash "$DEPLOY_USER"
+  else
+    useradd --system --create-home --shell /bin/bash "$DEPLOY_USER"
+  fi
+  home="$(user_home "$DEPLOY_USER")"
+  chmod 0700 "$home"
+  log "created deploy user: $DEPLOY_USER (home $home, 0700)"
 }
 
 valid_remote_url() { [[ "$1" =~ ^[A-Za-z0-9@:/._~+-]+$ && "$1" != -* ]]; }
@@ -237,13 +379,31 @@ verify_sudoers_effective() {
 # access to the orchestrator's project; it receives git bundles through the exchange dir.
 # --------------------------------------------------------------------------------------------------
 
+# The orchestrator opens the runner's outbox from the parent of the runner root downwards without
+# following symlinks; that parent must not be replaceable by anyone but root.
+check_runner_root_parent() {
+  local parent owner mode
+  parent="$(dirname "$RUNNER_ROOT")"
+  [[ -d "$parent" ]] || install -d -o root -g root -m 0755 "$parent"
+  [[ ! -L "$parent" ]] || die "$parent (parent of the runner root) must not be a symlink"
+  owner="$(stat -c '%u' "$parent")"
+  mode="$(stat -c '%a' "$parent")"
+  [[ "$owner" == "0" && $((8#$mode & 8#022)) -eq 0 ]] \
+    || die "$parent (parent of the runner root) must be owned by root and not group/world-writable"
+}
+
 ensure_runner_user() {
+  check_runner_root_parent
   if id -u "$RUNNER_USER" >/dev/null 2>&1; then
     log "runner user exists: $RUNNER_USER"
   else
     useradd --system --create-home --home-dir "$RUNNER_ROOT" --shell /bin/bash "$RUNNER_USER"
     log "created runner user: $RUNNER_USER (home $RUNNER_ROOT)"
   fi
+  local home
+  home="$(user_home "$RUNNER_USER")"
+  [[ "$home" == "$RUNNER_ROOT" ]] \
+    || warn "$RUNNER_USER's home is $home, not the runner root $RUNNER_ROOT (usermod -d $RUNNER_ROOT $RUNNER_USER)"
   install -d -o "$RUNNER_USER" -g "$(id -gn "$RUNNER_USER")" -m 0750 "$RUNNER_ROOT"
   local group
   group="$(id -gn "$ORCH_USER")"
@@ -378,7 +538,9 @@ system_install() {
     [[ -n "$REMOTE_URL" ]] || die "--remote-url is required with --project (the deploy user mirrors it)"
     valid_remote_url "$REMOTE_URL" || die "invalid --remote-url: $REMOTE_URL"
   fi
+  warn_about_previous_layout
   install_venv
+  write_layout_file
   link_entry_points
   ensure_deploy_user
   ensure_runner_user
@@ -396,7 +558,7 @@ system_install() {
     protect_project
     remove_stale_safe_directory
   else
-    warn "no --project given: /etc/agentkit/deploy.yaml, the deploy state dir and ACLs were not set up"
+    warn "no --project given: $CONFIG_DIR/deploy.yaml, the deploy state dir and ACLs were not set up"
   fi
   check_system_tools
   log ""
@@ -407,7 +569,7 @@ system_install() {
   log "$RUNNER_ROOT/.agentkit-env) and add 'env_file: <path>' to $CONFIG_DIR/runner.yaml."
   log "The project's toolchain (JDK, Node, ...) must be usable by $RUNNER_USER: the gate, the build and"
   log "the agents run as it."
-  log "Then as $DEPLOY_USER: put the SSH key in /home/$DEPLOY_USER/.ssh and the vault password file"
+  log "Then as $DEPLOY_USER: put the SSH key in $(user_home "$DEPLOY_USER")/.ssh and the vault password file"
   log "at the profile's deploy.vault_password_file (owner $DEPLOY_USER, mode 0600). The deploy user also"
   log "needs read access to ${REMOTE_URL:-the remote} (read-only deploy key, or token_file in deploy.yaml)."
 }
@@ -546,6 +708,11 @@ project_install() {
 
 main() {
   parse_args "$@"
+  finalize_layout
+  if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
+    layout_yaml
+    exit 0
+  fi
   if [[ "$SYSTEM" -eq 1 ]]; then
     system_install
   else

@@ -2,7 +2,7 @@
 
 Hardening (see README "Security model"):
 - Under sudo the configuration (project root, remote URL, state dir) comes from the root-owned
-  /etc/agentkit/deploy.yaml, never from cwd/env.
+  `<etc_dir>/deploy.yaml` (agentkit.syslayout), never from cwd/env.
 - All git reads go to a deploy-owned bare mirror of the remote (`<state_dir>/mirror.git`); the project's
   `.git` (refs, tags, config) is never used. Tags, profile, playbooks, vault overlay and approvals all
   come from the mirror.
@@ -62,6 +62,7 @@ from agentkit.manifest import verify_artifact
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.procs import CommandError, Runner, SubprocessRunner, dry_run_enabled
 from agentkit.profile import Profile, ProfileError, parse_profile
+from agentkit.syslayout import LayoutError
 from agentkit.versioncmp import VersionError, is_older
 
 VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
@@ -95,7 +96,7 @@ def load_config() -> DeployConfig:
         data = read_config_file(config_path())
         if data is not None:
             return config_from_data(data, sudo)
-    except (OSError, yaml.YAMLError, DeployConfigError) as exc:
+    except (OSError, yaml.YAMLError, DeployConfigError, LayoutError) as exc:
         raise DeployError(f"invalid deploy config: {exc}", EXIT_CONFIG) from exc
     if sudo:
         raise DeployError(f"{config_path()} is required when running through sudo", EXIT_CONFIG)

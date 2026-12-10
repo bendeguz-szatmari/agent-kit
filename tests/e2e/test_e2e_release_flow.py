@@ -87,6 +87,8 @@ def test_release_flow_same_artifact_on_staging_and_production(
     assert (manifest["tag"], manifest["commit_sha"]) == (TAG, tag_sha)
     assert (project.paths.artifacts / VERSION / "web" / "VERSION").read_text(encoding="utf-8") == "1.0.0\n"
     assert [c.prompt.count("`staging`") for c in project.agents.calls if c.role == "deployer"] == [1]
+    deployer_prompt = next(c.prompt for c in project.agents.calls if c.role == "deployer")
+    assert "`sudo -n -u deploy /usr/local/bin/agentkit-deploy`" in deployer_prompt  # profile default user
     approval_needed = project.sent("is on staging")
     assert len(approval_needed) == 1
     assert approval_needed[0].payload["content"] == "<@123>"  # high severity → @mention

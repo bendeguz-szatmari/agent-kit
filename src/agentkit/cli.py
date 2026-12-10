@@ -39,6 +39,7 @@ from agentkit.releaseflow import builder, ingest_deploy_results
 from agentkit.report import discord_message, render_report
 from agentkit.reportcollect import ReportError, collect
 from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
+from agentkit.syslayout import load_layout
 from agentkit.taskflow import reset_for_retry, resume_row
 
 TASK_TEMPLATE = """---
@@ -426,7 +427,7 @@ def _deploy_argv(ctx: Ctx) -> list[str]:
 
     if pwd.getpwuid(os.getuid()).pw_name == user:
         return [binary]
-    return ["sudo", "-u", user, "/usr/local/bin/agentkit-deploy"]
+    return ["sudo", "-u", user, load_layout().deploy_bin]
 
 
 def cmd_logs(args: argparse.Namespace) -> int:

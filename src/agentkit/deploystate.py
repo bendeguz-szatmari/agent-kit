@@ -1,6 +1,6 @@
 """Where `agentkit-deploy` keeps its own state, and how it finds its configuration.
 
-Under sudo everything comes from the root-owned /etc/agentkit/deploy.yaml; the state directory (deploy
+Under sudo everything comes from the root-owned `<etc_dir>/deploy.yaml` (see agentkit.syslayout); the state directory (deploy
 records, logs, the git mirror and the staged artifact copies) is owned by the deploy user, outside the
 project the agent OS user controls. Layout of `state_dir`:
 
@@ -20,17 +20,20 @@ from typing import Any
 
 import yaml
 
-SYSTEM_CONFIG = Path("/etc/agentkit/deploy.yaml")
+from agentkit.syslayout import LayoutError, load_layout
+
 CONFIG_ENV = "AGENTKIT_DEPLOY_CONFIG"
-SYSTEM_STATE_ROOT = Path("/var/lib/agentkit")
 DEV_RESULTS = Path(".agents") / "deploy-results"
-SANITIZED_GIT_ENV = {
-    "PATH": "/usr/local/bin:/usr/bin:/bin",
-    "LANG": "C.UTF-8",
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_GLOBAL": "/dev/null",
-    "GIT_TERMINAL_PROMPT": "0",
-}
+
+
+def sanitized_git_env() -> dict[str, str]:
+    return {
+        "PATH": load_layout().safe_path,
+        "LANG": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
 
 
 class DeployConfigError(Exception):
@@ -63,7 +66,8 @@ def under_sudo() -> bool:
 
 def config_path() -> Path:
     """Under sudo only the root-owned system file counts; otherwise $AGENTKIT_DEPLOY_CONFIG may override."""
-    return SYSTEM_CONFIG if under_sudo() else Path(os.environ.get(CONFIG_ENV, str(SYSTEM_CONFIG)))
+    system = load_layout().deploy_config
+    return system if under_sudo() else Path(os.environ.get(CONFIG_ENV, str(system)))
 
 
 def read_config_file(path: Path) -> dict[str, Any] | None:
@@ -76,7 +80,7 @@ def read_config_file(path: Path) -> dict[str, Any] | None:
 
 
 def system_state_dir(project_root: Path) -> Path:
-    return SYSTEM_STATE_ROOT / project_root.name
+    return load_layout().state_dir / project_root.name
 
 
 def origin_url(project_root: Path) -> str:
@@ -84,7 +88,7 @@ def origin_url(project_root: Path) -> str:
     result = subprocess.run(
         ["git", "config", "--file", str(project_root / ".git" / "config"), "--get", "remote.origin.url"],
         cwd="/",
-        env=SANITIZED_GIT_ENV,
+        env=sanitized_git_env(),
         capture_output=True,
         text=True,
         timeout=30,
@@ -118,7 +122,7 @@ def results_dir(project_root: Path) -> Path:
     root = project_root.resolve()
     try:
         data = read_config_file(config_path())
-    except (OSError, yaml.YAMLError, DeployConfigError):
+    except (OSError, yaml.YAMLError, DeployConfigError, LayoutError):
         data = None
     if data and Path(str(data["project_root"])).resolve() == root:
         return Path(str(data.get("state_dir") or system_state_dir(root)))

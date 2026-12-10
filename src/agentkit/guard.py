@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import shlex
 import sys
@@ -18,10 +19,11 @@ from typing import Any
 
 import yaml
 
+from agentkit.syslayout import load_layout
+
 ALLOW, BLOCK = 0, 2
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read"}
-DEPLOY_BIN = "/usr/local/bin/agentkit-deploy"
 DEPLOY_SUBCOMMANDS = {"check", "run", "smoke", "rollback"}
 SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n")
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._@:/=+-]+$")
@@ -153,6 +155,16 @@ def _under(rel: PurePosixPath | None, prefix: str) -> bool:
     return rel.parts[: len(parts)] == parts
 
 
+def deploy_homes(user: str) -> tuple[Path, ...]:
+    """The deploy user's home from the passwd entry (any home base), plus the conventional /home/<user>."""
+    conventional = Path("/home") / user
+    try:
+        home = Path(pwd.getpwnam(user).pw_dir)
+    except KeyError:
+        return (conventional,)
+    return (home, conventional) if home != conventional else (home,)
+
+
 def protected_path_reason(ctx: Context, path: Path) -> str:
     """Reason why no agent may read or write this path, or '' if it is not protected."""
     project_rel = _rel(ctx.project, path)
@@ -165,7 +177,7 @@ def protected_path_reason(ctx: Context, path: Path) -> str:
         return "git internals (.git) are off limits; use git commands"
     if _under(_rel(Path("/proc"), path), "."):
         return "/proc is off limits"
-    if _under(_rel(Path("/home") / ctx.deploy_os_user, path), "."):
+    if any(_under(_rel(home, path), ".") for home in deploy_homes(ctx.deploy_os_user)):
         return "the deploy user's home directory is off limits"
     if SECRET_FILE_RE.search(path.as_posix()):
         return "secret/key/vault files are off limits"
@@ -361,9 +373,10 @@ def _check_deployer(ctx: Context, tokens: list[str]) -> Verdict:
     name = PurePosixPath(tokens[0]).name
     if name in ("ls", "cat", "head", "tail", "grep", "date", "echo", "pwd", "wc"):
         return OK
-    expected_prefix = ["sudo", "-n", "-u", ctx.deploy_os_user, DEPLOY_BIN]
+    deploy_bin = load_layout().deploy_bin
+    expected_prefix = ["sudo", "-n", "-u", ctx.deploy_os_user, deploy_bin]
     if tokens[:5] != expected_prefix:
-        return deny(f"deployer may only run: sudo -n -u {ctx.deploy_os_user} {DEPLOY_BIN} <subcommand> ...")
+        return deny(f"deployer may only run: sudo -n -u {ctx.deploy_os_user} {deploy_bin} <subcommand> ...")
     rest = tokens[5:]
     if not rest or rest[0] not in DEPLOY_SUBCOMMANDS:
         return deny(f"allowed subcommands: {', '.join(sorted(DEPLOY_SUBCOMMANDS))}")
