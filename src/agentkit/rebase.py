@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
+from dataclasses import replace
 
 from agentkit import db
 from agentkit.backlog import Task
@@ -11,7 +11,8 @@ from agentkit.context import Ctx
 from agentkit.gitlab import GitLabError
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.pm import Decision
-from agentkit.taskflow import ensure_worktree, read_verdict, run_role, spec_file
+from agentkit.runnerclient import RunnerError
+from agentkit.taskflow import branch_file, branch_head, qa_role, read_verdict, run_role, task_role
 
 log = logging.getLogger(__name__)
 
@@ -56,29 +57,45 @@ def rebase_one(ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None,
             "made by agent-kit, so it will not be rebased automatically. Please rebase it yourself.",
         )
         return
-    wt = ensure_worktree(ctx, row)
     remote_sha = ctx.git.rev_parse(remote)
-    ctx.git.reset_hard(wt, remote_sha)
-    outcome = ctx.git.rebase(wt, ctx.default_ref, ctx.identity)
+    ctx.git.set_branch(row.branch, remote_sha)
+    onto = f"refs/remotes/{ctx.default_ref}"
+    try:
+        outcome = ctx.client.rebase(row.id, row.branch, onto, ctx.identity)
+    except RunnerError as exc:
+        log.warning("rebase of %s could not run: %s", row.id, exc)
+        ctx.git.set_branch(row.branch, remote_sha)
+        return
     problem = ""
-    if outcome.ok:
-        gate = ctx.gate().run(ctx.git.head(wt), subject=row.id, ref=row.branch, report=False)
+    if outcome.clean:
+        gate = ctx.gate().run(branch_head(ctx, row.branch), subject=row.id, ref=row.branch, report=False)
         if gate.passed:
-            _push(ctx, row, wt, remote_sha, gate.summary)
+            _push(ctx, row, remote_sha, gate.summary)
             return
         problem = f"gate failed after rebase: {gate.summary}\n\n{gate.report_markdown()}"
     else:
         problem = f"rebase conflict:\n{outcome.output[-4000:]}"
     if not allow_agents:
-        ctx.git.rebase_abort(wt)
-        ctx.git.reset_hard(wt, remote_sha)
+        _restore(ctx, row, remote_sha)
         log.info("rebase of %s needs agents but mode forbids it; retry later", row.id)
         return
-    _resolve_with_agents(ctx, decision, row, task, wt, remote_sha, problem)
+    _resolve_with_agents(ctx, decision, row, task, remote_sha, problem, continue_rebase=not outcome.clean)
+
+
+def _restore(ctx: Ctx, row: db.TaskRow, remote_sha: str) -> None:
+    """Back to the pushed head: the local branch, and the runner's clone is discarded."""
+    ctx.git.set_branch(row.branch, remote_sha)
+    ctx.client.cleanup(row.id)
 
 
 def _resolve_with_agents(
-    ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None, wt: Path, remote_sha: str, problem: str
+    ctx: Ctx,
+    decision: Decision,
+    row: db.TaskRow,
+    task: Task | None,
+    remote_sha: str,
+    problem: str,
+    continue_rebase: bool,
 ) -> None:
     extra = (
         "REBASE MAINTENANCE. The default branch moved and this branch must be rebased onto "
@@ -86,24 +103,21 @@ def _resolve_with_agents(
         "conflicts, `git add` the files and run `git rebase --continue` until it finishes. If the gate failed, "
         "fix the code and commit. Do not push."
     )
-    result = run_role(ctx, decision, "developer", row.id, wt, extra)
-    ok = result.status == "DONE" and not ctx.git.rebase_in_progress(wt)
+    spec = replace(task_role(row, "developer", f"fix({row.id}): resolve rebase", extra), sync=not continue_rebase)
+    run = run_role(ctx, decision, spec)
+    ok = run.result.status == "DONE" and not run.rebase_in_progress
+    ok = ok and ctx.git.is_ancestor(ctx.default_ref, f"refs/heads/{row.branch}")
     if ok:
-        ctx.git.commit_all(wt, f"fix({row.id}): resolve rebase", ctx.identity)
-        ok = ctx.git.is_ancestor(ctx.default_ref, ctx.git.head(wt))
-    if ok:
-        qa = run_role(ctx, decision, "qa", row.id, wt)
-        ctx.git.commit_all(wt, f"test({row.id}): QA after rebase", ctx.identity)
-        ok = qa.status == "DONE" and read_verdict(spec_file(wt, row.id, "qa-report.md")) == "PASS"
+        qa = run_role(ctx, decision, qa_role(row, f"test({row.id}): QA after rebase")).result
+        ok = qa.status == "DONE" and read_verdict(branch_file(ctx, row, "qa-report.md")) == "PASS"
     gate_summary = ""
     if ok:
-        gate = ctx.gate().run(ctx.git.head(wt), subject=row.id, ref=row.branch, report=False)
+        gate = ctx.gate().run(branch_head(ctx, row.branch), subject=row.id, ref=row.branch, report=False)
         ok, gate_summary = gate.passed, gate.summary
     if ok:
-        _push(ctx, row, wt, remote_sha, gate_summary)
+        _push(ctx, row, remote_sha, gate_summary)
         return
-    ctx.git.rebase_abort(wt)
-    ctx.git.reset_hard(wt, remote_sha)
+    _restore(ctx, row, remote_sha)
     reason = f"automatic rebase failed: {problem[:600]}"
     hand_off(
         ctx,
@@ -118,9 +132,9 @@ def _resolve_with_agents(
     )
 
 
-def _push(ctx: Ctx, row: db.TaskRow, wt: Path, remote_sha: str, summary: str) -> None:
-    sha = ctx.git.head(wt)
-    ctx.git.push(wt, row.branch, force_with_lease_sha=remote_sha)
+def _push(ctx: Ctx, row: db.TaskRow, remote_sha: str, summary: str) -> None:
+    sha = branch_head(ctx, row.branch)
+    ctx.git.push_branch(row.branch, force_with_lease_sha=remote_sha)
     ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, summary, ref=row.branch)
     db.update_task(ctx.conn, row, ctx.now(), head_sha=sha, gate_result="success")
     log.info("rebased %s onto %s", row.id, ctx.default_ref)

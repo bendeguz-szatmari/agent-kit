@@ -377,36 +377,34 @@ def cmd_db(args: argparse.Namespace) -> int:
 
 
 def cmd_infra_bootstrap(args: argparse.Namespace) -> int:
-    from agentkit.taskflow import infra_check, run_role
+    from agentkit.taskflow import RoleSpec, infra_check, run_role
 
     ctx = ctx_from(args)
     decision = pm_decision(ctx)
-    branch = "infra/bootstrap"
-    wt = ctx.worktree("infra-bootstrap")
+    branch, workspace = "infra/bootstrap", "infra-bootstrap"
     ctx.git.fetch()
-    ctx.git.worktree_remove(wt)
-    ctx.git.worktree_add(wt, branch, ctx.default_ref)
+    ctx.git.set_branch(branch, ctx.default_ref)
     feedback = ""
     for _ in range(ctx.profile.budget.max_qa_retries):
         extra = "BOOTSTRAP MODE: generate the full deployment set from .agents/kit/ansible/ into the profile's playbook_dir."
         if feedback:
             extra += f"\nPrevious agentkit-infra-check output:\n```\n{feedback}\n```"
-        result = run_role(ctx, decision, "infra", "infra-bootstrap", wt, extra)
+        spec = RoleSpec("infra", workspace, branch, workspace, "feat(infra): bootstrap deployment code", extra)
+        result = run_role(ctx, decision, spec).result
         if result.status != "DONE":
             raise CliError(f"infra agent: {result.status} {result.reason}")
-        ok, feedback = infra_check(ctx, wt)
+        ok, feedback = infra_check(ctx, branch, workspace)
         if ok:
-            ctx.git.commit_all(wt, "feat(infra): bootstrap deployment code", ctx.identity)
-            ctx.git.push(wt, branch)
+            ctx.git.push_branch(branch)
+            notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/infra-notes.md")
             mr = ctx.gitlab.create_mr(
                 branch,
                 ctx.profile.default_branch,
                 "[infra] Bootstrap deployment code",
-                (wt / "specs" / "infra-bootstrap" / "infra-notes.md").read_text(encoding="utf-8")
-                if (wt / "specs" / "infra-bootstrap" / "infra-notes.md").exists()
-                else "Bootstrap",
+                notes or "Bootstrap",
                 ctx.profile.gitlab.human_reviewer,
             )
+            ctx.client.cleanup(workspace)
             print(f"MR opened: {mr.web_url}")
             return EXIT_OK
     raise CliError(f"agentkit-infra-check still failing:\n{feedback[-2000:]}")

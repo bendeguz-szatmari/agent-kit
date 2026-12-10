@@ -21,6 +21,7 @@ agentkit-summary = "agentkit.summary:main"
 agentkit-statusline = "agentkit.statusline:main"
 agentkit-guard = "agentkit.guard:main"
 agentkit-askpass = "agentkit.askpass:main"
+agentkit-runner-exec = "agentkit.runnerexec:main"
 
 [dependency-groups]
 dev = [

@@ -7,7 +7,7 @@ import shutil
 from collections.abc import Callable
 
 import pytest
-from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, git, real_deploy, task_md
+from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, git, real_deploy_for, task_md
 
 from agentkit import db
 from agentkit.deploy import DeployError, session
@@ -70,7 +70,7 @@ def test_release_flow_same_artifact_on_staging_and_production(
 ) -> None:
     # Arrange
     project = make_project(BACKLOG)
-    project.agents.deploy_hook = real_deploy
+    project.agents.deploy_hook = real_deploy_for(project.root)
     tag_sha = _drive_to_tagged(project)
     _record_provisioned(project, "staging", "production")
     statuses_before = len(project.gitlab.statuses)
@@ -127,7 +127,7 @@ def test_release_flow_same_artifact_on_staging_and_production(
 def test_release_held_at_built_when_secret_missing(make_project: Callable[..., Project]) -> None:
     # Arrange: staging's vault index lacks vault_db_password from secrets.schema.yml
     project = make_project(BACKLOG, vault_index_envs=("production",))
-    project.agents.deploy_hook = real_deploy
+    project.agents.deploy_hook = real_deploy_for(project.root)
     _drive_to_tagged(project)
     _record_provisioned(project, "staging", "production")
 
@@ -146,7 +146,7 @@ def test_release_held_at_built_when_secret_missing(make_project: Callable[..., P
 def test_secret_set_after_tagging_unblocks_held_release(make_project: Callable[..., Project]) -> None:
     # Arrange: release held at built because staging's vault index lacks a schema secret
     project = make_project(BACKLOG, vault_index_envs=("production",))
-    project.agents.deploy_hook = real_deploy
+    project.agents.deploy_hook = real_deploy_for(project.root)
     _drive_to_tagged(project)
     _record_provisioned(project, "staging", "production")
     assert project.run() == 0

@@ -46,6 +46,44 @@ def copy_tree_nofollow(src: Path, dest: Path) -> None:
         os.close(fd)
 
 
+def open_beneath(base: Path, parts: tuple[str, ...]) -> int:
+    """Open base/parts[0]/.../parts[-1] as a directory fd without following a symlink at any step."""
+    try:
+        fd = os.open(base, DIR_FLAGS)
+    except OSError as exc:
+        raise ArtifactError(f"{base} is not a plain directory: {exc.strerror}") from exc
+    for part in parts:
+        if part in ("", ".", "..") or "/" in part:
+            os.close(fd)
+            raise ArtifactError(f"invalid path component: {part!r}")
+        try:
+            child = os.open(part, DIR_FLAGS, dir_fd=fd)
+        except OSError as exc:
+            raise ArtifactError(f"{part} under {base} is not a plain directory: {exc.strerror}") from exc
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
+
+
+def copy_tree_from_fd(dir_fd: int, dest: Path, label: str) -> None:
+    """Like copy_tree_nofollow, for a directory already opened without following symlinks."""
+    _copy_dir(dir_fd, dest, label)
+
+
+def copy_file_at(dir_fd: int, name: str, dest: Path, label: str) -> None:
+    """Copy the regular file `name` in dir_fd to dest (must not exist); refuse symlinks/special files."""
+    _copy_file(dir_fd, name, dest, label)
+
+
+def copy_file_nofollow(src: Path, dest: Path) -> None:
+    fd = os.open(src.parent, DIR_FLAGS)
+    try:
+        _copy_file(fd, src.name, dest, str(src))
+    finally:
+        os.close(fd)
+
+
 def _copy_dir(dir_fd: int, dest: Path, label: str) -> None:
     dest.mkdir(mode=DIR_MODE)
     dest.chmod(DIR_MODE)

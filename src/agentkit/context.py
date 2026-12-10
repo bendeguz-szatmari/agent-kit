@@ -6,7 +6,6 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.agents import AgentRunner
 from agentkit.backlog import Task, parse_backlog
 from agentkit.clock import Clock, iso
 from agentkit.gate import Gate
@@ -16,6 +15,8 @@ from agentkit.notify import Notifier
 from agentkit.paths import ProjectPaths
 from agentkit.procs import Runner
 from agentkit.profile import Profile
+from agentkit.runner import RunnerTransport
+from agentkit.runnerclient import RunnerClient
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,7 @@ class Ctx:
     runner: Runner
     clock: Clock
     notifier: Notifier
-    agents: AgentRunner
+    transport: RunnerTransport
     dry_run: bool = False
     infra_check_bin: str = "agentkit-infra-check"
 
@@ -40,6 +41,11 @@ class Ctx:
     def default_ref(self) -> str:
         return self.git.remote_ref(self.profile.default_branch)
 
+    @property
+    def client(self) -> RunnerClient:
+        """Everything that runs repo code or an agent goes through here (as the runner user)."""
+        return RunnerClient(self.transport, self.git, self.paths.root.name, self.clock)
+
     def now(self) -> str:
         return iso(self.clock.now())
 
@@ -47,7 +53,7 @@ class Ctx:
         return Gate(
             profile=self.profile,
             git=self.git,
-            runner=self.runner,
+            client=self.client,
             conn=self.conn,
             clock=self.clock,
             log_dir=self.paths.logs,

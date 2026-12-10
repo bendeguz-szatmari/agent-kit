@@ -1,19 +1,21 @@
 """Per-task state machine: planning → designing → [infra] → developing ⇄ testing → gating → review.
 
 Every step is idempotent and checkpointed in SQLite, so a killed run resumes from the recorded step.
+Agents and repo code run as the runner user (see runner.py); the orchestrator only keeps the task branch
+in its own repository, fed back from bundles, and reads spec files from it with `git show`.
 """
 
 from __future__ import annotations
 
 import logging
-import os
-import shutil
+import shlex
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agentkit import db
-from agentkit.agents import SCRUB_EXTRA_ENV, AgentRequest, AgentResult
+from agentkit.agents import AgentResult
 from agentkit.backlog import TASK_ID_RE, Status, Task, TaskType
+from agentkit.clock import iso
 from agentkit.context import Ctx
 from agentkit.gitlab import file_web_url
 from agentkit.handoff import Handoff, action_for, hand_off
@@ -21,10 +23,14 @@ from agentkit.mrdesc import task_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
+from agentkit.runnerclient import AgentRun, RunnerError, git_identity
+from agentkit.runnerproto import AgentCall, StepSpec
 
 log = logging.getLogger(__name__)
 SELECT_PREFIX = "select-"
 TASK_FILE_MAX = 20000
+INFRA_CHECK_TIMEOUT = 1800
+REPORT_NAME_MAX = 160
 
 
 @dataclass(frozen=True)
@@ -70,40 +76,54 @@ def scrub_names(profile: Profile, existing: str = "") -> str:
     return ",".join(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
-def run_role(
-    ctx: Ctx, decision: Decision, role: str, task_id: str, worktree: Path, extra: str = ""
-) -> AgentResult:
+@dataclass(frozen=True)
+class RoleSpec:
+    """One agent run: `branch` is sent to the runner (unless sync=False: continue the runner's clone),
+    leftovers are committed there with `commit_message`, and the branch comes back as a bundle."""
+
+    role: str
+    task_id: str
+    branch: str
+    workspace: str
+    commit_message: str
+    extra: str = ""
+    sync: bool = True
+    remove: tuple[str, ...] = ()
+
+
+def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
     stamp = ctx.clock.now().strftime("%Y%m%dT%H%M%S")
-    log_path = ctx.paths.logs / f"{stamp}-{task_id}-{role}.jsonl"
-    model = decision.model_for(role)
-    env = {
-        "AGENTKIT_ROLE": role,
-        "AGENTKIT_TASK": task_id,
-        "AGENTKIT_PROJECT": str(ctx.paths.root),
-        "AGENTKIT_WORKTREE": str(worktree),
-        "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR": "1",
-        SCRUB_EXTRA_ENV: scrub_names(ctx.profile, os.environ.get(SCRUB_EXTRA_ENV, "")),
-        **ctx.identity.env(),
-    }
-    request = AgentRequest(
-        role=role,
-        task=task_id,
-        prompt=base_prompt(ctx, role, task_id, worktree) + ("\n\n" + extra if extra else ""),
+    log_path = ctx.paths.logs / f"{stamp}-{spec.task_id}-{spec.role}.jsonl"
+    model = decision.model_for(spec.role)
+    client = ctx.client
+    prompt = base_prompt(ctx, spec.role, spec.task_id, client.layout.clone(spec.workspace))
+    call = AgentCall(
+        project=client.project,
+        workspace=spec.workspace,
+        task=spec.task_id,
+        role=spec.role,  # validated by the model (Literal)
         model=model,
-        cwd=worktree,
-        log_path=log_path,
+        prompt=prompt + ("\n\n" + spec.extra if spec.extra else ""),
+        max_turns=ctx.profile.budget.max_turns.get(spec.role),
         timeout_s=ctx.profile.budget.agent_timeout_minutes * 60,
-        max_turns=ctx.profile.budget.max_turns.get(role),
-        env=tuple(env.items()),
+        branch=spec.branch,
+        bundle=client.bundle(f"{spec.workspace}-{spec.role}-in", (f"refs/heads/{spec.branch}",))
+        if spec.sync
+        else None,
+        identity=git_identity(ctx.identity),
+        commit_message=spec.commit_message,
+        remove_paths=spec.remove,
     )
-    log.info("running %s for %s (model %s)", role, task_id, model)
-    result = ctx.agents.run(request)
+    log.info("running %s for %s (model %s)", spec.role, spec.task_id, model)
+    run = client.agent(call, log_path)
+    _after_run(ctx, run)
+    result = run.result
     db.add_run(
         ctx.conn,
         db.RunRow(
             started_at=ctx.now(),
-            task=task_id,
-            role=role,
+            task=spec.task_id,
+            role=spec.role,
             model=model,
             status=result.status,
             reason=result.reason[:500],
@@ -112,35 +132,60 @@ def run_role(
             log_path=str(log_path),
         ),
     )
-    return result
+    return run
 
 
-def commit(ctx: Ctx, worktree: Path, message: str) -> bool:
-    return ctx.git.commit_all(worktree, message, ctx.identity)
+def _after_run(ctx: Ctx, run: AgentRun) -> None:
+    """Rate-limit pause file and the reports the agent returned (data from the runner, size-capped)."""
+    if run.result.rate_limited_until is not None:
+        ctx.paths.pause_until.parent.mkdir(parents=True, exist_ok=True)
+        ctx.paths.pause_until.write_text(iso(run.result.rate_limited_until) + "\n", encoding="utf-8")
+    if run.reports:
+        ctx.paths.reports.mkdir(parents=True, exist_ok=True)
+    for name, text in run.reports:
+        (ctx.paths.reports / Path(name).name[:REPORT_NAME_MAX]).write_text(text, encoding="utf-8")
 
 
-# --- worktrees ----------------------------------------------------------------------------------------
+def task_role(
+    row: db.TaskRow, name: str, commit_message: str, extra: str = "", remove: tuple[str, ...] = ()
+) -> RoleSpec:
+    return RoleSpec(name, row.id, row.branch, row.id, commit_message, extra=extra, remove=remove)
 
 
-def ensure_worktree(ctx: Ctx, row: db.TaskRow) -> Path:
-    path = Path(row.worktree) if row.worktree else ctx.worktree(row.id)
-    if path.exists() and (path / ".git").exists():
-        return path
-    if path.exists():
-        shutil.rmtree(path)
-    if ctx.git.ref_exists(f"refs/heads/{row.branch}"):
-        ctx.git.worktree_add_existing(path, row.branch)
-    else:
-        ctx.git.worktree_add(path, row.branch, ctx.default_ref)
-    return path
+def branch_file(ctx: Ctx, row: db.TaskRow, name: str) -> str | None:
+    """specs/<id>/<name> on the task branch in the orchestrator's own repository."""
+    return ctx.git.show_file(f"refs/heads/{row.branch}", f"specs/{row.id}/{name}")
+
+
+def branch_head(ctx: Ctx, branch: str) -> str:
+    return ctx.git.rev_parse(f"refs/heads/{branch}")
+
+
+# --- branches -----------------------------------------------------------------------------------------
+
+
+def ensure_branch(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
+    """The task branch exists locally (agent work lives only there). Drops a legacy worktree first."""
+    if row.worktree:
+        ctx.git.worktree_remove(Path(row.worktree))
+        row = db.update_task(ctx.conn, row, ctx.now(), worktree="")
+    if not ctx.git.ref_exists(f"refs/heads/{row.branch}"):
+        ctx.git.set_branch(row.branch, ctx.default_ref)
+    return row
+
+
+def forget_workspace(ctx: Ctx, row: db.TaskRow) -> None:
+    if row.worktree:
+        ctx.git.worktree_remove(Path(row.worktree))
+    ctx.client.cleanup(row.id)
 
 
 def cleanup_stale_selections(ctx: Ctx) -> None:
-    if not ctx.paths.work.is_dir():
-        return
-    for path in ctx.paths.work.glob(f"{SELECT_PREFIX}*"):
-        ctx.git.worktree_remove(path)
-        ctx.git.delete_branch(f"agent/{path.name}")
+    if ctx.paths.work.is_dir():
+        for path in ctx.paths.work.glob(f"{SELECT_PREFIX}*"):  # legacy worktrees
+            ctx.git.worktree_remove(path)
+    for branch in ctx.git.local_branches(f"agent/{SELECT_PREFIX}*"):
+        ctx.git.delete_branch(branch)
 
 
 # --- starting a task -------------------------------------------------------------------------------
@@ -164,24 +209,21 @@ def candidate_prompt(candidates: list[Task], open_rows: list[db.TaskRow], ctx: C
 def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskRow | None:
     stamp = ctx.clock.now().strftime("%Y%m%d%H%M%S")
     name = f"{SELECT_PREFIX}{stamp}"
-    worktree = ctx.worktree(name)
-    ctx.git.worktree_add(worktree, f"agent/{name}", ctx.default_ref)
+    selection = f"agent/{name}"
+    ctx.git.set_branch(selection, ctx.default_ref)
     open_rows = db.list_tasks(ctx.conn, ("review",))
-    result = run_role(ctx, decision, "po", "selection", worktree, candidate_prompt(candidates, open_rows, ctx))
+    extra = candidate_prompt(candidates, open_rows, ctx)
+    run = run_role(ctx, decision, RoleSpec("po", "selection", selection, name, "docs: story", extra=extra))
+    ctx.client.cleanup(name)
+    result = run.result
     by_id = {t.id: t for t in candidates}
     if result.status != "DONE" or result.selected not in by_id:
-        ctx.git.worktree_remove(worktree)
-        ctx.git.delete_branch(f"agent/{name}")
+        ctx.git.delete_branch(selection)
         log.info("po selected nothing workable: %s %s", result.status, result.reason)
         return None
     task = by_id[result.selected]
     branch = f"feat/{task.id}"
-    commit(ctx, worktree, f"docs({task.id}): story")
-    ctx.git.rename_branch(worktree, branch)
-    final = ctx.worktree(task.id)
-    ctx.git.worktree_remove(final)
-    ctx.git.worktree_remove(worktree)
-    ctx.git.worktree_add_existing(final, branch)
+    ctx.git.move_branch(selection, branch)
     now = ctx.now()
     row = db.TaskRow(
         id=task.id,
@@ -189,7 +231,7 @@ def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskR
         type=task.type.value,
         step="designing",
         branch=branch,
-        worktree=str(final),
+        worktree="",
         created_at=now,
         updated_at=now,
     )
@@ -209,62 +251,66 @@ def _stop(
     return hand_off(ctx, row, task, Handoff(event, row.step, text, action_for(row.id, file, event, text)))
 
 
-def spec_file(worktree: Path, task_id: str, name: str) -> Path:
-    return worktree / "specs" / task_id / name
-
-
-def read_verdict(path: Path) -> str:
+def read_verdict(text: str | None) -> str:
     try:
-        first = path.read_text(encoding="utf-8").lstrip().splitlines()[0].strip().upper()
-    except (OSError, IndexError):
+        first = (text or "").lstrip().splitlines()[0].strip().upper()
+    except IndexError:
         return "MISSING"
     return "PASS" if first.startswith("PASS") else "FAIL" if first.startswith("FAIL") else "MISSING"
 
 
-def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: Path) -> db.TaskRow:
-    result = run_role(ctx, d, "architect", row.id, wt)
+def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    result = run_role(
+        ctx, d, task_role(row, "architect", f"docs({row.id}): design and acceptance criteria")
+    ).result
     if result.status != "DONE":
         return _stop(ctx, row, task, result)
-    commit(ctx, wt, f"docs({row.id}): design and acceptance criteria")
-    needs_infra = row.type == TaskType.INFRA.value or spec_file(wt, row.id, "infra-request.md").exists()
+    needs_infra = row.type == TaskType.INFRA.value or branch_file(ctx, row, "infra-request.md") is not None
     return db.update_task(ctx.conn, row, ctx.now(), step="infra" if needs_infra else "developing")
 
 
-def infra_check(ctx: Ctx, wt: Path) -> tuple[bool, str]:
-    target = wt / ctx.profile.deploy.playbook_dir
-    result = ctx.runner.run([ctx.infra_check_bin, "--dir", str(target)], cwd=wt, timeout=1800)
-    return result.ok, result.output[-8000:]
+def infra_check(ctx: Ctx, branch: str, workspace: str) -> tuple[bool, str]:
+    """agentkit-infra-check on the branch head, run as the runner user in a fresh checkout."""
+    command = f"{shlex.quote(ctx.infra_check_bin)} --dir {shlex.quote(ctx.profile.deploy.playbook_dir)}"
+    sha = branch_head(ctx, branch)
+    log_path = ctx.paths.logs / f"infra-check-{workspace}-{sha[:12]}.log"
+    try:
+        reply = ctx.client.exec(workspace, sha, [StepSpec(name="infra_check", command=command)],
+                                INFRA_CHECK_TIMEOUT, log_path)  # fmt: skip
+    except RunnerError as exc:
+        return False, str(exc)
+    step = reply.steps[-1]
+    return step.ok, step.output[-8000:]
 
 
-def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: Path) -> db.TaskRow:
+def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
     feedback = ""
     for attempt in range(1, ctx.profile.budget.max_qa_retries + 1):
         extra = (
             f"Previous agentkit-infra-check output (fix every finding):\n```\n{feedback}\n```" if feedback else ""
         )
-        result = run_role(ctx, d, "infra", row.id, wt, extra)
+        result = run_role(ctx, d, task_role(row, "infra", f"feat({row.id}): deployment changes", extra)).result
         if result.status != "DONE":
             return _stop(ctx, row, task, result)
-        ok, feedback = infra_check(ctx, wt)
+        ok, feedback = infra_check(ctx, row.branch, row.id)
         if ok:
-            commit(ctx, wt, f"feat({row.id}): deployment changes")
             nxt = "gating" if row.type == TaskType.INFRA.value else "developing"
             return db.update_task(ctx.conn, row, ctx.now(), step=nxt)
         log.info("infra-check red for %s (attempt %d)", row.id, attempt)
     return _stop(ctx, row, task, None, f"agentkit-infra-check still failing after retries:\n{feedback[-1500:]}")
 
 
-def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: Path) -> db.TaskRow:
+def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
     hints = [f"This is QA round {row.qa_round + 1}."]
     for name in ("qa-report.md", "gate-report.md"):
-        if spec_file(wt, row.id, name).exists():
+        if branch_file(ctx, row, name) is not None:
             hints.append(f"Read specs/{row.id}/{name} from the previous round and fix every failure.")
     if task is not None:
         hints.append(f"Your backlog file is backlog/{task.file}; set `status: done` in your final commit.")
-    result = run_role(ctx, d, "developer", row.id, wt, "\n".join(hints))
+    spec = task_role(row, "developer", f"feat({row.id}): implementation", "\n".join(hints))
+    result = run_role(ctx, d, spec).result
     if result.status != "DONE":
         return _stop(ctx, row, task, result)
-    commit(ctx, wt, f"feat({row.id}): implementation")
     return db.update_task(ctx.conn, row, ctx.now(), step="testing")
 
 
@@ -276,26 +322,29 @@ def _next_round(ctx: Ctx, row: db.TaskRow, task: Task | None, reason: str) -> db
     return db.update_task(ctx.conn, row, ctx.now(), step="developing", qa_round=qa_round)
 
 
-def step_testing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: Path) -> db.TaskRow:
-    report = spec_file(wt, row.id, "qa-report.md")
-    report.unlink(missing_ok=True)
-    result = run_role(ctx, d, "qa", row.id, wt)
+def qa_role(row: db.TaskRow, message: str) -> RoleSpec:
+    """QA with the previous report removed first, so a stale verdict is never read."""
+    return task_role(row, "qa", message, remove=(f"specs/{row.id}/qa-report.md",))
+
+
+def step_testing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    result = run_role(ctx, d, qa_role(row, f"test({row.id}): QA round {row.qa_round + 1}")).result
     if result.status == "BLOCKED":
         return _stop(ctx, row, task, result)
-    commit(ctx, wt, f"test({row.id}): QA round {row.qa_round + 1}")
-    verdict = read_verdict(report)
+    verdict = read_verdict(branch_file(ctx, row, "qa-report.md"))
     if verdict == "PASS":
         return db.update_task(ctx.conn, row, ctx.now(), step="gating")
     return _next_round(ctx, row, task, f"QA verdict {verdict}")
 
 
-def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: Path) -> db.TaskRow:
-    sha = ctx.git.head(wt)
+def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    sha = branch_head(ctx, row.branch)
     gate = ctx.gate().run(sha, subject=row.id, ref=row.branch, report=False)
     if not gate.passed:
-        spec_file(wt, row.id, "gate-report.md").parent.mkdir(parents=True, exist_ok=True)
-        spec_file(wt, row.id, "gate-report.md").write_text(gate.report_markdown(), encoding="utf-8")
-        commit(ctx, wt, f"test({row.id}): gate report")
+        ctx.git.commit_file(
+            row.branch, f"specs/{row.id}/gate-report.md", gate.report_markdown(),
+            f"test({row.id}): gate report", ctx.identity,
+        )  # fmt: skip
         ctx.notifier.notify(
             Message(
                 "gate_failed_after_qa_pass",
@@ -309,7 +358,7 @@ def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None, wt: P
         failed = db.update_task(ctx.conn, row, ctx.now(), gate_result="failed", head_sha=sha)
         return _next_round(ctx, failed, task, f"gate failed: {gate.summary}")
     passed = db.update_task(ctx.conn, row, ctx.now(), gate_result="success", head_sha=sha)
-    return open_review(ctx, passed, task, wt, gate.summary)
+    return open_review(ctx, passed, task, gate.summary)
 
 
 def _push_lease(ctx: Ctx, row: db.TaskRow) -> str | None:
@@ -324,9 +373,9 @@ def _push_lease(ctx: Ctx, row: db.TaskRow) -> str | None:
     return ctx.git.rev_parse(remote) if ctx.git.ref_exists(remote) else None
 
 
-def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, wt: Path, gate_summary: str) -> db.TaskRow:
-    sha = ctx.git.head(wt)
-    ctx.git.push(wt, row.branch, force_with_lease_sha=_push_lease(ctx, row))
+def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str) -> db.TaskRow:
+    sha = branch_head(ctx, row.branch)
+    ctx.git.push_branch(row.branch, force_with_lease_sha=_push_lease(ctx, row))
     ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, gate_summary, ref=row.branch)
     existing = ctx.gitlab.find_open_mr(row.branch)
     section = ctx.profile.gitlab
@@ -335,7 +384,7 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, wt: Path, gate_sum
         prefix = "[infra] " if row.type == TaskType.INFRA.value else ""
         title = f"{prefix}{row.id}: {task.title if task else row.title}"
         description = task_mr_description(
-            wt / "specs" / row.id, row.id, gate_summary, backlog_url, section.human_reviewer
+            lambda name: branch_file(ctx, row, name), row.id, gate_summary, backlog_url, section.human_reviewer
         )
         existing = ctx.gitlab.create_mr(
             row.branch, ctx.profile.default_branch, title, description, section.human_reviewer
@@ -375,10 +424,8 @@ def advance(ctx: Ctx, d: Decision, row: db.TaskRow, tasks: dict[str, Task], qa_o
         if qa_only and current.step == "designing":
             log.info("qa_only mode: %s waits at designing", current.id)
             return current
-        wt = ensure_worktree(ctx, current)
-        if current.worktree != str(wt):
-            current = db.update_task(ctx.conn, current, ctx.now(), worktree=str(wt))
-        current = STEP_HANDLERS[current.step](ctx, d, current, task, wt)
+        current = ensure_branch(ctx, current)
+        current = STEP_HANDLERS[current.step](ctx, d, current, task)
     return current
 
 
@@ -388,13 +435,13 @@ def drop_task(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
             ctx.gitlab.close_mr(row.mr_iid)
         except Exception as exc:
             log.warning("could not close MR !%s: %s", row.mr_iid, exc)
-    ctx.git.worktree_remove(Path(row.worktree) if row.worktree else ctx.worktree(row.id))
-    return db.update_task(ctx.conn, row, ctx.now(), step="dropped")
+    forget_workspace(ctx, row)
+    return db.update_task(ctx.conn, row, ctx.now(), step="dropped", worktree="")
 
 
 def reset_for_retry(ctx: Ctx, row: db.TaskRow) -> None:
-    """`agentctl retry`: discard the branch/worktree and forget the row; the task restarts at planning."""
-    ctx.git.worktree_remove(Path(row.worktree) if row.worktree else ctx.worktree(row.id))
+    """`agentctl retry`: discard the branch/workspace and forget the row; the task restarts at planning."""
+    forget_workspace(ctx, row)
     if row.branch:
         ctx.git.delete_branch(row.branch)
     db.delete_task(ctx.conn, row.id)
@@ -408,4 +455,13 @@ def resume_row(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
     )
 
 
-__all__ = ["StepOutcome", "advance", "drop_task", "replace", "reset_for_retry", "resume_row", "start_task"]
+__all__ = [
+    "RoleSpec",
+    "StepOutcome",
+    "advance",
+    "drop_task",
+    "replace",
+    "reset_for_retry",
+    "resume_row",
+    "start_task",
+]

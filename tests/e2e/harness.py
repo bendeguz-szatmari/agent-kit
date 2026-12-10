@@ -26,13 +26,16 @@ from agentkit.orchestrator import make_ctx, run_once
 from agentkit.paths import ProjectPaths
 from agentkit.procs import SubprocessRunner
 from agentkit.profile import Profile, validate_project
+from agentkit.runner import LocalRunnerTransport
+from agentkit.runnerconfig import local_layout
+from agentkit.runnerexec import ResultBackend
 
 KIT_ROOT = Path(__file__).resolve().parents[2]
 HUMAN_NAME, HUMAN_EMAIL = "Human Dev", "human@example.com"
 AGENT_NAME, AGENT_EMAIL = "agent-kit", "agent@example.com"
 STATUS_NAME = "agentkit/gate"
 WEB = "https://gitlab.example.com/group/demo"
-RUNTIME_DIRS = ("state", "work", "logs", "artifacts", "reports", "deploy-results")
+RUNTIME_DIRS = ("state", "work", "logs", "artifacts", "reports", "deploy-results", "runner", "exchange")
 GITIGNORE = "".join(f".agents/{name}/\n" for name in RUNTIME_DIRS)
 DOMAIN = "# Domain\n\nA tiny demo product used by agent-kit's end-to-end tests.\n"
 
@@ -331,19 +334,27 @@ class StubAgents:
         return self.deploy_hook(request)
 
 
-def real_deploy(request: AgentRequest) -> AgentResult:
-    """Deployer stub that calls the real agentkit-deploy logic (Deployer) like `agentkit-deploy run`."""
-    match = ENV_RE.search(request.prompt)
-    assert match is not None, request.prompt
-    environment, version = match.group(1), request.task.removeprefix("release-")
-    try:
-        with session(dev_config(request.cwd)) as deployer:
-            code = deployer.deploy(environment, version, check=False)
-    except DeployError as exc:
-        return AgentResult("FAIL", str(exc))
-    report = request.cwd / ".agents" / "reports" / f"deploy-{environment}-{version}.md"
-    _write(report, f"# Deploy {version} to {environment}\n\nexit {code}\n")
-    return AgentResult("DONE" if code == 0 else "FAIL", f"deploy exit {code}")
+def real_deploy_for(project_root: Path) -> Callable[[AgentRequest], AgentResult]:
+    """Deployer stub calling the real agentkit-deploy logic (Deployer) like `agentkit-deploy run`.
+
+    The agent runs in the runner's clone; agentkit-deploy itself reads the orchestrator's project (as the
+    deploy user does through its ACL), so the stub is bound to the project root.
+    """
+
+    def deploy(request: AgentRequest) -> AgentResult:
+        match = ENV_RE.search(request.prompt)
+        assert match is not None, request.prompt
+        environment, version = match.group(1), request.task.removeprefix("release-")
+        try:
+            with session(dev_config(project_root)) as deployer:
+                code = deployer.deploy(environment, version, check=False)
+        except DeployError as exc:
+            return AgentResult("FAIL", str(exc))
+        report = request.cwd / ".agents" / "reports" / f"deploy-{environment}-{version}.md"
+        _write(report, f"# Deploy {version} to {environment}\n\nexit {code}\n")
+        return AgentResult("DONE" if code == 0 else "FAIL", f"deploy exit {code}")
+
+    return deploy
 
 
 def pin_dummy_target(playbook_dir: Path, target: Path) -> None:
@@ -374,13 +385,22 @@ class Project:
     def paths(self) -> ProjectPaths:
         return ProjectPaths(self.root)
 
+    @property
+    def transport(self) -> LocalRunnerTransport:
+        """Agents and repo code go through the runner exchange (bundles), in-process with stub agents."""
+        return LocalRunnerTransport(local_layout(self.root), ResultBackend(self.agents))
+
+    @property
+    def runner_clone(self) -> Path:
+        return local_layout(self.root).work
+
     def ctx(self) -> Ctx:
         return make_ctx(
             self.paths,
             self.profile,
             runner=self.runner,
             gitlab=self.gitlab,
-            agents=self.agents,
+            transport=self.transport,
             channel=self.channel,
         )
 

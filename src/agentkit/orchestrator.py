@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
-from agentkit.agents import AgentRunner, ClaudeCliRunner
 from agentkit.backlog import BacklogError, Status, Task, select_candidates
 from agentkit.clock import Clock, SystemClock, iso
 from agentkit.context import Ctx
@@ -28,7 +27,15 @@ from agentkit.procs import Runner, SubprocessRunner, dry_run_enabled
 from agentkit.profile import Profile, validate_project
 from agentkit.rebase import rebase_all
 from agentkit.releaseflow import advance_all, start_releases
-from agentkit.taskflow import advance, cleanup_stale_selections, drop_task, resume_row, start_task
+from agentkit.runner import RunnerTransport, select_transport
+from agentkit.taskflow import (
+    advance,
+    cleanup_stale_selections,
+    drop_task,
+    forget_workspace,
+    resume_row,
+    start_task,
+)
 
 log = logging.getLogger("agentkit.orchestrator")
 
@@ -40,7 +47,7 @@ def make_ctx(
     dry_run: bool = False,
     runner: Runner | None = None,
     gitlab: GitLabApi | None = None,
-    agents: AgentRunner | None = None,
+    transport: RunnerTransport | None = None,
     clock: Clock | None = None,
     infra_check_bin: str = "agentkit-infra-check",
     channel: Channel | None = None,
@@ -68,7 +75,7 @@ def make_ctx(
         runner=runner,
         clock=clock,
         notifier=notifier,
-        agents=agents or ClaudeCliRunner(clock, paths.pause_until),
+        transport=transport or select_transport(paths.root),
         dry_run=dry_run,
         infra_check_bin=infra_check_bin,
     )
@@ -101,11 +108,11 @@ def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
             log.warning("MR !%s lookup failed: %s", row.mr_iid, exc)
             continue
         if mr.state == "merged":
-            ctx.git.worktree_remove(Path(row.worktree) if row.worktree else ctx.worktree(row.id))
-            db.update_task(ctx.conn, row, ctx.now(), step="merged")
+            forget_workspace(ctx, row)
+            db.update_task(ctx.conn, row, ctx.now(), step="merged", worktree="")
             log.info("%s merged", row.id)
         elif mr.state == "closed":
-            ctx.git.worktree_remove(Path(row.worktree) if row.worktree else ctx.worktree(row.id))
+            forget_workspace(ctx, row)
             db.delete_task(ctx.conn, row.id)
             ctx.notifier.notify(
                 Message(

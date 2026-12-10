@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import tarfile
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,11 +45,16 @@ class Git:
     push_env: tuple[tuple[str, str], ...] = ()
 
     def _run(
-        self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None, check: bool = True
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        check: bool = True,
+        stdin: str | None = None,
     ) -> Result:
         full_env = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
         return self.runner.run(
-            ["git", *args], cwd=cwd or self.repo, env=full_env, timeout=GIT_TIMEOUT, check=check
+            ["git", *args], cwd=cwd or self.repo, env=full_env, timeout=GIT_TIMEOUT, check=check, stdin=stdin
         )
 
     def out(self, *args: str, cwd: Path | None = None) -> str:
@@ -133,6 +139,50 @@ class Git:
 
     def tag_commit(self, tag: str) -> str:
         return self.rev_parse(f"refs/tags/{tag}")
+
+    # --- branches & bundles (the orchestrator never checks out agent work) -----------------------------
+
+    def set_branch(self, branch: str, start: str) -> None:
+        self._run("branch", "-f", branch, start)
+
+    def move_branch(self, old: str, new: str) -> None:
+        self._run("branch", "-M", old, new)
+
+    def update_ref(self, ref: str, sha: str) -> None:
+        self._run("update-ref", ref, sha)
+
+    def delete_ref(self, ref: str) -> None:
+        self._run("update-ref", "-d", ref, check=False)
+
+    def local_branches(self, pattern: str) -> list[str]:
+        out = self.out("for-each-ref", "--format=%(refname:short)", f"refs/heads/{pattern}")
+        return [line for line in out.splitlines() if line]
+
+    def bundle_create(self, path: Path, refs: tuple[str, ...]) -> None:
+        self._run("bundle", "create", "-q", str(path), *refs)
+
+    def fetch_bundle(self, path: Path, refspec: str) -> None:
+        """Fetch one refspec from a bundle file: data only, nothing in it is executed."""
+        self._run("fetch", "-q", "--no-tags", "--no-write-fetch-head", str(path), refspec)
+
+    def commit_file(self, branch: str, path: str, content: str, message: str, identity: Identity) -> str:
+        """Commit one file onto a branch without a checkout (temporary index + plumbing)."""
+        parent = self.rev_parse(f"refs/heads/{branch}")
+        with tempfile.TemporaryDirectory(prefix="agentkit-index-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            self._run("read-tree", parent, env=env)
+            blob = self._run("hash-object", "-w", "--stdin", stdin=content).stdout.strip()
+            self._run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+            tree = self._run("write-tree", env=env).stdout.strip()
+        sha = self._run("commit-tree", tree, "-p", parent, "-m", message, env=identity.env()).stdout.strip()
+        self._run("update-ref", f"refs/heads/{branch}", sha, parent)
+        return sha
+
+    def push_branch(self, branch: str, force_with_lease_sha: str | None = None) -> None:
+        args = ["push", self.remote, f"refs/heads/{branch}:refs/heads/{branch}"]
+        if force_with_lease_sha is not None:
+            args.insert(1, f"--force-with-lease=refs/heads/{branch}:{force_with_lease_sha}")
+        self._run(*args, env=dict(self.push_env))
 
     # --- worktrees -------------------------------------------------------------------------------
 

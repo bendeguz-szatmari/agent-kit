@@ -1,21 +1,18 @@
-"""run_agent(): invoke `claude -p` for one role, stream the log, parse STATUS/SELECTED/cost/rate limits."""
+"""Agent invocation model: the `claude -p` argv, stream-json parsing, STATUS/SELECTED/cost/rate limits.
+
+The process itself runs as the runner user (runnerexec.ClaudeBackend); the orchestrator only parses.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 import re
-import subprocess
-import threading
-import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
-
-from agentkit.clock import Clock, iso
-from agentkit.procs import merged_env
 
 log = logging.getLogger(__name__)
 
@@ -179,59 +176,3 @@ def interpret(summary: StreamSummary, duration: float, now: datetime) -> AgentRe
         rate_limited_until=until,
         text=summary.text[-20000:],
     )
-
-
-@dataclass(frozen=True)
-class ClaudeCliRunner:
-    """Runs the Claude Code CLI headless. Swappable for an Agent SDK runner behind AgentRunner."""
-
-    clock: Clock
-    pause_file: Path | None = None
-
-    def run(self, request: AgentRequest) -> AgentResult:
-        argv = build_command(request)
-        env = scrub_env(merged_env(dict(request.env)))
-        request.log_path.parent.mkdir(parents=True, exist_ok=True)
-        started = time.monotonic()
-        lines = _stream_process(argv, request.cwd, env, request.log_path, request.timeout_s)
-        result = interpret(summarize_stream(lines), time.monotonic() - started, self.clock.now())
-        if lines and lines[-1] == "__AGENTKIT_TIMEOUT__":
-            result = AgentResult("FAIL", f"timed out after {request.timeout_s:.0f}s", cost_usd=result.cost_usd)
-        if result.rate_limited_until and self.pause_file is not None:
-            self.pause_file.parent.mkdir(parents=True, exist_ok=True)
-            self.pause_file.write_text(iso(result.rate_limited_until) + "\n", encoding="utf-8")
-        return result
-
-
-def _stream_process(argv: list[str], cwd: Path, env: dict[str, str], log_path: Path, timeout: float) -> list[str]:
-    lines: list[str] = []
-    try:
-        process = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-        )
-    except FileNotFoundError:
-        return [
-            '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"STATUS: FAIL - claude CLI not found"}'
-        ]
-    timer = threading.Timer(timeout, process.kill)
-    timer.start()
-    try:
-        with log_path.open("w", encoding="utf-8") as handle:
-            assert process.stdout is not None  # noqa: S101 - guaranteed by PIPE
-            for line in process.stdout:
-                handle.write(line)
-                lines.append(line.rstrip("\n"))
-        process.wait()
-    finally:
-        timed_out = not timer.is_alive() and process.returncode not in (0, None) and process.returncode < 0
-        timer.cancel()
-    if timed_out:
-        lines.append("__AGENTKIT_TIMEOUT__")
-    return lines

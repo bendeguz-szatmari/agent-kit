@@ -1,0 +1,303 @@
+"""Runner-side work (runs as the runner user R): clones fed from bundles, command steps, artifact outbox.
+
+Everything here lives in R's own area (`Layout.workspace_root`). The only thing read outside it is a
+bundle file inside the exchange dir, named (never given as a path) by the request.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import glob
+import os
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from agentkit.artifactstore import ArtifactError, copy_file_nofollow, copy_tree_nofollow
+from agentkit.runnerproto import (
+    MAX_OUTPUT_CHARS,
+    MAX_REPORT_BYTES,
+    REPORT_RE,
+    ArtifactGlob,
+    GitIdentity,
+    Layout,
+    RequestError,
+    StepReply,
+    StepSpec,
+)
+
+GIT_TIMEOUT = 600
+KILL_GRACE_SECONDS = 5
+DIR_MODES = {"root": 0o711, "work": 0o700, "outbox": 0o755}
+MAX_REPORTS = 20
+INCOMING_REF = "refs/agentkit/incoming"
+
+
+class RunnerWorkError(RuntimeError):
+    """A git or file operation in R's area failed (reported as a runner failure, exit 1)."""
+
+
+@dataclass(frozen=True)
+class Completed:
+    returncode: int
+    output: str
+    timed_out: bool
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0 and not self.timed_out
+
+
+def run_command(argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float) -> Completed:
+    """Run argv in its own session; on timeout kill the whole process group."""
+    try:
+        process = subprocess.Popen(
+            list(argv),
+            cwd=cwd,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
+    except FileNotFoundError as exc:
+        return Completed(127, f"executable not found: {exc.filename}", False)
+    try:
+        output, _ = process.communicate(timeout=max(timeout, 0.1))
+        return Completed(process.returncode, output, False)
+    except subprocess.TimeoutExpired:
+        _kill_group(process)
+        try:
+            output, _ = process.communicate(timeout=KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:  # a daemonized grandchild still holds the pipe
+            process.kill()
+            output = ""
+        return Completed(124, output, True)
+
+
+def _kill_group(process: subprocess.Popen[str]) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    return text if len(text) <= limit else text[-limit:]
+
+
+def remove_tree(path: Path) -> None:
+    """rmtree that also removes read-only directories (build tools like to create them)."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+        return
+    if not path.exists():
+        return
+    path.chmod(stat.S_IRWXU)
+    for dirpath, dirnames, _files in os.walk(path):
+        for name in dirnames:
+            child = Path(dirpath) / name
+            if not child.is_symlink():
+                child.chmod(stat.S_IRWXU)
+    shutil.rmtree(path)
+
+
+@dataclass(frozen=True)
+class Workspace:
+    layout: Layout
+    env: Mapping[str, str]  # from-scratch base env for every child
+
+    def prepare(self) -> None:
+        for key, path in (("root", self.layout.workspace_root), ("work", self.layout.work)):
+            path.mkdir(mode=DIR_MODES[key], parents=key == "root", exist_ok=True)
+            path.chmod(DIR_MODES[key])
+        self.layout.outbox.mkdir(mode=DIR_MODES["outbox"], exist_ok=True)
+        self.layout.outbox.chmod(DIR_MODES["outbox"])
+
+    def git(
+        self, cwd: Path, *args: str, extra_env: Mapping[str, str] | None = None, check: bool = True
+    ) -> Completed:
+        env = {**self.env, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(extra_env or {})}
+        result = run_command(["git", *args], cwd, env, GIT_TIMEOUT)
+        if check and not result.ok:
+            raise RunnerWorkError(
+                f"git {' '.join(args[:3])} failed ({result.returncode}): {result.output[-2000:]}"
+            )
+        return result
+
+    def bundle_path(self, name: str) -> Path:
+        """The named bundle in the exchange dir; must be a regular file, not a symlink."""
+        path = self.layout.exchange / name
+        try:
+            info = path.lstat()
+        except OSError as exc:
+            raise RequestError(f"bundle {name} not found in the exchange dir") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise RequestError(f"bundle {name} is not a regular file")
+        return path
+
+    def sync_clone(self, workspace: str, bundle: str, branch: str, extra_refs: tuple[str, ...] = ()) -> Path:
+        """Point the workspace clone's branch at the bundle's tip (creating the clone on first use)."""
+        source = self.bundle_path(bundle)
+        clone = self.layout.clone(workspace)
+        if not (clone / ".git").is_dir():
+            remove_tree(clone)
+            self.git(self.layout.work, "init", "-q", str(clone))
+        self.git(clone, "rebase", "--abort", check=False)
+        refspecs = [f"+refs/heads/{branch}:{INCOMING_REF}", *(f"+{ref}:{ref}" for ref in extra_refs)]
+        self.git(clone, "fetch", "-q", "--no-tags", "--update-head-ok", str(source), *refspecs)
+        self.git(clone, "checkout", "-q", "-f", "-B", branch, INCOMING_REF)
+        self.git(clone, "clean", "-fdq")
+        return clone
+
+    def existing_clone(self, workspace: str) -> Path:
+        clone = self.layout.clone(workspace)
+        if not (clone / ".git").is_dir():
+            raise RequestError(f"no clone for workspace {workspace} (send a bundle first)")
+        return clone
+
+    def rebase_in_progress(self, clone: Path) -> bool:
+        git_dir = clone / ".git"
+        return (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists()
+
+    def commit_leftovers(self, clone: Path, identity: GitIdentity, message: str) -> None:
+        self.git(clone, "add", "-A")
+        if self.git(clone, "diff", "--cached", "--quiet", check=False).ok:
+            return
+        self.git(clone, "commit", "-q", "--no-verify", "-m", message, extra_env=identity.env())
+
+    def write_bundle(self, clone: Path, branch: str, name: str) -> str:
+        target = self.layout.outbox / name
+        target.unlink(missing_ok=True)
+        self.git(clone, "bundle", "create", "-q", str(target), f"refs/heads/{branch}")
+        target.chmod(0o644)
+        return name
+
+    def cleanup(self, workspace: str) -> bool:
+        clone = self.layout.clone(workspace)
+        existed = clone.exists()
+        remove_tree(clone)
+        for entry in self.layout.outbox.glob(f"{workspace}-*"):
+            remove_tree(entry)
+        return existed
+
+
+def inside(path: Path, root: Path) -> bool:
+    """path (resolved, following symlinks) stays within root."""
+    return path.resolve().is_relative_to(root.resolve())
+
+
+def remove_paths(clone: Path, paths: Sequence[str]) -> None:
+    for rel in paths:
+        target = clone / rel
+        if not inside(target.parent, clone):
+            continue
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+
+
+def collect_reports(clone: Path) -> dict[str, str]:
+    """Small regular `.agents/reports/*.md` files written by the agent (the deployer's report), removed
+    after reading so a later run does not resend them."""
+    directory = clone / ".agents" / "reports"
+    if directory.is_symlink() or not directory.is_dir() or not inside(directory, clone):
+        return {}
+    reports: dict[str, str] = {}
+    for path in sorted(directory.iterdir()):
+        if len(reports) >= MAX_REPORTS or not REPORT_RE.match(path.name):
+            continue
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_REPORT_BYTES:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                reports[path.name] = handle.read(MAX_REPORT_BYTES).decode("utf-8", errors="replace")
+        path.unlink()
+    return reports
+
+
+# --- exec ------------------------------------------------------------------------------------------------
+
+
+def checkout_commit(ws: Workspace, bundle: str, ref: str, commit: str) -> Path:
+    checkout = ws.layout.work / f"exec-{secrets.token_hex(6)}"
+    ws.git(ws.layout.work, "init", "-q", str(checkout))
+    ws.git(checkout, "fetch", "-q", "--no-tags", str(ws.bundle_path(bundle)), f"+{ref}:{INCOMING_REF}")
+    head = ws.git(checkout, "rev-parse", "--verify", f"{INCOMING_REF}^{{commit}}").output.strip()
+    if head != commit:
+        raise RequestError(f"bundle ref {ref} is {head}, not the requested commit {commit}")
+    ws.git(checkout, "checkout", "-q", "--detach", commit)
+    return checkout
+
+
+def run_steps(
+    steps: Sequence[StepSpec], checkout: Path, env: Mapping[str, str], timeout_s: float
+) -> tuple[StepReply, ...]:
+    """Run steps in order via `bash -c`; stop at the first failing non-optional step or the deadline."""
+    deadline = time.monotonic() + timeout_s
+    replies: list[StepReply] = []
+    for step in steps:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            replies.append(StepReply(name=step.name, returncode=124, timed_out=True, duration_s=0.0,
+                                     output="timeout exhausted"))  # fmt: skip
+            break
+        started = time.monotonic()
+        result = run_command(["bash", "-c", step.command], checkout, env, remaining)
+        reply = StepReply(
+            name=step.name,
+            returncode=result.returncode,
+            timed_out=result.timed_out,
+            duration_s=round(time.monotonic() - started, 2),
+            output=tail(result.output),
+        )
+        replies.append(reply)
+        if not reply.ok and not step.optional:
+            break
+    return tuple(replies)
+
+
+def collect_artifacts(checkout: Path, specs: Sequence[ArtifactGlob], dest: Path) -> None:
+    """Copy each glob's matches into dest/<name>: regular files and directories only, never through a
+    symlink and never from outside the checkout. Every glob must match."""
+    root = checkout.resolve()
+    remove_tree(dest)
+    dest.mkdir(mode=0o755)
+    for spec in specs:
+        matches = sorted(glob.glob(str(checkout / spec.path), recursive=True))  # noqa: PTH207
+        if not matches:
+            raise ArtifactError(f"artifact glob matched nothing: {spec.path}")
+        sources = [_inside(Path(m), root) for m in matches]
+        target = dest / spec.name
+        if len(sources) == 1:
+            _copy_entry(sources[0], target)
+            continue
+        target.mkdir(mode=0o755)
+        for source in sources:
+            if not (target / source.name).exists():
+                _copy_entry(source, target / source.name)
+
+
+def _inside(path: Path, root: Path) -> Path:
+    if path.is_symlink():
+        raise ArtifactError(f"artifact {path.name} is a symlink")
+    if not inside(path, root):
+        raise ArtifactError(f"artifact {path} resolves outside the checkout")
+    return path
+
+
+def _copy_entry(source: Path, target: Path) -> None:
+    mode = source.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        copy_tree_nofollow(source, target)
+    elif stat.S_ISREG(mode):
+        copy_file_nofollow(source, target)
+    else:
+        raise ArtifactError(f"artifact {source.name} is not a regular file or directory")

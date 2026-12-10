@@ -16,7 +16,7 @@ from agentkit.mrdesc import release_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision, Mode
 from agentkit.secrets import missing_secrets, provision_fingerprint
-from agentkit.taskflow import run_role
+from agentkit.taskflow import RoleSpec, branch_head, run_role
 
 log = logging.getLogger(__name__)
 DEPLOY_STEPS = ("deploying_staging", "deploying_production")
@@ -28,7 +28,7 @@ def version_for(milestone: str) -> str:
 
 def builder(ctx: Ctx) -> Builder:
     return Builder(
-        ctx.profile, ctx.git, ctx.runner, ctx.gate(), ctx.conn, ctx.clock, ctx.paths.artifacts, ctx.paths.logs
+        ctx.profile, ctx.git, ctx.client, ctx.gate(), ctx.conn, ctx.clock, ctx.paths.artifacts, ctx.paths.logs
     )
 
 
@@ -92,23 +92,22 @@ def start_releases(ctx: Ctx, decision: Decision, tasks: dict[str, Task]) -> None
 
 def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, task_ids: list[str]) -> None:
     branch = f"release/{version}"
-    wt = ctx.worktree(f"release-{version}")
-    ctx.git.worktree_remove(wt)
-    ctx.git.worktree_add(wt, branch, ctx.default_ref)
+    workspace = f"release-{version}"
+    ctx.git.set_branch(branch, ctx.default_ref)
     extra = f"Prepare release {version} for milestone {milestone}. Tasks: {', '.join(task_ids)}."
-    result = run_role(ctx, decision, "release_manager", f"release-{version}", wt, extra)
+    spec = RoleSpec("release_manager", workspace, branch, workspace, f"chore(release): {version}", extra=extra)
+    result = run_role(ctx, decision, spec).result
     if result.status != "DONE":
         log.warning("release-manager for %s: %s %s", version, result.status, result.reason)
         return
-    ctx.git.commit_all(wt, f"chore(release): {version}", ctx.identity)
-    gate = ctx.gate().run(ctx.git.head(wt), subject=f"release:{version}", ref=branch, report=False)
+    sha = branch_head(ctx, branch)
+    gate = ctx.gate().run(sha, subject=f"release:{version}", ref=branch, report=False)
     if not gate.passed:
         log.warning("gate failed on release branch %s: %s", version, gate.summary)
         return
-    sha = ctx.git.head(wt)
-    ctx.git.push(wt, branch)
+    ctx.git.push_branch(branch)
     ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, gate.summary, ref=branch)
-    notes = wt / "specs" / f"release-{version}" / "release-notes.md"
+    notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/release-notes.md")
     description = release_mr_description(notes, version, task_ids)
     mr = ctx.gitlab.find_open_mr(branch) or ctx.gitlab.create_mr(
         branch,
@@ -155,7 +154,8 @@ def on_mr_open(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
     mr = ctx.gitlab.get_mr(rel.mr_iid)
     if mr.state == "merged":
         updated = db.update_release(ctx.conn, rel, ctx.now(), step="awaiting_tag")
-        ctx.git.worktree_remove(ctx.worktree(f"release-{rel.version}"))
+        ctx.git.worktree_remove(ctx.worktree(f"release-{rel.version}"))  # legacy worktree, if any
+        ctx.client.cleanup(f"release-{rel.version}")
         _notify(
             ctx,
             "needs_human",
@@ -218,6 +218,8 @@ def preflight_problems(ctx: Ctx, rel: db.ReleaseRow, environment: str) -> list[s
 
 
 def _deploy(ctx: Ctx, d: Decision, rel: db.ReleaseRow, environment: str) -> bool:
+    """The deployer agent runs as the runner user in a checkout of the default branch; agentkit-deploy
+    (via sudo, as the deploy user) reads the artifacts. Its report comes back as reply data."""
     manifest = ctx.paths.artifacts / rel.version / "manifest.json"
     summary = manifest.read_text(encoding="utf-8")[:4000] if manifest.is_file() else "{}"
     extra = (
@@ -225,7 +227,15 @@ def _deploy(ctx: Ctx, d: Decision, rel: db.ReleaseRow, environment: str) -> bool
         f"{rel.artifact_manifest_sha256}):\n```json\n{summary}\n```\nWrite your report to "
         f".agents/reports/deploy-{environment}-{rel.version}.md."
     )
-    result = run_role(ctx, d, "deployer", f"release-{rel.version}", ctx.paths.root, extra)
+    workspace = f"deploy-{rel.version}-{environment}"
+    branch = f"agentkit/{workspace}"
+    ctx.git.set_branch(branch, ctx.default_ref)
+    spec = RoleSpec("deployer", f"release-{rel.version}", branch, workspace, "chore: deployer leftovers", extra)
+    try:
+        result = run_role(ctx, d, spec).result
+    finally:
+        ctx.client.cleanup(workspace)
+        ctx.git.delete_branch(branch)
     ingest_deploy_results(ctx)
     runs = [r for r in db.deployments(ctx.conn, environment) if r.version == rel.version and r.action == "run"]
     succeeded = bool(runs) and runs[-1].result == "success" and result.status == "DONE"

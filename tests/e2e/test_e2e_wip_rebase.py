@@ -96,7 +96,6 @@ def test_rebase_conflict_unresolved_needs_human_with_mr_comment(make_project: Ca
     assert "automatic rebase failed" in body
     (delivery,) = project.sent("needs human")
     assert delivery.payload["embeds"][0]["url"] == row.mr_url
-    # the worktree is left clean (rebase aborted, reset to the pushed head)
-    wt = project.paths.worktree("T-0001")
-    assert git("rev-parse", "HEAD", cwd=wt) == old_head
-    assert git("status", "--porcelain", cwd=wt) == ""
+    # the local branch is back at the pushed head and the runner's clone was discarded
+    assert git("rev-parse", "refs/heads/feat/T-0001", cwd=project.root) == old_head
+    assert not (project.runner_clone / "T-0001").exists()

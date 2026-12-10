@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
+import shlex
 import sqlite3
-import tempfile
-import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -15,8 +13,9 @@ from agentkit import db
 from agentkit.clock import Clock, iso
 from agentkit.gitlab import GitLabApi, GitLabError
 from agentkit.gitops import Git
-from agentkit.procs import Runner
 from agentkit.profile import Profile
+from agentkit.runnerclient import RunnerClient, RunnerError
+from agentkit.runnerproto import StepReply, StepSpec
 
 INFRA_STEP = "infra_check"
 FAILED_TEST_PATTERNS = (
@@ -84,7 +83,7 @@ def failed_test_names(output: str) -> tuple[str, ...]:
 class Gate:
     profile: Profile
     git: Git
-    runner: Runner
+    client: RunnerClient
     conn: sqlite3.Connection
     clock: Clock
     log_dir: Path
@@ -139,40 +138,29 @@ class Gate:
             with log_file.open("a", encoding="utf-8") as handle:
                 handle.write(f"{iso(self.clock.now())} status {state} for {sha}: {exc}\n")
 
-    def _run_steps(self, sha: str, log_path: Path) -> tuple[StepResult, ...]:
-        deadline = time.monotonic() + self.profile.gate.timeout_minutes * 60
-        workdir = Path(tempfile.mkdtemp(prefix="agentkit-gate-"))
-        checkout = workdir / "src"
-        results: list[StepResult] = []
-        try:
-            self.git.worktree_add_detached(checkout, sha)
-            for step in ["install", *self.steps_for(sha)]:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    results.append(StepResult(step, False, 0.0, timed_out=True, tail="gate timeout exhausted"))
-                    break
-                result = self._run_step(step, checkout, log_path, remaining)
-                results.append(result)
-                if not result.ok:
-                    break
-        finally:
-            self.git.worktree_remove(checkout)
-            shutil.rmtree(workdir, ignore_errors=True)
-        return tuple(r for r in results if r.name != "install" or not r.ok) or tuple(results)
-
-    def _run_step(self, step: str, checkout: Path, log_path: Path, timeout: float) -> StepResult:
+    def command_for(self, step: str) -> str:
         if step == INFRA_STEP:
-            argv = [self.infra_check_bin, "--dir", str(checkout / self.profile.deploy.playbook_dir)]
-        else:
-            argv = ["bash", "-c", self.profile.command(step)]
-        started = time.monotonic()
-        result = self.runner.run(argv, cwd=checkout, timeout=timeout, log_file=log_path)
-        tail = "\n".join(result.output.splitlines()[-TAIL_LINES:])
-        return StepResult(
-            name=step,
-            ok=result.ok,
-            duration_s=round(time.monotonic() - started, 2),
-            timed_out=result.timed_out,
-            failed_tests=() if result.ok else failed_test_names(result.output),
-            tail="" if result.ok else tail,
-        )
+            return f"{shlex.quote(self.infra_check_bin)} --dir {shlex.quote(self.profile.deploy.playbook_dir)}"
+        return self.profile.command(step)
+
+    def _run_steps(self, sha: str, log_path: Path) -> tuple[StepResult, ...]:
+        """install + steps in one fresh checkout of sha, run as the runner user; stop at the first failure."""
+        specs = [StepSpec(name=step, command=self.command_for(step)) for step in ["install", *self.steps_for(sha)]]
+        try:
+            reply = self.client.exec("gate", sha, specs, self.profile.gate.timeout_minutes * 60, log_path)
+        except RunnerError as exc:
+            return (StepResult("runner", False, 0.0, tail=str(exc)[-4000:]),)
+        results = tuple(_step_result(step) for step in reply.steps)
+        return tuple(r for r in results if r.name != "install" or not r.ok) or results
+
+
+def _step_result(step: StepReply) -> StepResult:
+    tail = "\n".join(step.output.splitlines()[-TAIL_LINES:])
+    return StepResult(
+        name=step.name,
+        ok=step.ok,
+        duration_s=step.duration_s,
+        timed_out=step.timed_out,
+        failed_tests=() if step.ok else failed_test_names(step.output),
+        tail="" if step.ok else tail,
+    )
