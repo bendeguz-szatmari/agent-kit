@@ -83,11 +83,37 @@ def sync_mirror(runner: Runner, config: DeployConfig) -> Git:
     mirror = config.mirror
     if (mirror / "HEAD").is_file():
         _ensure_remote_url(runner, mirror, config.remote_url)
-        _git(runner, mirror.parent, "fetch", "--prune", "--prune-tags", "--tags", "origin")
+        _git(
+            runner,
+            mirror.parent,
+            *_remote_opts(config.remote_url),
+            "fetch",
+            "--prune",
+            "--prune-tags",
+            "--tags",
+            "origin",
+        )
     else:
         mirror.parent.mkdir(parents=True, exist_ok=True)
-        _git(runner, mirror.parent, "clone", "--mirror", "--quiet", "--", config.remote_url, str(mirror))
+        _git(
+            runner,
+            mirror.parent,
+            *_remote_opts(config.remote_url),
+            "clone",
+            "--mirror",
+            "--quiet",
+            "--",
+            config.remote_url,
+            str(mirror),
+        )
     return Git(runner, mirror)
+
+
+def _remote_opts(url: str) -> tuple[str, ...]:
+    """A local-path remote owned by another OS user trips git's ownership check. The URL comes from the
+    root-owned deploy.yaml, so trusting exactly that path (command-line config, honoured by git) is safe."""
+    path = url.removeprefix("file://")
+    return ("-c", f"safe.directory={path}") if path.startswith("/") else ()
 
 
 def _ensure_remote_url(runner: Runner, mirror: Path, url: str) -> None:
