@@ -53,6 +53,67 @@ anything and tells you to add it with `visudo`.
 
 ## 2. Install
 
+### Server setup at a glance
+
+The whole path from a fresh Linux server to a running pipeline. Each step depends on the one before; the
+details are in the linked sections.
+
+1. **Prepare the server (root).**
+   - Use a dedicated VM or server, not a workstation.
+   - Create the **orchestrator user** (the one cron runs as). It must **not** be an admin: no
+     `sudo`/`wheel`/`adm`/`docker` group and no `NOPASSWD: ALL` rule.
+   - Close its home to other users: `chmod 750 /home/<orchestrator>`. Otherwise the runner user (untrusted
+     code) can read every world-readable file in it; the installer warns about this.
+   - Make sure `/etc/sudoers` contains `@includedir /etc/sudoers.d` (add it with `visudo` if missing). The
+     installer checks it first and stops with instructions; it never edits `/etc/sudoers`.
+2. **Get the kit and the project.**
+   ```bash
+   git clone https://github.com/bendeguz-szatmari/agent-kit.git /opt/src/agent-kit   # any path, as root
+   # as the orchestrator user: clone your GitLab project, e.g. /home/<orchestrator>/projects/myapp
+   ```
+3. **System install (root).** Installs missing prerequisites, the tool, the users and the sudo rules
+   ([2a](#2a-system-part-root-once-per-server)). Preview the plan first with `--print-deps`.
+   ```bash
+   sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
+     --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" \
+     --orchestrator-user <orchestrator> --deploy-user deploy \
+     --project /home/<orchestrator>/projects/myapp \
+     --remote-url <git URL the deploy user can read>
+   ```
+   Read the output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
+4. **Log the runner in to Claude (interactive, once).**
+   ```bash
+   sudo -u agentkit-runner -i claude                                # subscription login, or configure
+                                                                    # ~/.claude/settings.json (e.g. Foundry)
+   sudo -u agentkit-runner -i claude -p --model haiku "reply ok"    # headless check
+   ```
+5. **Give the deploy user its credentials (root).** In the deploy user's home: the SSH key for the target
+   hosts (`.ssh/`, 0700), and the vault password file (0600) at the path you will set as
+   `deploy.vault_password_file`. The deploy user also needs read access to `--remote-url`: a read-only
+   deploy key, or `token_file:` in `/etc/agentkit/deploy.yaml` ([7](#7-release-build-and-deploy)).
+6. **Project part and configuration (orchestrator user).**
+   ```bash
+   /opt/src/agent-kit/install.sh /home/<orchestrator>/projects/myapp     # 2b
+   cd /home/<orchestrator>/projects/myapp && claude                      # then: /configure-project
+   ```
+   `/configure-project` ([3](#3-configure-configure-project)) walks you through the profile, the GitLab token
+   and project settings, Discord, the deployment bootstrap MR, `agentctl secrets set` and
+   `agentctl provision staging --check`. Commit and push the installed files (`.claude/`,
+   `.agents/profile.yaml`, `.agents/domain.md`, `.agents/kit/`, `backlog/`) to the default branch: the runner
+   only sees what is on it.
+7. **Plan the work.** Put your product description in `.agents/product.md`, run `/plan-backlog`, review and
+   push the proposed tasks, then `agentctl promote 0.1.0` ([3a](#3a-from-product-description-to-backlog)).
+8. **Secrets and cron (orchestrator user).** Put `GITLAB_TOKEN` and the Discord webhook URLs in a 0600 env file
+   ([Secrets for cron](#secrets-for-cron)). Run `agentkit-orchestrate --dry-run`, then one real
+   `agentkit-orchestrate` by hand, then add the crontab lines ([Crontab](#crontab-crontab--e-as-the-orchestrator-user)).
+9. **First days.** Start with one or two small tasks and `workflow.max_open_mrs: 1`. Review every MR
+   carefully (the gate result is reported by the runner and is advisory). Use `agentctl status`,
+   `agentctl status <id>`, `agentctl logs <id>` and `agentctl report` to follow along, and `agentctl pause` to
+   stop at any time.
+
+To update later: `git pull` in the kit checkout and re-run the step 3 command (it is idempotent), then
+`install.sh <project>` for new project files.
+
 Installation has two parts.
 
 ### 2a. System part (root, once per server)
