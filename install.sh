@@ -197,6 +197,7 @@ write_sudoers() {
   install -o root -g root -m 0440 "$tmp" "$SUDOERS_FILE"
   rm -f "$tmp"
   verify_sudoers_effective
+  warn_runner_reaches_orchestrator_home
   log "sudoers: $SUDOERS_FILE (0440): $ORCH_USER -> ($RUNNER_USER) agentkit-runner-exec;" \
     "$RUNNER_USER -> ($DEPLOY_USER) agentkit-deploy check|run|smoke|rollback"
 }
@@ -205,6 +206,19 @@ write_sudoers() {
 # /etc/sudoers.d. Never edit /etc/sudoers here: tell the admin instead.
 sudoers_includes_dropins() {
   grep -qE '^[[:space:]]*[@#]includedir[[:space:]]+/etc/sudoers\.d/?[[:space:]]*$' /etc/sudoers
+}
+
+# The runner executes untrusted code. If it can enter the orchestrator's home, it can read every
+# world-readable file there (notes, archives, tool logs), not only agent-kit's own files.
+warn_runner_reaches_orchestrator_home() {
+  local home
+  home="$(getent passwd "$ORCH_USER" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  if sudo -u "$RUNNER_USER" test -x "$home" 2>/dev/null; then
+    warn "$RUNNER_USER can enter $home: agents and agent-written code can read every world-readable file there."
+    warn "  Recommended: chmod 750 $home (the deploy user keeps its own ACL to the project)."
+    warn "  Install Claude Code for $RUNNER_USER itself, e.g. as $RUNNER_USER: curl -fsSL https://claude.ai/install.sh | bash"
+  fi
 }
 
 verify_sudoers_effective() {
