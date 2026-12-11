@@ -1,6 +1,6 @@
 """`agentkit-deploy`: the ONLY way Ansible runs against real hosts.
 
-Hardening (see README "Security model"):
+Hardening (see docs/security.md):
 - Under sudo the configuration (project root, remote URL, state dir) comes from the root-owned
   `<etc_dir>/deploy.yaml` (agentkit.syslayout), never from cwd/env.
 - All git reads go to a deploy-owned bare mirror of the remote (`<state_dir>/mirror.git`); the project's
