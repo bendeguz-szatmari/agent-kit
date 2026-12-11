@@ -1,0 +1,112 @@
+# Operations
+
+## Run
+
+### Secrets for cron
+
+Keep the GitLab token and the Discord webhook URLs in one env file outside the repo. It is owned by
+root, so the orchestrator user cannot change it, and readable by the orchestrator user's group (never by
+`agentkit-runner`):
+
+```bash
+sudo install -o root -g orchestrator -m 0640 /dev/null /etc/agentkit/agent.env
+sudoedit /etc/agentkit/agent.env
+```
+
+```sh
+export GITLAB_TOKEN=glpat-...
+export DISCORD_WEBHOOK_ALERTS=https://discord.com/api/webhooks/...
+export DISCORD_WEBHOOK_LOG=https://discord.com/api/webhooks/...
+```
+
+The variable names come from `gitlab.token_env` and `notifications.discord.*_webhook_env`.
+
+### Crontab (`crontab -e` as the orchestrator user)
+
+```cron
+PATH=/usr/local/bin:/usr/bin:/bin:/home/orchestrator/.local/bin
+SHELL=/bin/sh
+
+*/30 * * * * cd /srv/myapp && . /etc/agentkit/agent.env && flock -n .agents/state/lock agentkit-orchestrate
+0 8 * * *    cd /srv/myapp && . /etc/agentkit/agent.env && agentkit-summary
+# optional: weekly milestone report to the Discord log channel (Monday 08:05)
+5 8 * * 1    cd /srv/myapp && . /etc/agentkit/agent.env && agentctl report --post > /dev/null
+```
+
+- `PATH` must contain `/usr/local/bin` (the kit). `claude` runs as `agentkit-runner` with sudo's
+  `secure_path` plus `~agentkit-runner/.local/bin`.
+- The summary line's time must match `notifications.daily_summary.time` (here `"08:00"`, in the server's
+  local time). The summary sends nothing when nothing happened and nothing is waiting.
+- `agentctl pause` creates `.agents/state/paused`, and every run exits immediately while that file
+  exists. `agentctl unpause` removes it.
+- Use `agentkit-orchestrate --dry-run` (or `AGENTKIT_DRY_RUN=1`) to see what a run would do. It prints
+  the GitLab API base, the agent identity, the pm decision, the task and release steps, the eligible
+  candidates and the WIP count, and changes nothing.
+
+### What one run does
+
+1. `git fetch`, profile and backlog validation (failure: exit 2), `pm` decision (`stop`: exit).
+2. **Sync:** checks every task in `review`. A merged MR moves the task to `merged` and removes the
+   runner's clone. An MR closed without merge sends a `needs_human` notification.
+3. **Resume blocked tasks:** a task resumes when its backlog file changes on the default branch in a commit
+   that is not from `git.agent_email`.
+4. **Rebase** open agent MRs onto the default branch, then gate them, then force-push with lease. A
+   conflict or a red gate goes back to the developer, then to `needs_human` with an MR comment. An MR
+   that you pushed commits to is never rebased.
+5. **Release, build and deploy** steps, under `.agents/state/release.lock`.
+6. **Continue** tasks that are in progress, from their saved `step`. Every step is checkpointed, so a
+   killed run resumes where it stopped.
+7. **Start a new task**, only in `normal` mode and only while open agent MRs < `workflow.max_open_mrs`.
+   Otherwise it sends `wip_limit_reached`, at most once a day.
+
+Each agent runs **as the runner user** (`agentkit-runner-exec agent`, see [Security model](security.md)) in the
+runner's own clone of the task branch, `<runner_root>/<project>/work/<id>/`, as:
+
+```
+claude -p --agent <role> --model <m> --permission-mode auto --permission-prompts none \
+       --max-turns <n> --output-format stream-json --verbose "<prompt>"
+```
+
+The run's environment is built from scratch: `HOME`/`USER`/`PATH` of the runner user, locale, Claude's
+own auth variables (local mode only) or the `env_file`, `AGENTKIT_ROLE`, `AGENTKIT_TASK`,
+`AGENTKIT_PROJECT` and `AGENTKIT_WORKTREE` (both the runner's clone), plus the agent's git author and
+committer identity. Afterwards the runner commits leftovers as the agent and returns the branch as a git
+bundle, which the orchestrator fetches. The stream is logged by the orchestrator to
+`.agents/logs/<ts>-<id>-<role>.jsonl`. It parses the last `STATUS: DONE|BLOCKED|FAIL - ...` line,
+`SELECTED:` (po only), `total_cost_usd` and `api_retry` events, and reads spec files (QA verdict, infra
+request, story areas) with `git show` from its own repository.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Cron does nothing | Check `PATH` in the crontab (`/usr/local/bin`), `.agents/logs/agentkit.log`, `.agents/state/paused`, and `agentctl pm` (`stop`? `pause_until`?). Then run `agentkit-orchestrate --dry-run -v` by hand |
+| Run exits with code 2 | Run `agentkit-validate`. It prints every missing, `TODO` or invalid field path, plus backlog errors (duplicate ID, unknown status, missing dependency, cycle) |
+| Always `qa_only` | You set `usage_source: statusline` without an interactive session. Use `none` (see [Rate limits](integrations.md#rate-limits-and-the-pm-data-source)) |
+| `GitLab: 401/403` | Token expired or wrong env var name (`gitlab.token_env`), or missing scopes (`api` + `write_repository`). The bot must have the Developer role |
+| TLS errors (self-managed) | Set `gitlab.ca_cert` to the CA bundle path. `api_protocol: http` only for lab instances |
+| Push rejected | Branch protection: the agent may push `feat/*`, `release/*`, `infra/*` only. With HTTPS remotes, check that `agentkit-askpass` is on `PATH` |
+| Agent run blocked with `agentkit-guard: blocked for role ...` | The guard rule is in the message. Add the tool to the profile's `stack.commands` (the developer and qa allowlist is built from their first words), or check the role's write scope |
+| `sudo: a password is required` (deployer) | `/etc/sudoers.d/agentkit` is missing, ignored or names another user. Run `sudo -l -U agentkit-runner` (the deploy rule names the **runner** user now). The guard requires the exact form `sudo -n -u deploy <bin_dir>/agentkit-deploy ...`; the orchestrator puts that prefix into the deployer's prompt |
+| `runner agent failed (exit 1): sudo: a password is required` | The orchestrator's rule is missing or ignored. Run `sudo -l -U <orchestrator-user>`; it must list `(agentkit-runner) NOPASSWD: /usr/local/bin/agentkit-runner-exec *` |
+| `install.sh`: `/etc/sudoers has no '@includedir /etc/sudoers.d' line` | sudo silently ignores every file in `/etc/sudoers.d` without it, although `visudo -cf` accepts the drop-in on its own. `install.sh --system` adds the line itself; this error means it is still missing afterwards (e.g. `/etc/sudoers` was changed meanwhile, or is managed by configuration management that removed it). Add `@includedir /etc/sudoers.d` with `visudo` (as root), then re-run `install.sh --system`. The script verifies both rules with `sudo -l -U` after installing them |
+| `install.sh`: `orchestrator user ... is in an admin group` / `has unrestricted sudo rules` | The orchestrator user must not be an admin. Use the default `orchestrator` (created for you) or another dedicated user with `--orchestrator-user`, or remove the groups/rules shown in the message |
+| `runner isolation is OFF` warning | `/etc/agentkit/runner.yaml` is missing: agents run as the orchestrator's own user. Run `install.sh --system` |
+| Agent runs fail with an auth/login error | The runner user has no Claude login: `sudo -u agentkit-runner -i claude` (or an `env_file` with `ANTHROPIC_API_KEY`, see [Install](install.md#system-part-root-once-per-server)) |
+| `agentkit-deploy: /etc/agentkit/deploy.yaml is required when running through sudo` | Re-run `install.sh --system --project <path>` |
+| `agentkit-deploy: cannot sync the deploy mirror of ...` | The deploy user can't read `remote_url`. Check its deploy key / known_hosts (`sudo -iu deploy git ls-remote <url>`) or `token_file` |
+| `no built artifact recorded for version` (as deploy) | The deploy user can't read `.agents/state/pipeline.db`. Check the ACLs (`getfacl`). SQLite in WAL mode opened read-only also needs the `-wal`/`-shm` files to exist and be readable, which they are while the orchestrator holds the database open |
+| `artifact verification failed` / `symlink or special file` | Something changed `.agents/artifacts/<version>` (or the build produced a symlink). Investigate before you rebuild. Never "fix" the manifest |
+| Release stuck at `built` | Missing secrets or provisioning needed. Follow the commands in the `needs_human` message (`agentctl secrets set`, `agentctl provision`) |
+| `tag vX not found on the remote` | The tag exists only locally. Push it (`agentctl release tag` does) |
+| `... deploys only the artifact copy staged by an earlier successful deploy ...` | Production was requested for a version that never went through an `approval: auto` environment. Deploy to staging first |
+| A blocked task doesn't resume | The backlog edit must land on the **default branch** in a commit not authored by `git.agent_email`, and `workflow.auto_resume_on_backlog_edit` must be true. Otherwise run `agentctl resume <id>` |
+| An MR that can't be merged with "Pipelines must succeed" | It has no pipeline. Run `agentctl gate <ref>` (see [GitLab](integrations.md#gitlab-offering-and-tier-matrix)) |
+| `install.sh`: `... is not valid JSON` | Fix `.claude/settings.json` by hand, then re-run |
+
+Logs:
+
+- `.agents/logs/agentkit.log` (JSON lines)
+- per-agent `.jsonl` streams
+- `gate-*.log`, `build-*.log`
+- `<state_dir>/logs/deploy-*.log` (`/var/lib/agentkit/<project>/logs/`), with secrets masked

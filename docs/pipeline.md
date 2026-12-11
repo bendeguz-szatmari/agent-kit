@@ -1,0 +1,72 @@
+# Pipeline
+
+## State machine
+
+**Task steps (`tasks.step`)**
+
+```
+planning -> designing -> developing <-> testing -> gating -> review -> merged
+     \           \            \             \         \
+      +-----------+------------+-------------+---------+--> needs_human | blocked  (-> resume/retry/drop)
+                                                                   dropped
+```
+
+- **planning:** the po picks one candidate (status `todo`, dependencies `done`, not already in the
+  pipeline, sorted by priority, then ID) on `agent/select-<ts>`. The branch is renamed to `feat/<id>` and
+  `story.md` is committed.
+- **designing:** the architect writes `design.md`, `acceptance.md` (`AC-n`) and, if needed,
+  `infra-request.md`. If there is an infra request, or the task is `type: infra`, the infra agent runs
+  next and `agentkit-infra-check` must pass. A red check goes back to infra, up to `max_qa_retries` rounds.
+- **developing / testing:** developer, then qa. `qa-report.md` starts with `PASS` or `FAIL`. There are
+  up to `budget.max_qa_retries` rounds. `type: infra` tasks skip this loop.
+- **gating:** the deterministic gate runs on the branch head. A red gate writes `gate-report.md`, sends
+  `gate_failed_after_qa_pass` and counts as a QA round.
+- **review:** the branch is pushed, the gate status is posted on the pushed SHA, and an MR is opened with
+  `human_reviewer` as reviewer. Its description is built from `story.md`, `acceptance.md`,
+  `qa-report.md`, the gate summary and, when present, `infra-notes.md` ("Deployment changes, action
+  needed").
+- The developer's final commit sets the task file to `status: done`, so merging the MR completes the
+  task atomically.
+
+**Release steps (`releases.step`)**: `release_mr_open -> awaiting_tag -> tagged -> building -> built ->
+deploying_staging -> on_staging -> awaiting_production -> deploying_production -> released`, or
+`build_failed` / `deploy_failed`. Each of those two stops automation for that release until
+`agentctl resume release <version>`.
+
+**Human handoff.** A task in `needs_human` or `blocked`, a failed build or deploy, or a pending
+production approval triggers a Discord message with the exact action needed and links. When an MR
+exists, the same text is posted as an MR comment that @mentions you. To unblock a task, answer under
+`## Clarifications` in its backlog file on the default branch. It then resumes on the next run.
+
+## The test gate (why it replaces GitLab CI)
+
+`gate.py` runs `stack.commands.install`, then each `gate.steps` command, in a **fresh checkout of the
+exact commit**, made by the runner user from a bundle (`agentkit-runner-exec exec`). It never uses an
+agent's working tree, and the commands come from the orchestrator's (default-branch) profile, never from
+the commit under test. Each step's timeout is the remaining gate
+budget, out of `gate.timeout_minutes`. If the commit touches `playbook_dir` (compared with the default
+branch), `agentkit-infra-check` becomes a required step. The gate posts commit status `gate.status_name`
+as `running`, then `success` or `failed`, with a description such as
+`runner-reported: lint ✓ unit ✓ e2e ✗ (3 failed)`, truncated to 255 characters. Logs go to `.agents/logs/gate-<ref>-<sha>-<ts>.log` and results to
+`gate_runs`.
+
+Why there is no GitLab CI:
+
+- **No runners** to host, register, secure or pay for. The gate runs where the toolchain already is.
+- **An independent check:** QA is an LLM grading the work, and the gate is plain commands with exit
+  codes. An MR is opened, and a rebased MR is pushed, only when **both** are green.
+- **The result still shows on the MR:** the commit status creates an *external* pipeline that GitLab
+  displays, and "Pipelines must succeed" can use it (see [GitLab offering and tier matrix](integrations.md#gitlab-offering-and-tier-matrix)).
+
+**The gate is advisory.** It runs as the runner user, the same OS user that runs the agents, so an agent
+could in principle tamper with what the gate executes or reports (build files, test config, tools in its
+home). Hence the `runner-reported:` prefix on the status, a banner in every agent MR, and an MR section
+**⚠️ Build/test configuration changed** listing changed paths such as `package.json`, lockfiles,
+`*.gradle*` and the Gradle wrapper, `pom.xml`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`,
+`Makefile`, `*.config.{js,ts,mjs,cjs}`, vitest/jest/playwright configs, `.agents/profile.yaml` and
+`<playbook_dir>/requirements.yml`. Review those changes before trusting a green gate. The wrapper itself
+runs `git` and `bash` from `/usr/bin:/bin` (never from the runner's `~/.local/bin`), with
+`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and hooks disabled; the steps keep the runner's PATH.
+
+`agentctl gate --local [<ref>]` runs the same gate without reporting to GitLab.
+`agentctl gate <ref>` reports the status.

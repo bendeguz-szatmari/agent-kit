@@ -14,7 +14,7 @@ older release branches.
 
 ## Threat model in short
 
-The full model is in the README ("Security model"). The boundaries we consider in scope:
+The full model is in [docs/security.md](docs/security.md). The boundaries we consider in scope:
 
 - **Agents and all repo code** (gate steps, builds, infra checks) run as `agentkit-runner`, which must not
   obtain the orchestrator's GitLab token or Discord webhooks, nor execute code as the orchestrator.
@@ -27,5 +27,5 @@ The full model is in the README ("Security model"). The boundaries we consider i
   sandbox. Bypasses are still worth reporting.
 
 Known, documented residual risks (artifact provenance, runner-reported gate results, the runner holding the
-Claude credential) are listed in the README and are not vulnerabilities by themselves, but ideas to
-reduce them are welcome as regular issues.
+Claude credential) are listed in [docs/security.md](docs/security.md) and are not vulnerabilities by
+themselves, but ideas to reduce them are welcome as regular issues.
