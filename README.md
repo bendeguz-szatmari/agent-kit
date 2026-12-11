@@ -48,8 +48,8 @@ openSUSE/SLES (zypper) or Arch (pacman). `sudo ./install.sh --system` installs w
 | `docker` (optional) | `agentkit-infra-check` runs the container idempotency test only if Docker is available | no |
 
 /etc/sudoers must include `/etc/sudoers.d` (`@includedir /etc/sudoers.d`, the default on every supported
-distribution). The installer never edits `/etc/sudoers`; without that line it stops before installing
-anything and tells you to add it with `visudo`.
+distribution). If the line is missing, `install.sh --system` adds it (checked with `visudo -cf` first) and
+changes nothing else in the file.
 
 ## 2. Install
 
@@ -58,29 +58,28 @@ anything and tells you to add it with `visudo`.
 The whole path from a fresh Linux server to a running pipeline. Each step depends on the one before; the
 details are in the linked sections.
 
-1. **Prepare the server (root).**
-   - Use a dedicated VM or server, not a workstation.
-   - Create the **orchestrator user** (the one cron runs as). It must **not** be an admin: no
-     `sudo`/`wheel`/`adm`/`docker` group and no `NOPASSWD: ALL` rule.
-   - Close its home to other users: `chmod 750 /home/<orchestrator>`. Otherwise the runner user (untrusted
-     code) can read every world-readable file in it; the installer warns about this.
-   - Make sure `/etc/sudoers` contains `@includedir /etc/sudoers.d` (add it with `visudo` if missing). The
-     installer checks it first and stops with instructions; it never edits `/etc/sudoers`.
-2. **Get the kit and the project.**
+1. **Use a dedicated VM or server**, not a workstation. The installer prepares the rest
+   ([Server preparation](#server-preparation-done-by---system)): it creates the **orchestrator user** (the
+   one cron runs as; default `orchestrator`, change it with `--orchestrator-user`), closes its home to other
+   users and adds `@includedir /etc/sudoers.d` to `/etc/sudoers` if it is missing.
+2. **System install, first run (root).** Installs missing prerequisites, the tool, the users and the sudo
+   rules ([2a](#2a-system-part-root-once-per-server)). Preview the plan first with `--print-deps`.
    ```bash
    git clone https://github.com/bendeguz-szatmari/agent-kit.git /opt/src/agent-kit   # any path, as root
-   # as the orchestrator user: clone your GitLab project, e.g. /home/<orchestrator>/projects/myapp
-   ```
-3. **System install (root).** Installs missing prerequisites, the tool, the users and the sudo rules
-   ([2a](#2a-system-part-root-once-per-server)). Preview the plan first with `--print-deps`.
-   ```bash
    sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
-     --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" \
-     --orchestrator-user <orchestrator> --deploy-user deploy \
-     --project /home/<orchestrator>/projects/myapp \
+     --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" --deploy-user deploy
+   ```
+3. **Get the project, then finish the system install (root).** Clone your GitLab project as the orchestrator
+   user, then re-run the command with the project (it is idempotent; already-done steps are skipped):
+   ```bash
+   sudo -iu orchestrator git clone <your GitLab project> /home/orchestrator/projects/myapp
+   sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
+     --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" --deploy-user deploy \
+     --project /home/orchestrator/projects/myapp \
      --remote-url <git URL the deploy user can read>
    ```
-   Read the output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
+   If the orchestrator user and the project already exist, the single second command is enough. Read the
+   output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
 4. **Log the runner in to Claude (interactive, once).**
    ```bash
    sudo -u agentkit-runner -i claude                                # subscription login, or configure
@@ -93,8 +92,8 @@ details are in the linked sections.
    deploy key, or `token_file:` in `/etc/agentkit/deploy.yaml` ([7](#7-release-build-and-deploy)).
 6. **Project part and configuration (orchestrator user).**
    ```bash
-   /opt/src/agent-kit/install.sh /home/<orchestrator>/projects/myapp     # 2b
-   cd /home/<orchestrator>/projects/myapp && claude                      # then: /configure-project
+   /opt/src/agent-kit/install.sh /home/orchestrator/projects/myapp      # 2b
+   cd /home/orchestrator/projects/myapp && claude                       # then: /configure-project
    ```
    `/configure-project` ([3](#3-configure-configure-project)) walks you through the profile, the GitLab token
    and project settings, Discord, the deployment bootstrap MR, `agentctl secrets set` and
@@ -121,13 +120,14 @@ Installation has two parts.
 ```bash
 git clone <agent-kit-repo> /opt/src/agent-kit     # any location; it is only read during install
 cd /opt/src/agent-kit
-sudo ./install.sh --system --orchestrator-user agent --deploy-user deploy --project /srv/myapp \
+sudo ./install.sh --system [--orchestrator-user orchestrator] --deploy-user deploy --project /srv/myapp \
   --remote-url git@gitlab.example.com:group/myapp.git [--install-claude] [--extra-packages "openjdk-21-jdk"]
 ```
 
 | Step | Result |
 |---|---|
 | prerequisites | missing tools installed after confirmation, see [below](#prerequisites-installed-by---system) |
+| server preparation | the orchestrator user, its closed home and the sudoers includedir line, see [below](#server-preparation-done-by---system) |
 | venv | `/opt/agentkit`, built with `uv venv` + `uv pip install <kit>` (not editable), `chown -R root:root`, `chmod -R go-w` |
 | entry points | `agentctl agentkit-orchestrate agentkit-validate agentkit-deploy agentkit-infra-check agentkit-summary agentkit-statusline agentkit-guard agentkit-askpass agentkit-runner-exec`, symlinked into `/usr/local/bin` |
 | layout | `<etc-dir>/layout.yaml` (`root:root 0644`) and the generated module `agentkit/_layout.py` inside the root-owned venv, see [Locations](#locations-layout-options) |
@@ -141,6 +141,16 @@ sudo ./install.sh --system --orchestrator-user agent --deploy-user deploy --proj
 | `/var/lib/agentkit/myapp/` | the deploy state dir, owned by `deploy`, 0755: deploy records, deploy logs, the bare git mirror `mirror.git` and the staged artifact copies `artifacts/<version>/` |
 | read access for `deploy` | `setfacl -R -m u:deploy:rX` on the project (for `.agents/artifacts/` and `pipeline.db`), plus default ACLs on its directories so new files inherit the access. Parent directories get `u:deploy:--x` when needed. Without `setfacl`, the script prints the group-based alternative |
 | git | no `safe.directory`: the deploy user never runs git in the project. A stale entry from older versions is removed |
+
+#### Server preparation done by `--system`
+
+Runs right after the prerequisites (so `sudo` and `visudo` exist), before anything else is set up.
+
+| Step | Result |
+|---|---|
+| orchestrator user | `--orchestrator-user` (default `orchestrator`). Created if missing with `useradd --create-home --shell /bin/bash` (a regular user: it owns the project and the crontab). The script **stops** if the user, new or existing, is in `sudo`/`wheel`/`adm`/`admin`/`docker` or has an unrestricted sudo rule (`(ALL) ALL`, `NOPASSWD: ALL`, as listed by `sudo -l -U`): use a dedicated non-admin user |
+| its home | `chmod o-rwx` if other users can enter it (a new home ends up 0750), so the runner user (untrusted code) cannot read world-readable files in it. The deploy user still gets its own traverse ACL to the project |
+| `/etc/sudoers` | if it lacks `@includedir /etc/sudoers.d` (or the older `#includedir`), the line is appended to a copy, the copy is checked with `visudo -cf`, and only then installed as `root:root 0440`. Nothing else in the file is touched; if `visudo` rejects the result, the script stops and `/etc/sudoers` is unchanged |
 
 #### Prerequisites installed by `--system`
 
@@ -181,7 +191,9 @@ new pin.
 Tested in containers (`tests/docker`, `uv run pytest tests/docker -k ubuntu`; CI runs Ubuntu) on Ubuntu 24.04,
 Debian 12, Rocky Linux 9 and Fedora 41.
 
-`--orchestrator-user` defaults to `$SUDO_USER` (`--agent-user` is a deprecated alias). Re-running the command is safe. It refreshes the venv, keeps a
+`--orchestrator-user` defaults to `orchestrator` (`--agent-user` is a deprecated alias). Earlier versions
+defaulted to `$SUDO_USER`: when you re-run on an existing install, pass `--orchestrator-user` with the user you
+used before, otherwise a new `orchestrator` user is created and the sudo rule moves to it. Re-running the command is safe. It refreshes the venv, keeps a
 `token_file:` line that you added by hand, and skips steps that are already done. To update the
 tool, `git pull` the kit and run the same command again.
 
@@ -934,7 +946,8 @@ each role. Run `agentctl pm` to see it.
 | Agent run blocked with `agentkit-guard: blocked for role ...` | The guard rule is in the message. Add the tool to the profile's `stack.commands` (the developer and qa allowlist is built from their first words), or check the role's write scope |
 | `sudo: a password is required` (deployer) | `/etc/sudoers.d/agentkit` is missing, ignored or names another user. Run `sudo -l -U agentkit-runner` (the deploy rule names the **runner** user now). The guard requires the exact form `sudo -n -u deploy <bin_dir>/agentkit-deploy ...`; the orchestrator puts that prefix into the deployer's prompt |
 | `runner agent failed (exit 1): sudo: a password is required` | The orchestrator's rule is missing or ignored. Run `sudo -l -U <orchestrator-user>`; it must list `(agentkit-runner) NOPASSWD: /usr/local/bin/agentkit-runner-exec *` |
-| `install.sh`: `/etc/sudoers has no '@includedir /etc/sudoers.d' line` | sudo silently ignores every file in `/etc/sudoers.d` without it, although `visudo -cf` accepts the drop-in on its own. Add `@includedir /etc/sudoers.d` with `visudo` (as root; the script never edits `/etc/sudoers`), then re-run `install.sh --system`. The script verifies both rules with `sudo -l -U` after installing them |
+| `install.sh`: `/etc/sudoers has no '@includedir /etc/sudoers.d' line` | sudo silently ignores every file in `/etc/sudoers.d` without it, although `visudo -cf` accepts the drop-in on its own. `install.sh --system` adds the line itself; this error means it is still missing afterwards (e.g. `/etc/sudoers` was changed meanwhile, or is managed by configuration management that removed it). Add `@includedir /etc/sudoers.d` with `visudo` (as root), then re-run `install.sh --system`. The script verifies both rules with `sudo -l -U` after installing them |
+| `install.sh`: `orchestrator user ... is in an admin group` / `has unrestricted sudo rules` | The orchestrator user must not be an admin. Use the default `orchestrator` (created for you) or another dedicated user with `--orchestrator-user`, or remove the groups/rules shown in the message |
 | `runner isolation is OFF` warning | `/etc/agentkit/runner.yaml` is missing: agents run as the orchestrator's own user. Run `install.sh --system` |
 | Agent runs fail with an auth/login error | The runner user has no Claude login: `sudo -u agentkit-runner -i claude` (or an `env_file` with `ANTHROPIC_API_KEY`, see 2a) |
 | `agentkit-deploy: /etc/agentkit/deploy.yaml is required when running through sudo` | Re-run `install.sh --system --project <path>` |

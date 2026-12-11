@@ -3,7 +3,9 @@
 #
 #   sudo ./install.sh --system [--deploy-user deploy] [--orchestrator-user <user>]
 #                         [--project <path> --remote-url <git-url>] [layout options]
-#       Root part, once per server: root-owned venv in <prefix>, entry points in <bin-dir>,
+#       Root part, once per server: the orchestrator OS user (default "orchestrator"; created if missing,
+#       home 0750, must not be an admin), the '@includedir /etc/sudoers.d' line in /etc/sudoers (added and
+#       checked with visudo if missing), root-owned venv in <prefix>, entry points in <bin-dir>,
 #       the runner OS user agentkit-runner (runs every agent and all repo code; holds no secrets),
 #       <etc-dir>/runner.yaml, the deploy OS user, <etc-dir>/deploy.yaml, /etc/sudoers.d/agentkit,
 #       the exchange dir, the deploy-owned state dir (<state-dir>/<project>), read access to the
@@ -41,6 +43,8 @@ readonly LAYOUT_KEYS=(prefix bin_dir etc_dir state_dir runner_root)
 readonly SUDOERS_FILE="/etc/sudoers.d/agentkit"
 readonly MIN_PYTHON_MINOR=11
 readonly RUNNER_USER="agentkit-runner"
+readonly DEFAULT_ORCH_USER="orchestrator"
+readonly ADMIN_GROUPS_RE='sudo|wheel|adm|admin|docker'
 readonly ENTRY_POINTS=(
   agentctl agentkit-orchestrate agentkit-validate agentkit-deploy agentkit-infra-check
   agentkit-summary agentkit-statusline agentkit-guard agentkit-askpass agentkit-runner-exec
@@ -68,7 +72,7 @@ STATE_ROOT="$DEFAULT_STATE_DIR"
 RUNNER_ROOT="$DEFAULT_RUNNER_ROOT"
 DEPLOY_HOME=""
 DEPLOY_USER="deploy"
-ORCH_USER="${SUDO_USER:-}"
+ORCH_USER="$DEFAULT_ORCH_USER"
 PROJECT=""
 REMOTE_URL=""
 STATE_DIR=""
@@ -90,7 +94,8 @@ Usage:
   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
 
   --orchestrator-user  the OS user that runs cron/agentctl and holds the GitLab token and webhooks
-                       (default: $SUDO_USER). --agent-user is a deprecated alias.
+                       (default: orchestrator; created if missing, must not be an admin).
+                       --agent-user is a deprecated alias.
   --deploy-home DIR    home of a newly created deploy user (default: useradd's home base)
 
 Prerequisites (--system installs what is missing, after printing the plan):
@@ -379,6 +384,61 @@ require_sudoers_includedir() {
       "Add that line with 'visudo' (as root), then re-run this script."
 }
 
+# The only edit ever made to /etc/sudoers: append the includedir line to a copy, validate the copy
+# with visudo, then replace the original (root:root 0440). Nothing else in the file changes.
+ensure_sudoers_includedir() {
+  local tmp
+  [[ -f /etc/sudoers ]] || die "/etc/sudoers not found (is the sudo package installed?)"
+  install -d -o root -g root -m 0750 /etc/sudoers.d
+  if sudoers_includes_dropins; then
+    log "sudoers: /etc/sudoers includes /etc/sudoers.d"
+    return
+  fi
+  tmp="$(mktemp)"
+  cat /etc/sudoers >"$tmp"
+  [[ ! -s "$tmp" || -z "$(tail -c1 "$tmp")" ]] || printf '\n' >>"$tmp"
+  printf '# Added by agent-kit install.sh: read the drop-ins in /etc/sudoers.d.\n@includedir /etc/sudoers.d\n' >>"$tmp"
+  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "could not add the includedir line to /etc/sudoers (visudo rejected it)"; }
+  install -o root -g root -m 0440 "$tmp" /etc/sudoers
+  rm -f "$tmp"
+  log "sudoers: added '@includedir /etc/sudoers.d' to /etc/sudoers (checked with visudo -cf)"
+}
+
+# --------------------------------------------------------------------------------------------------
+# Orchestrator user: runs cron/agentctl and holds the GitLab token and webhooks. Created if missing.
+# It must not be an admin, and the runner user (untrusted code) must not read its home.
+# --------------------------------------------------------------------------------------------------
+
+orchestrator_admin_rules() {
+  sudo -l -U "$ORCH_USER" 2>/dev/null | grep -E '^[[:space:]]+\(.*\)[[:space:]]+(NOPASSWD:[[:space:]]*)?ALL[[:space:]]*$' || true
+}
+
+ensure_orchestrator_user() {
+  local home mode rules
+  if id -u "$ORCH_USER" >/dev/null 2>&1; then
+    log "orchestrator user exists: $ORCH_USER"
+  else
+    useradd --create-home --shell /bin/bash "$ORCH_USER"
+    log "created orchestrator user: $ORCH_USER"
+  fi
+  if id -nG "$ORCH_USER" | tr ' ' '\n' | grep -qxE "$ADMIN_GROUPS_RE"; then
+    die "orchestrator user $ORCH_USER is in an admin group ($(id -nG "$ORCH_USER" | tr ' ' '\n' | grep -xE "$ADMIN_GROUPS_RE" | tr '\n' ' '))." \
+      "Use a dedicated non-admin user (default: $DEFAULT_ORCH_USER) or remove it from those groups."
+  fi
+  rules="$(orchestrator_admin_rules)"
+  [[ -z "$rules" ]] || die "orchestrator user $ORCH_USER has unrestricted sudo rules (sudo -l -U $ORCH_USER):" \
+    "$rules" "Use a dedicated non-admin user (default: $DEFAULT_ORCH_USER) or remove those rules."
+  home="$(user_home "$ORCH_USER")"
+  [[ -n "$home" && -d "$home" ]] || die "home of $ORCH_USER not found: ${home:-<none>}"
+  mode="$(stat -c '%a' "$home")"
+  if (( (8#$mode & 8#007) != 0 )); then
+    chmod o-rwx "$home"
+    log "orchestrator home: $home was $mode, now closed to other users (o-rwx)"
+  else
+    log "orchestrator home: $home ($mode, closed to other users)"
+  fi
+}
+
 verify_sudoers_effective() {
   require_sudoers_includedir
   sudo -l -U "$ORCH_USER" 2>/dev/null | grep -qF "$RUNNER_EXEC" \
@@ -424,7 +484,7 @@ ensure_runner_user() {
   if id -nG "$RUNNER_USER" | tr ' ' '\n' | grep -qxF "$group"; then
     die "$RUNNER_USER is in $ORCH_USER's group $group; remove it (gpasswd -d $RUNNER_USER $group)"
   fi
-  if id -nG "$RUNNER_USER" | tr ' ' '\n' | grep -qxE 'sudo|wheel|adm|docker'; then
+  if id -nG "$RUNNER_USER" | tr ' ' '\n' | grep -qxE "$ADMIN_GROUPS_RE"; then
     die "$RUNNER_USER must not be in sudo/wheel/adm/docker"
   fi
   log "runner root: $RUNNER_ROOT (owner $RUNNER_USER, 0750)"
@@ -542,20 +602,17 @@ check_system_tools() {
 
 system_install() {
   [[ "$(id -u)" -eq 0 ]] || die "--system must run as root (sudo ./install.sh --system ...)"
-  [[ -n "$ORCH_USER" ]] || die "--orchestrator-user is required (or run through sudo)"
   valid_user_name "$ORCH_USER" || die "invalid orchestrator user name: $ORCH_USER"
   valid_user_name "$DEPLOY_USER" || die "invalid deploy user name: $DEPLOY_USER"
-  id -u "$ORCH_USER" >/dev/null 2>&1 || die "orchestrator user does not exist: $ORCH_USER"
   [[ "$ORCH_USER" != "$DEPLOY_USER" && "$ORCH_USER" != "root" && "$ORCH_USER" != "$RUNNER_USER" ]] \
     || die "the orchestrator user must be a non-root user different from the deploy and runner users"
   if [[ -n "$PROJECT" ]]; then
     [[ -n "$REMOTE_URL" ]] || die "--remote-url is required with --project (the deploy user mirrors it)"
     valid_remote_url "$REMOTE_URL" || die "invalid --remote-url: $REMOTE_URL"
   fi
-  # Checked before anything is installed. Without sudo there is no /etc/sudoers yet: the sudo package
-  # ships one with the includedir line, and verify_sudoers_effective checks it again later.
-  [[ ! -e /etc/sudoers ]] || require_sudoers_includedir
   ensure_dependencies
+  ensure_sudoers_includedir
+  ensure_orchestrator_user
   warn_about_previous_layout
   install_venv
   write_layout_file
@@ -578,6 +635,8 @@ system_install() {
     remove_stale_safe_directory
   else
     warn "no --project given: $CONFIG_DIR/deploy.yaml, the deploy state dir and ACLs were not set up"
+    warn "  Clone the project as $ORCH_USER (e.g. into $(user_home "$ORCH_USER")/projects/<name>), then re-run"
+    warn "  this command with --project <path> --remote-url <git-url>."
   fi
   check_system_tools
   log ""
