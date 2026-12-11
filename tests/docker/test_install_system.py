@@ -26,29 +26,28 @@ IMAGES = {
     "fedora": "fedora:41",
 }
 SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+# No --orchestrator-user: install.sh creates the default user "orchestrator" itself.
 INSTALL = (
-    "cd /opt/agent-kit && ./install.sh --system --yes --orchestrator-user tester --deploy-user deploy"
+    "cd /opt/agent-kit && ./install.sh --system --yes --deploy-user deploy"
     " --project /srv/proj --remote-url /srv/origin.git </dev/null"
 )
-# The sudo package (installed by install.sh) ships /etc/sudoers with the includedir line; an image that
-# already has sudo gets it added here, as an admin would with visudo.
+# The server is not prepared by hand: no orchestrator user, no sudoers edits.
 SETUP = r"""
 set -e
-useradd -m tester
 mkdir -p /srv/proj /srv/origin.git
 echo '# demo' > /srv/proj/README.md
-chown -R tester: /srv/proj
-if [ -e /etc/sudoers ] && ! grep -qE '^[@#]includedir /etc/sudoers.d' /etc/sudoers; then
-  echo '@includedir /etc/sudoers.d' >> /etc/sudoers
-fi
 """
-# Turn /srv/proj into a real repository with its origin once git exists (install.sh installed it).
+# Turn /srv/proj into a real repository with its origin once git exists (install.sh installed it), owned by
+# the orchestrator user that install.sh created.
 MAKE_REPOS = r"""
 set -e
+chown -R orchestrator: /srv/proj
 git init -q --bare /srv/origin.git
-runuser -u tester -- git -C /srv/proj init -q
-runuser -u tester -- git -C /srv/proj remote add origin /srv/origin.git
+runuser -u orchestrator -- git -C /srv/proj init -q
+runuser -u orchestrator -- git -C /srv/proj remote add origin /srv/origin.git
 """
+# An existing admin user is refused as orchestrator.
+ADMIN_USER = "groupadd -f docker && useradd -m -G docker admin1"
 INSTALL_TIMEOUT = 1200
 
 
@@ -130,7 +129,12 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     ok(container, f"runuser -u deploy -- env PATH={SAFE_PATH} ansible-lint --version", timeout=300)
     ok(container, f"runuser -u deploy -- env PATH={SAFE_PATH} ansible-playbook --version")
     assert "agentkit-deploy" in ok(container, "sudo -l -U agentkit-runner")
-    assert "agentkit-runner-exec" in ok(container, "sudo -l -U tester")
+    assert "agentkit-runner-exec" in ok(container, "sudo -l -U orchestrator")
+    # Server preparation done by install.sh: the user, its closed home and the sudoers includedir line.
+    assert "created orchestrator user: orchestrator" in first.stdout
+    assert ok(container, "stat -c %a ~orchestrator").strip() == "750"
+    assert sh(container, "id -nG orchestrator | grep -qwE 'sudo|wheel|adm|docker'").returncode != 0
+    ok(container, "grep -qE '^[@#]includedir /etc/sudoers.d' /etc/sudoers && visudo -c")
 
     ok(container, MAKE_REPOS)
     started = time.monotonic()
@@ -139,4 +143,11 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     assert second.returncode == 0, f"--- stdout\n{second.stdout}\n--- stderr\n{second.stderr}"
     assert "nothing to install" in second.stdout
     assert "will install:" not in second.stdout
+    assert "orchestrator user exists: orchestrator" in second.stdout
     print(f"{container}: first run {first_duration:.0f}s, second run {second_duration:.0f}s")
+
+    ok(container, ADMIN_USER)
+    as_admin = INSTALL.replace("--system", "--system --orchestrator-user admin1")
+    refused = sh(container, as_admin, timeout=INSTALL_TIMEOUT)
+    assert refused.returncode != 0
+    assert "is in an admin group" in refused.stderr
