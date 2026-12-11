@@ -9,7 +9,7 @@ root, so the orchestrator user cannot change it, and readable by the orchestrato
 `agentkit-runner`):
 
 ```bash
-sudo install -o root -g agent -m 0640 /dev/null /etc/agentkit/agent.env
+sudo install -o root -g orchestrator -m 0640 /dev/null /etc/agentkit/agent.env
 sudoedit /etc/agentkit/agent.env
 ```
 
@@ -24,7 +24,7 @@ The variable names come from `gitlab.token_env` and `notifications.discord.*_web
 ### Crontab (`crontab -e` as the orchestrator user)
 
 ```cron
-PATH=/usr/local/bin:/usr/bin:/bin:/home/agent/.local/bin
+PATH=/usr/local/bin:/usr/bin:/bin:/home/orchestrator/.local/bin
 SHELL=/bin/sh
 
 */30 * * * * cd /srv/myapp && . /etc/agentkit/agent.env && flock -n .agents/state/lock agentkit-orchestrate
