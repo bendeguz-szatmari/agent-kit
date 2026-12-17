@@ -3,27 +3,28 @@
 from __future__ import annotations
 
 from agentkit.forge.base import DryRunForge, ForgeApi, ForgeError, ForgeInfo, MergeRequest
+from agentkit.forge.github import GitHubInfo, HttpGitHub
 from agentkit.forge.gitlab import GitLabInfo, HttpGitLab
-from agentkit.profile import Forge, GitLabSection, Profile
+from agentkit.profile import Forge, Profile
 
-
-def _gitlab(profile: Profile) -> GitLabSection:
-    if profile.gitlab is None:  # the profile validator guarantees it for forge: gitlab
-        raise ForgeError("the profile has no gitlab section")
-    return profile.gitlab
+# The profile validator guarantees the section of the profile's forge; these errors only guard the types.
 
 
 def forge_info(profile: Profile) -> ForgeInfo:
-    if profile.forge is Forge.GITLAB:
-        return GitLabInfo(_gitlab(profile))
-    raise ForgeError(f"forge {profile.forge.value} is not supported yet")
+    if profile.forge is Forge.GITHUB and profile.github is not None:
+        return GitHubInfo(profile.github)
+    if profile.forge is Forge.GITLAB and profile.gitlab is not None:
+        return GitLabInfo(profile.gitlab)
+    raise ForgeError(f"the profile has no {profile.forge.value} section")
 
 
 def http_forge(profile: Profile) -> ForgeApi:
     """The REST client for the profile's host; the token comes from the env var the profile names."""
-    if profile.forge is Forge.GITLAB:
-        return HttpGitLab.from_env(_gitlab(profile))
-    raise ForgeError(f"forge {profile.forge.value} is not supported yet")
+    if profile.forge is Forge.GITHUB and profile.github is not None:
+        return HttpGitHub.from_env(profile.github)
+    if profile.forge is Forge.GITLAB and profile.gitlab is not None:
+        return HttpGitLab.from_env(profile.gitlab)
+    raise ForgeError(f"the profile has no {profile.forge.value} section")
 
 
 def dry_run_forge(profile: Profile) -> DryRunForge:

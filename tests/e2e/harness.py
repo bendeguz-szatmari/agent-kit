@@ -78,8 +78,8 @@ def task_md(task_id: str, title: str, status: str = "todo", priority: int = 1, m
     )
 
 
-def profile_dict(vault_password_file: Path, max_open_mrs: int = 3) -> dict[str, Any]:
-    return {
+def profile_dict(vault_password_file: Path, max_open_mrs: int = 3, forge: str = "gitlab") -> dict[str, Any]:
+    raw: dict[str, Any] = {
         "project": {"name": "demo", "description": "Demo project for e2e tests.", "repo_default_branch": "main"},
         "forge": "gitlab",
         "gitlab": {
@@ -134,6 +134,11 @@ def profile_dict(vault_password_file: Path, max_open_mrs: int = 3) -> dict[str, 
         "workflow": {"max_open_mrs": max_open_mrs},
         "notifications": {"channel": "discord", "discord": {"mention_user_id": "123"}},
     }
+    if forge == "github":
+        del raw["gitlab"]
+        raw["forge"] = "github"
+        raw["github"] = {"repository": "group/demo", "bot_username": "demo-agent", "human_reviewer": "alice"}
+    return raw
 
 
 # --- fake GitLab -----------------------------------------------------------------------------------------
@@ -470,10 +475,11 @@ def create_project(
     *,
     max_open_mrs: int = 3,
     vault_index_envs: tuple[str, ...] = ("staging", "production"),
+    forge: str = "gitlab",
 ) -> Project:
     vault_password = tmp / "vault-password"
     vault_password.write_text("dummy-vault-password\n", encoding="utf-8")
-    raw = profile_dict(vault_password, max_open_mrs=max_open_mrs)
+    raw = profile_dict(vault_password, max_open_mrs=max_open_mrs, forge=forge)
     profile = Profile.model_validate(raw)
 
     origin = tmp / "origin.git"
