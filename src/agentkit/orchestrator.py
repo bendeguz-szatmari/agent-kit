@@ -55,7 +55,8 @@ def make_ctx(
     clock = clock or SystemClock()
     runner = runner or SubprocessRunner()
     conn = db.open_db(paths.db if (not dry_run or paths.db.exists()) else Path(":memory:"))
-    push_env = tuple(askpass_env(forge_info(profile).token_env).items())
+    info = forge_info(profile)
+    push_env = tuple(askpass_env(info.token_env, info.git_username).items())
     git = Git(runner, paths.root, push_env=push_env)
     if forge is None:
         forge = dry_run_forge(profile) if dry_run else http_forge(profile)

@@ -306,9 +306,12 @@ def _safe_extract(data: bytes, dest: Path) -> None:
         archive.extractall(dest, filter="data")
 
 
-def askpass_env(token_env: str) -> dict[str, str]:
-    """Env for HTTPS pushes: git asks agentkit-askpass, which prints the token from token_env."""
+def askpass_env(token_env: str, username: str = "oauth2") -> dict[str, str]:
+    """Env for HTTPS pushes: git asks agentkit-askpass, which answers `username` and the token from token_env."""
     askpass = shutil.which(ASKPASS_BIN) or ASKPASS_BIN
-    return {"GIT_ASKPASS": askpass, "AGENTKIT_TOKEN_ENV": token_env, "GIT_TERMINAL_PROMPT": "0"} | (
-        {token_env: os.environ[token_env]} if token_env in os.environ else {}
-    )
+    return {
+        "GIT_ASKPASS": askpass,
+        "AGENTKIT_TOKEN_ENV": token_env,
+        "AGENTKIT_GIT_USERNAME": username,
+        "GIT_TERMINAL_PROMPT": "0",
+    } | ({token_env: os.environ[token_env]} if token_env in os.environ else {})

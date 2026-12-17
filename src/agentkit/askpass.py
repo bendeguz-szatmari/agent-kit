@@ -1,5 +1,6 @@
-"""`agentkit-askpass`: GIT_ASKPASS helper. Prints the GitLab token for HTTPS pushes without putting it
-on a command line or on disk. Username prompts get `oauth2` (accepted by GitLab for tokens)."""
+"""`agentkit-askpass`: GIT_ASKPASS helper. Prints the forge token for HTTPS fetches and pushes without
+putting it on a command line or on disk. Username prompts get AGENTKIT_GIT_USERNAME: `oauth2` for GitLab
+(the default), `x-access-token` for GitHub."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import sys
 def main() -> int:
     prompt = sys.argv[1] if len(sys.argv) > 1 else ""
     if prompt.lower().startswith("username"):
-        print("oauth2")
+        print(os.environ.get("AGENTKIT_GIT_USERNAME") or "oauth2")
         return 0
     token = os.environ.get(os.environ.get("AGENTKIT_TOKEN_ENV", "GITLAB_TOKEN"), "")
     if not token:
