@@ -25,6 +25,18 @@ def test_protected_changes_match_approvals_and_vaults_at_any_depth() -> None:
     ]
 
 
+def test_protected_changes_match_github_actions_workflows_and_actions() -> None:
+    paths = [
+        ".github/workflows/ci.yml",
+        ".github/actions/setup/action.yml",
+        ".github/CODEOWNERS",
+        ".github/dependabot.yml",
+        "docs/.github/workflows/example.yml",
+    ]
+
+    assert protected_changes(paths) == [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]
+
+
 def test_build_config_changes_match_common_names_and_extra_paths() -> None:
     # Arrange
     paths = [
