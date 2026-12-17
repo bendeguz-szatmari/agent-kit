@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 import yaml
 
 from agentkit.paths import ProjectPaths
-from agentkit.profile import Offering, ProfileError, find_todos, parse_profile, validate_project
+from agentkit.profile import Forge, Offering, ProfileError, find_todos, parse_profile, validate_project
 
 VALID_TASK = "---\nid: T-0001\ntitle: First\nstatus: todo\npriority: 1\n---\nBody\n"
 
@@ -23,7 +24,8 @@ def _problems(raw: dict[str, Any]) -> list[str]:
 def test_valid_profile_parses(profile_raw: dict[str, Any]) -> None:
     profile = parse_profile(profile_raw)
 
-    assert profile.gitlab.offering is Offering.COM
+    assert profile.forge is Forge.GITLAB
+    assert profile.gitlab is not None and profile.gitlab.offering is Offering.COM
     assert profile.default_branch == "main"
     assert profile.command("lint") == "uv run ruff check"
 
@@ -69,7 +71,8 @@ def test_bot_user_without_bot_username_is_rejected(profile_raw: dict[str, Any]) 
 def test_gitlab_com_free_with_bot_user_parses(profile_raw: dict[str, Any]) -> None:
     profile_raw["gitlab"].update(tier="free", auth_mode="bot_user", bot_username="agent-bot")
 
-    assert parse_profile(profile_raw).gitlab.bot_username == "agent-bot"
+    gitlab = parse_profile(profile_raw).gitlab
+    assert gitlab is not None and gitlab.bot_username == "agent-bot"
 
 
 def test_self_managed_with_http_and_ca_cert_is_accepted(profile_raw: dict[str, Any]) -> None:
@@ -79,6 +82,7 @@ def test_self_managed_with_http_and_ca_cert_is_accepted(profile_raw: dict[str, A
 
     profile = parse_profile(profile_raw)
 
+    assert profile.gitlab is not None
     assert profile.gitlab.api_protocol == "http"
     assert profile.gitlab.ca_cert == "/etc/ca.pem"
 
@@ -139,3 +143,65 @@ def test_validate_project_reports_missing_profile(tmp_path: Path) -> None:
     _, problems = validate_project(paths)
 
     assert any(p.startswith("profile: ") and "file not found" in p for p in problems)
+
+
+GITHUB = {"repository": "acme/shop", "bot_username": "acme-agent", "human_reviewer": "alice"}
+
+
+def _github(profile_raw: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    del profile_raw["gitlab"]
+    return {**profile_raw, "forge": "github", "github": {**GITHUB, **overrides}}
+
+
+def test_forge_must_be_named(profile_raw: dict[str, Any]) -> None:
+    del profile_raw["forge"]
+
+    assert _problems(profile_raw) == ["forge: required since GitHub support; add `forge: gitlab` to the profile"]
+
+
+def test_forge_must_be_gitlab_or_github(profile_raw: dict[str, Any]) -> None:
+    profile_raw["forge"] = "bitbucket"
+
+    assert any(p.startswith("forge:") for p in _problems(profile_raw))
+
+
+def test_github_profile_parses_with_defaults(profile_raw: dict[str, Any]) -> None:
+    profile = parse_profile(_github(profile_raw))
+
+    assert profile.forge is Forge.GITHUB
+    assert profile.gitlab is None
+    assert profile.github is not None
+    assert (profile.github.host, profile.github.token_env) == ("github.com", "GITHUB_TOKEN")
+
+
+def test_forge_section_must_match(profile_raw: dict[str, Any]) -> None:
+    profile_raw["forge"] = "github"
+
+    assert any("the github section is required" in p for p in _problems(profile_raw))
+
+
+def test_section_of_the_other_forge_is_rejected(profile_raw: dict[str, Any]) -> None:
+    raw = _github(copy.deepcopy(profile_raw))
+    raw["gitlab"] = profile_raw["gitlab"]
+
+    assert any("forge is github: remove the gitlab section" in p for p in _problems(raw))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"repository": "shop"}, "repository must be owner/name"),
+        ({"repository": "acme/shop/x"}, "repository must be owner/name"),
+        ({"host": "https://github.com"}, "host must be a host name"),
+        ({"ca_cert": "/etc/ca.pem"}, "ca_cert is for GitHub Enterprise Server only"),
+        ({"bot_username": "Alice"}, "bot_username must be a dedicated agent account"),
+    ],
+)
+def test_github_section_rules(profile_raw: dict[str, Any], overrides: dict[str, Any], message: str) -> None:
+    assert any(message in p for p in _problems(_github(profile_raw, **overrides)))
+
+
+def test_github_enterprise_server_accepts_ca_cert(profile_raw: dict[str, Any]) -> None:
+    profile = parse_profile(_github(profile_raw, host="github.example.com", ca_cert="/etc/ca.pem"))
+
+    assert profile.github is not None and profile.github.ca_cert == "/etc/ca.pem"

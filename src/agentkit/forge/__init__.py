@@ -4,16 +4,26 @@ from __future__ import annotations
 
 from agentkit.forge.base import DryRunForge, ForgeApi, ForgeError, ForgeInfo, MergeRequest
 from agentkit.forge.gitlab import GitLabInfo, HttpGitLab
-from agentkit.profile import Profile
+from agentkit.profile import Forge, GitLabSection, Profile
+
+
+def _gitlab(profile: Profile) -> GitLabSection:
+    if profile.gitlab is None:  # the profile validator guarantees it for forge: gitlab
+        raise ForgeError("the profile has no gitlab section")
+    return profile.gitlab
 
 
 def forge_info(profile: Profile) -> ForgeInfo:
-    return GitLabInfo(profile.gitlab)
+    if profile.forge is Forge.GITLAB:
+        return GitLabInfo(_gitlab(profile))
+    raise ForgeError(f"forge {profile.forge.value} is not supported yet")
 
 
 def http_forge(profile: Profile) -> ForgeApi:
     """The REST client for the profile's host; the token comes from the env var the profile names."""
-    return HttpGitLab.from_env(profile.gitlab)
+    if profile.forge is Forge.GITLAB:
+        return HttpGitLab.from_env(_gitlab(profile))
+    raise ForgeError(f"forge {profile.forge.value} is not supported yet")
 
 
 def dry_run_forge(profile: Profile) -> DryRunForge:

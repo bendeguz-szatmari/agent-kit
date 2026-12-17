@@ -9,6 +9,7 @@ import pytest
 
 VALID_PROFILE: dict[str, Any] = {
     "project": {"name": "demo", "description": "Demo project"},
+    "forge": "gitlab",
     "gitlab": {
         "offering": "gitlab.com",
         "host": "gitlab.com",

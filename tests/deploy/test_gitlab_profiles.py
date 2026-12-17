@@ -144,6 +144,7 @@ def test_http_client_uses_api_base_token_header_and_ca(
     make_profile_data: Callable[..., dict[str, Any]], gitlab: dict[str, Any], api: str, identity: str
 ) -> None:
     section = parse_profile(make_profile_data(gitlab=gitlab)).gitlab
+    assert section is not None
     client_owner = HttpGitLab(section=section, token="glpat-test")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)  # httpx >= 0.28 deprecates verify=<path str>

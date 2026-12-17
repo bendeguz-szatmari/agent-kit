@@ -81,6 +81,7 @@ def task_md(task_id: str, title: str, status: str = "todo", priority: int = 1, m
 def profile_dict(vault_password_file: Path, max_open_mrs: int = 3) -> dict[str, Any]:
     return {
         "project": {"name": "demo", "description": "Demo project for e2e tests.", "repo_default_branch": "main"},
+        "forge": "gitlab",
         "gitlab": {
             "offering": "self-managed",
             "host": "gitlab.example.com",
