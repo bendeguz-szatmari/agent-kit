@@ -1,4 +1,4 @@
-"""GitLab REST wrapper (MRs, notes, commit statuses, tags, releases) and the offering/tier matrix."""
+"""GitLab: REST client (MRs, notes, commit statuses, releases), links and the offering/tier matrix."""
 
 from __future__ import annotations
 
@@ -7,18 +7,18 @@ import os
 import ssl
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from agentkit.forge.base import STATUS_STATES, ForgeError, MergeRequest
 from agentkit.profile import AuthMode, GitLabSection, Offering, Tier
 
 log = logging.getLogger(__name__)
 
 HTTP_TIMEOUT_SECONDS = 30
 STATUS_TEXT_MAX = 255
-STATUS_STATES = ("pending", "running", "success", "failed", "canceled", "skipped")
 CONFLICT_RETRIES = 3
 
 
@@ -73,55 +73,50 @@ def web_base(section: GitLabSection) -> str:
     return api_base(section).removesuffix("/api/v4")
 
 
-def project_web_url(section: GitLabSection) -> str:
-    return f"{web_base(section)}/{section.project_path}"
-
-
-def file_web_url(section: GitLabSection, ref: str, path: str) -> str:
-    return f"{project_web_url(section)}/-/blob/{ref}/{path}"
-
-
-def branch_web_url(section: GitLabSection, branch: str) -> str:
-    return f"{project_web_url(section)}/-/tree/{branch}"
-
-
-# --- API interface -------------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
-class MergeRequest:
-    iid: int
-    web_url: str
-    state: str  # opened | closed | merged | locked
-    source_branch: str = ""
-    merge_commit_sha: str = ""
+class GitLabInfo:
+    section: GitLabSection
+    name: str = "GitLab"
+    mr_term: str = "MR"
+    git_username: str = "oauth2"  # GitLab accepts any username with a token; oauth2 is the documented one
+
+    @property
+    def token_env(self) -> str:
+        return self.section.token_env
+
+    @property
+    def human_reviewer(self) -> str:
+        return self.section.human_reviewer
+
+    def mr_ref(self, iid: int) -> str:
+        return f"!{iid}"
+
+    def api_url(self) -> str:
+        return api_base(self.section)
+
+    def project_url(self) -> str:
+        return f"{web_base(self.section)}/{self.section.project_path}"
+
+    def file_url(self, ref: str, path: str) -> str:
+        return f"{self.project_url()}/-/blob/{ref}/{path}"
+
+    def branch_url(self, branch: str) -> str:
+        return f"{self.project_url()}/-/tree/{branch}"
+
+    def describe(self) -> str:
+        identity = self.section.auth_mode.value + (
+            f" ({self.section.bot_username})" if self.section.bot_username else ""
+        )
+        return f"GitLab API {self.api_url()} project={self.section.project_path}; agent identity {identity}"
 
 
-class GitLabError(RuntimeError):
-    def __init__(self, message: str, status: int = 0) -> None:
-        super().__init__(message)
-        self.status = status
-
-
-class GitLabApi(Protocol):
-    def version(self) -> dict[str, Any]: ...
-    def user_id(self, username: str) -> int | None: ...
-    def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest: ...
-    def get_mr(self, iid: int) -> MergeRequest: ...
-    def find_open_mr(self, source: str) -> MergeRequest | None: ...
-    def close_mr(self, iid: int) -> None: ...
-    def comment_mr(self, iid: int, body: str) -> None: ...
-    def set_status(
-        self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
-    ) -> None: ...
-    def create_tag(self, tag: str, ref: str, message: str) -> None: ...
-    def create_release(self, tag: str, name: str, description: str) -> None: ...
-    def add_release_link(self, tag: str, name: str, url: str) -> None: ...
-    def update_release(self, tag: str, description: str) -> None: ...
+# --- REST client ------------------------------------------------------------------------------------
 
 
 @dataclass
 class HttpGitLab:
+    """GitLab REST API v4; satisfies ForgeApi."""
+
     section: GitLabSection
     token: str
     timeout: float = HTTP_TIMEOUT_SECONDS
@@ -132,7 +127,7 @@ class HttpGitLab:
         env_name = token_env or section.token_env
         token = os.environ.get(env_name, "")
         if not token:
-            raise GitLabError(f"GitLab token env var {env_name} is not set")
+            raise ForgeError(f"GitLab token env var {env_name} is not set")
         return cls(section=section, token=token)
 
     @property
@@ -158,21 +153,17 @@ class HttpGitLab:
             try:
                 response = self.client.request(method, path, **kwargs)
             except httpx.HTTPError as exc:
-                raise GitLabError(f"{method} {path}: {type(exc).__name__}: {exc}") from exc
+                raise ForgeError(f"GitLab {method} {path}: {type(exc).__name__}: {exc}") from exc
             if response.status_code in (409, 429) and attempt < CONFLICT_RETRIES:
                 time.sleep(float(response.headers.get("Retry-After", attempt)))
                 continue
             if not response.is_success:
-                raise GitLabError(
-                    f"{method} {path}: HTTP {response.status_code}: {response.text[:300]}",
+                raise ForgeError(
+                    f"GitLab {method} {path}: HTTP {response.status_code}: {response.text[:300]}",
                     response.status_code,
                 )
             return response.json() if response.content else None
-        raise GitLabError(f"{method} {path}: retries exhausted")
-
-    def version(self) -> dict[str, Any]:
-        result: dict[str, Any] = self._request("GET", "/version")
-        return result
+        raise ForgeError(f"GitLab {method} {path}: retries exhausted")
 
     def user_id(self, username: str) -> int | None:
         users = self._request("GET", "/users", params={"username": username})
@@ -218,11 +209,6 @@ class HttpGitLab:
             body["target_url"] = target_url[:STATUS_TEXT_MAX]
         self._request("POST", f"{self._project}/statuses/{sha}", json=body)
 
-    def create_tag(self, tag: str, ref: str, message: str) -> None:
-        self._request(
-            "POST", f"{self._project}/repository/tags", json={"tag_name": tag, "ref": ref, "message": message}
-        )
-
     def create_release(self, tag: str, name: str, description: str) -> None:
         self._request(
             "POST",
@@ -233,13 +219,6 @@ class HttpGitLab:
     def update_release(self, tag: str, description: str) -> None:
         self._request("PUT", f"{self._project}/releases/{quote(tag, safe='')}", json={"description": description})
 
-    def add_release_link(self, tag: str, name: str, url: str) -> None:
-        self._request(
-            "POST",
-            f"{self._project}/releases/{quote(tag, safe='')}/assets/links",
-            json={"name": name, "url": url, "link_type": "runbook"},
-        )
-
 
 def _mr(data: dict[str, Any]) -> MergeRequest:
     return MergeRequest(
@@ -249,58 +228,3 @@ def _mr(data: dict[str, Any]) -> MergeRequest:
         source_branch=str(data.get("source_branch", "")),
         merge_commit_sha=str(data.get("merge_commit_sha") or data.get("squash_commit_sha") or ""),
     )
-
-
-@dataclass
-class DryRunGitLab:
-    """Logs what would be called; used by --dry-run so no API traffic happens."""
-
-    section: GitLabSection
-    calls: list[str] = field(default_factory=list)
-
-    def _note(self, text: str) -> None:
-        self.calls.append(text)
-        log.info("dry-run gitlab: %s %s", api_base(self.section), text)
-
-    def version(self) -> dict[str, Any]:
-        self._note("GET /version")
-        return {"version": "dry-run"}
-
-    def user_id(self, username: str) -> int | None:
-        self._note(f"GET /users?username={username}")
-        return 0
-
-    def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest:
-        self._note(f"POST merge_requests {source}->{target} reviewer={reviewer}")
-        return MergeRequest(0, "", "opened", source)
-
-    def get_mr(self, iid: int) -> MergeRequest:
-        self._note(f"GET merge_requests/{iid}")
-        return MergeRequest(iid, "", "opened")
-
-    def find_open_mr(self, source: str) -> MergeRequest | None:
-        self._note(f"GET merge_requests?source_branch={source}")
-        return None
-
-    def close_mr(self, iid: int) -> None:
-        self._note(f"PUT merge_requests/{iid} close")
-
-    def comment_mr(self, iid: int, body: str) -> None:
-        self._note(f"POST merge_requests/{iid}/notes")
-
-    def set_status(
-        self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
-    ) -> None:
-        self._note(f"POST statuses/{sha} {state} {name}")
-
-    def create_tag(self, tag: str, ref: str, message: str) -> None:
-        self._note(f"POST repository/tags {tag}@{ref}")
-
-    def create_release(self, tag: str, name: str, description: str) -> None:
-        self._note(f"POST releases {tag}")
-
-    def update_release(self, tag: str, description: str) -> None:
-        self._note(f"PUT releases/{tag}")
-
-    def add_release_link(self, tag: str, name: str, url: str) -> None:
-        self._note(f"POST releases/{tag}/assets/links {name}")

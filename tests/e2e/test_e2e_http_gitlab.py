@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.gitlab import HttpGitLab
+from agentkit.forge.gitlab import HttpGitLab
 from agentkit.profile import GitLabSection
 
 pytestmark = pytest.mark.e2e

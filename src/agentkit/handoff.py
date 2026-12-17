@@ -10,7 +10,7 @@ from agentkit import db
 from agentkit.approvals import CommitIdentity
 from agentkit.backlog import Task
 from agentkit.context import Ctx
-from agentkit.gitlab import GitLabError, branch_web_url, file_web_url
+from agentkit.forge import ForgeError
 from agentkit.notify import Message
 
 log = logging.getLogger(__name__)
@@ -51,11 +51,9 @@ def hand_off(ctx: Ctx, row: db.TaskRow, task: Task | None, handoff: Handoff) -> 
         blocked_file_sha=file_sha,
         blocked_from_step=row.step if row.step not in ("needs_human", "blocked") else row.blocked_from_step,
     )
-    section = ctx.profile.gitlab
-    link = row.mr_url or (branch_web_url(section, row.branch) if row.branch else "")
-    backlog_link = (
-        file_web_url(section, ctx.profile.default_branch, f"backlog/{backlog_file}") if backlog_file else ""
-    )
+    info = ctx.forge_info
+    link = row.mr_url or (info.branch_url(row.branch) if row.branch else "")
+    backlog_link = info.file_url(ctx.profile.default_branch, f"backlog/{backlog_file}") if backlog_file else ""
     title = f"{row.id} {task.title if task else row.title}: {handoff.event.replace('_', ' ')}"
     fields = (
         ("Stopped at", handoff.step),
@@ -69,13 +67,13 @@ def hand_off(ctx: Ctx, row: db.TaskRow, task: Task | None, handoff: Handoff) -> 
     )
     if row.mr_iid:
         body = (
-            f"@{section.human_reviewer} agent-kit stopped this task at **{handoff.step}**.\n\n"
+            f"@{info.human_reviewer} agent-kit stopped this task at **{handoff.step}**.\n\n"
             f"**Reason:** {handoff.reason}\n\n**QA round:** {row.qa_round}\n\n**Action needed:** {handoff.action}"
         )
         try:
-            ctx.gitlab.comment_mr(row.mr_iid, body)
-        except GitLabError as exc:
-            log.warning("could not comment on MR !%s: %s", row.mr_iid, exc)
+            ctx.forge.comment_mr(row.mr_iid, body)
+        except ForgeError as exc:
+            log.warning("could not comment on %s: %s", info.mr_ref(row.mr_iid), exc)
     return updated
 
 

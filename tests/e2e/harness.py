@@ -20,7 +20,7 @@ from agentkit.backlog import Status, with_status
 from agentkit.context import Ctx
 from agentkit.deploy import DeployError, session
 from agentkit.deploystate import dev_config
-from agentkit.gitlab import MergeRequest
+from agentkit.forge import MergeRequest
 from agentkit.notify import Delivery, RecordingChannel
 from agentkit.orchestrator import make_ctx, run_once
 from agentkit.paths import ProjectPaths
@@ -148,8 +148,8 @@ class StatusCall:
 
 
 @dataclass
-class FakeGitLab:
-    """Satisfies the GitLabApi protocol in memory and records every call."""
+class FakeForge:
+    """Satisfies the ForgeApi protocol in memory and records every call."""
 
     mrs: dict[int, MergeRequest] = field(default_factory=dict)
     created: list[dict[str, str]] = field(default_factory=list)
@@ -158,12 +158,6 @@ class FakeGitLab:
     closed: list[int] = field(default_factory=list)
     releases: list[tuple[str, str, str]] = field(default_factory=list)
     release_updates: list[tuple[str, str]] = field(default_factory=list)
-
-    def version(self) -> dict[str, Any]:
-        return {"version": "17.0.0"}
-
-    def user_id(self, username: str) -> int | None:
-        return 42 if username == "alice" else None
 
     def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest:
         iid = len(self.mrs) + 1
@@ -192,14 +186,8 @@ class FakeGitLab:
     ) -> None:
         self.statuses.append(StatusCall(sha, state, name, description, ref))
 
-    def create_tag(self, tag: str, ref: str, message: str) -> None:
-        raise AssertionError("the orchestrator must never create tags itself")
-
     def create_release(self, tag: str, name: str, description: str) -> None:
         self.releases.append((tag, name, description))
-
-    def add_release_link(self, tag: str, name: str, url: str) -> None:
-        return None
 
     def update_release(self, tag: str, description: str) -> None:
         self.release_updates.append((tag, description))
@@ -390,7 +378,7 @@ class Project:
     origin: Path
     human: Path
     profile: Profile
-    gitlab: FakeGitLab = field(default_factory=FakeGitLab)
+    forge: FakeForge = field(default_factory=FakeForge)
     agents: StubAgents = field(default_factory=StubAgents)
     channel: RecordingChannel = field(default_factory=RecordingChannel)
     runner: SubprocessRunner = field(default_factory=SubprocessRunner)
@@ -413,7 +401,7 @@ class Project:
             self.paths,
             self.profile,
             runner=self.runner,
-            gitlab=self.gitlab,
+            forge=self.forge,
             transport=self.transport,
             channel=self.channel,
         )

@@ -55,7 +55,7 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..
         real_make_ctx = cli.make_ctx
 
         def make_ctx(paths: Any, profile: Any, **kw: Any) -> Any:
-            kw["gitlab"] = project.gitlab
+            kw["forge"] = project.forge
             return real_make_ctx(
                 paths, profile, **kw, runner=project.runner, transport=project.transport, channel=project.channel
             )

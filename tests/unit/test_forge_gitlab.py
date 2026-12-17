@@ -1,10 +1,10 @@
-"""Tests for agentkit.gitlab pure helpers (matrix, URLs)."""
+"""Tests for agentkit.forge.gitlab pure helpers (matrix, URLs, links)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from agentkit.gitlab import api_base, matrix
+from agentkit.forge.gitlab import GitLabInfo, api_base, matrix
 from agentkit.profile import AuthMode, GitLabSection, Offering, Tier
 
 
@@ -50,3 +50,16 @@ def test_api_base_for_self_managed_http_host() -> None:
     result = api_base(section(offering="self-managed", host="git.lan:8080", api_protocol="http"))
 
     assert result == "http://git.lan:8080/api/v4"
+
+
+def test_gitlab_info_links_and_wording() -> None:
+    info = GitLabInfo(section(offering="self-managed", host="git.lan", project_path="group/sub/demo"))
+
+    assert info.project_url() == "https://git.lan/group/sub/demo"
+    assert (
+        info.file_url("main", "backlog/T-0001.md")
+        == "https://git.lan/group/sub/demo/-/blob/main/backlog/T-0001.md"
+    )
+    assert info.branch_url("feat/T-0001") == "https://git.lan/group/sub/demo/-/tree/feat/T-0001"
+    assert (info.mr_term, info.mr_ref(12), info.git_username) == ("MR", "!12", "oauth2")
+    assert (info.token_env, info.human_reviewer) == ("GITLAB_TOKEN", "alice")

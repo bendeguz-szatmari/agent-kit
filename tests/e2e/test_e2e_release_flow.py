@@ -38,17 +38,17 @@ def _drive_to_tagged(project: Project) -> str:
     assert project.run() == 0
     rel = project.release(VERSION)
     assert rel.step == "release_mr_open"
-    (created,) = project.gitlab.created
+    (created,) = project.forge.created
     assert created["source"] == f"release/{VERSION}"
     assert created["reviewer"] == "alice"
     assert "Release 1.0.0 notes" in created["description"]
     release_head = project.origin_sha(f"refs/heads/release/{VERSION}")
     assert git("show", "-s", "--format=%ae", release_head, cwd=project.origin) == AGENT_EMAIL
-    assert [(s.sha, s.state, s.name) for s in project.gitlab.statuses] == [(release_head, "success", STATUS_NAME)]
+    assert [(s.sha, s.state, s.name) for s in project.forge.statuses] == [(release_head, "success", STATUS_NAME)]
 
     # the human merges the release MR; run 2 → awaiting_tag (+ notification)
     merge_sha = project.merge_into_main(f"release/{VERSION}")
-    project.gitlab.set_state(rel.mr_iid or 0, "merged", merge_sha)
+    project.forge.set_state(rel.mr_iid or 0, "merged", merge_sha)
     assert project.run() == 0
     assert project.release(VERSION).step == "awaiting_tag"
     assert project.sent("create the tag")
@@ -60,7 +60,7 @@ def _drive_to_tagged(project: Project) -> str:
     assert git("for-each-ref", "--format=%(taggeremail)", f"refs/tags/{TAG}", cwd=project.origin) == (
         "<human@example.com>"
     )
-    assert project.gitlab.releases == [(TAG, f"Release {VERSION}", "Release 1.0.0 notes\n")]
+    assert project.forge.releases == [(TAG, f"Release {VERSION}", "Release 1.0.0 notes\n")]
     return merge_sha
 
 
@@ -73,13 +73,13 @@ def test_release_flow_same_artifact_on_staging_and_production(
     project.agents.deploy_hook = real_deploy_for(project.root)
     tag_sha = _drive_to_tagged(project)
     _record_provisioned(project, "staging", "production")
-    statuses_before = len(project.gitlab.statuses)
+    statuses_before = len(project.forge.statuses)
 
     # Act: run 3 → gate on tag → build → staging deploy → awaiting production approval
     assert project.run() == 0
 
     # Assert: gate on the tag reported to GitLab, artifact built, staging deployed
-    tag_statuses = [(s.sha, s.state) for s in project.gitlab.statuses[statuses_before:]]
+    tag_statuses = [(s.sha, s.state) for s in project.forge.statuses[statuses_before:]]
     assert tag_statuses == [(tag_sha, "running"), (tag_sha, "success")]
     rel = project.release(VERSION)
     assert rel.step == "awaiting_production"
@@ -126,7 +126,7 @@ def test_release_flow_same_artifact_on_staging_and_production(
     assert {d.manifest_sha256 for d in runs} == {rel.artifact_manifest_sha256}
     deployed = project.tmp / "dummy-target" / "current"
     assert (deployed / "web" / "VERSION").read_text(encoding="utf-8") == "1.0.0\n"
-    assert [tag for tag, _ in project.gitlab.release_updates] == [TAG, TAG]  # deploy reports attached
+    assert [tag for tag, _ in project.forge.release_updates] == [TAG, TAG]  # deploy reports attached
 
 
 def test_release_held_at_built_when_secret_missing(make_project: Callable[..., Project]) -> None:

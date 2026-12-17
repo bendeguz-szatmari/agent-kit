@@ -11,8 +11,8 @@ from agentkit.approvals import approval_path, check_approval
 from agentkit.backlog import Task, milestone_complete, milestone_key, milestones
 from agentkit.build import Builder, BuildError, tag_for
 from agentkit.context import Ctx
+from agentkit.forge import ForgeError
 from agentkit.gate import status_text
-from agentkit.gitlab import GitLabError
 from agentkit.mrdesc import release_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision, Mode
@@ -125,17 +125,17 @@ def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, tas
         )
         return
     ctx.git.push_branch(branch)
-    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate.summary), ref=branch)
+    ctx.forge.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate.summary), ref=branch)
     notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/release-notes.md")
     description = release_mr_description(
         notes, version, task_ids, build_config_paths(ctx, changed), _checklist_markdown(ctx, milestone)
     )
-    mr = ctx.gitlab.find_open_mr(branch) or ctx.gitlab.create_mr(
+    mr = ctx.forge.find_open_mr(branch) or ctx.forge.create_mr(
         branch,
         ctx.profile.default_branch,
         f"Release {version}",
         description,
-        ctx.profile.gitlab.human_reviewer,
+        ctx.forge_info.human_reviewer,
     )
     now = ctx.now()
     db.save_release(
@@ -188,7 +188,7 @@ def advance_release(ctx: Ctx, decision: Decision, rel: db.ReleaseRow) -> db.Rele
 def on_mr_open(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
     if rel.mr_iid is None:
         return rel
-    mr = ctx.gitlab.get_mr(rel.mr_iid)
+    mr = ctx.forge.get_mr(rel.mr_iid)
     if mr.state == "merged":
         updated = db.update_release(ctx.conn, rel, ctx.now(), step="awaiting_tag")
         ctx.git.worktree_remove(ctx.worktree(f"release-{rel.version}"))  # legacy worktree, if any
@@ -198,7 +198,7 @@ def on_mr_open(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
             "needs_human",
             updated,
             f"Release {rel.version}: create the tag",
-            f"The release MR is merged. Run `agentctl release tag {rel.version}`.",
+            f"The release {ctx.forge_info.mr_term} is merged. Run `agentctl release tag {rel.version}`.",
             "awaiting_tag",
         )
         return updated
@@ -209,8 +209,8 @@ def on_mr_open(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
             ctx,
             "needs_human",
             rel,
-            f"Release {rel.version}: MR closed",
-            "Release MR closed without merge.",
+            f"Release {rel.version}: {ctx.forge_info.mr_term} closed",
+            f"Release {ctx.forge_info.mr_term} closed without merge.",
             "release_mr_open",
         )
     return rel
@@ -293,8 +293,8 @@ def _attach_report(ctx: Ctx, rel: db.ReleaseRow, environment: str, report: Path)
         return
     text = report.read_text(encoding="utf-8")[:20000]
     try:
-        ctx.gitlab.update_release(tag_for(rel.version), f"## Deploy report: {environment}\n\n{text}")
-    except GitLabError as exc:
+        ctx.forge.update_release(tag_for(rel.version), f"## Deploy report: {environment}\n\n{text}")
+    except ForgeError as exc:
         log.warning("could not attach deploy report: %s", exc)
 
 

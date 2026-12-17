@@ -34,7 +34,7 @@ def test_wip_limit_stops_new_work_and_notifies_once(make_project: Callable[..., 
     assert "1 agent MRs await review" in wip[0].payload["embeds"][0]["description"]
 
     # Act: the MR is merged → the limit frees up and T-0002 starts
-    project.gitlab.set_state(1, "merged", project.merge_into_main("feat/T-0001"))
+    project.forge.set_state(1, "merged", project.merge_into_main("feat/T-0001"))
     assert project.run() == 0
     assert project.task("T-0002").step == "review"
 
@@ -52,7 +52,7 @@ def _open_mr_then_conflicting_main(make_project: Callable[..., Project]) -> tupl
 def test_rebase_conflict_resolved_by_developer(make_project: Callable[..., Project]) -> None:
     # Arrange
     project, old_head = _open_mr_then_conflicting_main(make_project)
-    statuses_before = len(project.gitlab.statuses)
+    statuses_before = len(project.forge.statuses)
 
     # Act
     assert project.run() == 0
@@ -68,12 +68,12 @@ def test_rebase_conflict_resolved_by_developer(make_project: Callable[..., Proje
     lease = f"--force-with-lease=refs/heads/feat/T-0001:{old_head}"
     pushes = [argv for argv in project.runner.executed if "push" in argv and lease in argv]
     assert len(pushes) == 1
-    new_statuses = project.gitlab.statuses[statuses_before:]
+    new_statuses = project.forge.statuses[statuses_before:]
     assert [(s.sha, s.state, s.name) for s in new_statuses] == [(new_head, "success", STATUS_NAME)]
     row = project.task("T-0001")
     assert row.step == "review"
     assert row.head_sha == new_head
-    assert project.gitlab.comments == []
+    assert project.forge.comments == []
 
 
 def test_rebase_conflict_unresolved_needs_human_with_mr_comment(make_project: Callable[..., Project]) -> None:
@@ -89,7 +89,7 @@ def test_rebase_conflict_unresolved_needs_human_with_mr_comment(make_project: Ca
     assert row.step == "needs_human"
     assert row.blocked_from_step == "review"
     assert project.origin_sha("refs/heads/feat/T-0001") == old_head
-    ((iid, body),) = project.gitlab.comments
+    ((iid, body),) = project.forge.comments
     assert iid == row.mr_iid
     assert body.startswith("@alice ")
     assert "rebase" in body

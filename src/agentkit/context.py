@@ -8,8 +8,8 @@ from pathlib import Path
 
 from agentkit.backlog import Task, parse_backlog
 from agentkit.clock import Clock, iso
+from agentkit.forge import ForgeApi, ForgeInfo, forge_info
 from agentkit.gate import Gate
-from agentkit.gitlab import GitLabApi
 from agentkit.gitops import Git, Identity
 from agentkit.notify import Notifier
 from agentkit.paths import ProjectPaths
@@ -25,7 +25,7 @@ class Ctx:
     paths: ProjectPaths
     conn: sqlite3.Connection
     git: Git
-    gitlab: GitLabApi
+    forge: ForgeApi
     runner: Runner
     clock: Clock
     notifier: Notifier
@@ -36,6 +36,10 @@ class Ctx:
     @property
     def identity(self) -> Identity:
         return Identity(self.profile.git.agent_name, self.profile.git.agent_email)
+
+    @property
+    def forge_info(self) -> ForgeInfo:
+        return forge_info(self.profile)
 
     @property
     def default_ref(self) -> str:
@@ -57,7 +61,7 @@ class Ctx:
             conn=self.conn,
             clock=self.clock,
             log_dir=self.paths.logs,
-            gitlab=None if self.dry_run else self.gitlab,
+            forge=None if self.dry_run else self.forge,
             infra_check_bin=self.infra_check_bin,
         )
 

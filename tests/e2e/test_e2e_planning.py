@@ -70,7 +70,7 @@ def test_report_after_merge_shows_done_task_with_qa_results_and_staging_checklis
     assert project.run() == 0
     assert project.task("T-0001").step == "review"
     merge_sha = project.merge_into_main("feat/T-0001")
-    project.gitlab.set_state(1, "merged", merge_sha)
+    project.forge.set_state(1, "merged", merge_sha)
     assert project.run() == 0
     assert project.task("T-0001").step == "merged"
     out = tmp_path / "report.md"
@@ -91,8 +91,8 @@ def test_report_after_merge_shows_done_task_with_qa_results_and_staging_checklis
     assert "- [ ] AC-1: app.txt mentions the task" in checklist
     # the milestone is complete, so the release MR was opened and carries the same checklist
     assert f"- Release {VERSION}: release_mr_open" in text
-    release_mr = project.gitlab.mr_for(f"release/{VERSION}")
-    description = next(c["description"] for c in project.gitlab.created if c["source"] == release_mr.source_branch)
+    release_mr = project.forge.mr_for(f"release/{VERSION}")
+    description = next(c["description"] for c in project.forge.created if c["source"] == release_mr.source_branch)
     assert "## Check on staging before approving production" in description
     assert "- [ ] AC-1: app.txt mentions the task" in description
 
