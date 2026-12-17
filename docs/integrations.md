@@ -1,4 +1,6 @@
-# GitLab, Discord and rate limits
+# Git hosts, Discord and rate limits
+
+The profile names the host with `forge: gitlab` or `forge: github` and has only that host's section.
 
 ## GitLab offering and tier matrix
 
@@ -25,7 +27,46 @@
 - **Merge request pipelines take precedence** over branch and external pipelines. If a `.gitlab-ci.yml`
   still creates MR pipelines, their result decides instead of the gate.
 
-Confirm this behavior on your instance (step 6 of [`/configure-project`](configure.md#configure-project)) before you enable the check.
+Confirm this behavior on your instance (step 6A of [`/configure-project`](configure.md#configure-project)) before you enable the check.
+
+## GitHub
+
+| Topic | github.com | GitHub Enterprise Server |
+|---|---|---|
+| Agent identity | a dedicated account (`bot_username`) with the **Write** role, never your own | same |
+| Token, repository of an organization | fine-grained: this repository only; Contents, Pull requests and Commit statuses read and write; expiry date | same |
+| Token, repository of a personal account | classic, `repo` scope only (a collaborator's fine-grained token cannot reach it); expiry date | same |
+| API | `https://api.github.com` | `https://<host>/api/v3` |
+| TLS | public CA | may need `github.ca_cert` |
+
+- **Never grant Workflows** (fine-grained) or **`workflow`** (classic). GitHub runs the workflows of a pushed
+  branch, with the repository's secrets, before anyone reviews them. Without the permission GitHub refuses
+  any push that adds or changes a workflow file. agent-kit also never pushes an agent branch that touches
+  `.github/workflows/` or `.github/actions/`; the task goes to `needs_human`.
+- **How pushes authenticate:** the same `agentkit-askpass` as on GitLab, with the username
+  `x-access-token`.
+- **The gate status** is a commit status whose context is `gate.status_name`. GitHub has no `running`
+  state, so a running gate shows as pending; descriptions are cut to 140 characters.
+- **Reviewer:** each new pull request requests a review from `human_reviewer`. If GitHub refuses (the
+  reviewer is not a collaborator), the refusal is logged and the pull request stays open. The agent
+  account must not be `human_reviewer`, because GitHub can't request a review from a pull request's
+  author.
+- **Rate limits:** a call that hits a rate limit is retried after the wait GitHub asks for, up to 60
+  seconds and three attempts. A longer wait fails the call, and the next run tries again.
+- **The kit doesn't depend on `gh`,** and agents may not call it.
+
+**Repository settings** (step 6B of [`/configure-project`](configure.md#configure-project)):
+
+- A **ruleset for the default branch**: require a pull request, require the gate status, block force
+  pushes, restrict deletions. Put **only you** on the bypass list: `agentctl approve-production`,
+  `agentctl secrets set` and your own backlog edits push straight to the default branch with your
+  credentials. The agent account is never on it.
+- A **ruleset for `v*` tags** (restrict creation, update and deletion; you on the bypass list).
+  `agentctl release tag` creates the tag with your credentials.
+- **Merge commits or squash, no rebase merging** (see [Security model](security.md)), and **Automatically
+  delete head branches** on, because GitHub has no per-PR "delete source branch" option.
+- With the gate status required, your own pull requests need one too: run `agentctl gate <ref>`, or
+  commit directly to the default branch through the bypass.
 
 ## Discord setup
 

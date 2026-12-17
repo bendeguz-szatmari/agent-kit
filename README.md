@@ -1,20 +1,22 @@
 # agent-kit
 
-A generic, headless development team for GitLab projects. Cron runs `claude -p` agents through a fixed
+A generic, headless development team for GitLab and GitHub projects. Cron runs `claude -p` agents through a fixed
 pipeline:
 
 ```
-backlog/ (you) -> po -> architect -> [infra] -> developer <-> qa -> test gate -> merge request (you merge)
-milestone done -> release-manager -> release MR (you merge) -> tag (you) -> local build -> staging deploy
+backlog/ (you) -> po -> architect -> [infra] -> developer <-> qa -> test gate -> MR/PR (you merge)
+milestone done -> release-manager -> release MR/PR (you merge) -> tag (you) -> local build -> staging deploy
                -> production deploy (after your approval commit)
 ```
 
 - **Backlog:** Markdown files in `backlog/`. You write them and set their priority.
 - **State:** SQLite at `.agents/state/pipeline.db`. You see it through `agentctl status`, Discord and the
   daily summary.
-- **GitLab:** branches, merge requests, tags, releases and commit statuses only. It uses no issues, no
-  labels and no GitLab CI.
-- **Verification:** a test gate that runs locally, with no LLM. It reports its result to GitLab as a
+- **Git host:** GitLab (GitLab.com or self-managed) or GitHub (github.com or Enterprise Server), named
+  in the profile as `forge`. The kit uses branches, merge or pull requests, tags, releases and commit
+  statuses only: no issues, no labels, no GitLab CI or GitHub Actions. "MR" in these docs means a GitLab
+  merge request or a GitHub pull request.
+- **Verification:** a test gate that runs locally, with no LLM. It reports its result to the git host as a
   commit status.
 - **Build:** runs locally from a release tag and produces a versioned, checksummed artifact.
 - **Deploy:** Ansible playbooks from the release tag, run only through the root-owned `agentkit-deploy`
@@ -41,10 +43,10 @@ Each step depends on the one before; the details are in the linked docs.
    sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
      --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" --deploy-user deploy
    ```
-3. **Get the project, then finish the system install (root).** Clone your GitLab project as the orchestrator
+3. **Get the project, then finish the system install (root).** Clone your project as the orchestrator
    user, then re-run the command with the project (it is idempotent; already-done steps are skipped):
    ```bash
-   sudo -iu orchestrator git clone <your GitLab project> /home/orchestrator/projects/myapp
+   sudo -iu orchestrator git clone <your GitLab or GitHub project> /home/orchestrator/projects/myapp
    sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
      --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" --deploy-user deploy \
      --project /home/orchestrator/projects/myapp \
@@ -65,14 +67,14 @@ Each step depends on the one before; the details are in the linked docs.
    /opt/src/agent-kit/install.sh /home/orchestrator/projects/myapp      # project part
    cd /home/orchestrator/projects/myapp && claude                       # then: /configure-project
    ```
-   [`/configure-project`](docs/configure.md#configure-project) walks you through the profile, GitLab,
+   [`/configure-project`](docs/configure.md#configure-project) walks you through the profile, GitLab or GitHub,
    Discord, the deployment bootstrap MR, secrets and a staging provisioning check. Commit and push the
    [installed files](docs/install.md#project-part-as-the-orchestrator-os-user) to the default branch: the
    runner only sees what is on it.
 7. **Plan the work.** Put your product description in `.agents/product.md`, run `/plan-backlog`, review and
    push the proposed tasks, then `agentctl promote 0.1.0`
    ([From product description to backlog](docs/configure.md#from-product-description-to-backlog)).
-8. **Secrets and cron (orchestrator user).** Put `GITLAB_TOKEN` and the Discord webhook URLs in a root-owned
+8. **Secrets and cron (orchestrator user).** Put `GITLAB_TOKEN` (or `GITHUB_TOKEN`) and the Discord webhook URLs in a root-owned
    env file ([Secrets for cron](docs/operations.md#secrets-for-cron)). Run `agentkit-orchestrate --dry-run`,
    then one real `agentkit-orchestrate` by hand, then add the
    [crontab lines](docs/operations.md#crontab-crontab--e-as-the-orchestrator-user).
@@ -95,7 +97,7 @@ To update later: `git pull` in the kit checkout and re-run the step 3 command (i
 | [Release, build and deploy](docs/release-deploy.md) | release flow, `agentkit-deploy` guarantees, profile examples |
 | [`agentctl` reference](docs/agentctl.md) | every command and entry point |
 | [Security model](docs/security.md) | OS users, sudoers, bundle exchange, permissions, residual risks |
-| [GitLab, Discord and rate limits](docs/integrations.md) | GitLab tier matrix, Discord setup, the `pm` data source |
+| [Git hosts, Discord and rate limits](docs/integrations.md) | GitLab tier matrix, GitHub tokens and rulesets, Discord setup, the `pm` data source |
 | [Design notes](docs/design-notes.md) | differences from the original specification, future extensions |
 | [Development](docs/development.md) | lint, type check, tests, bumping pinned tool versions |
 
