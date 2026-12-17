@@ -93,7 +93,7 @@ Usage:
   ./install.sh [layout options] --print-layout
   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
 
-  --orchestrator-user  the OS user that runs cron/agentctl and holds the GitLab token and webhooks
+  --orchestrator-user  the OS user that runs cron/agentctl and holds the GitLab or GitHub token and webhooks
                        (default: orchestrator; created if missing, must not be an admin).
                        --agent-user is a deprecated alias.
   --deploy-home DIR    home of a newly created deploy user (default: useradd's home base)
@@ -405,7 +405,7 @@ ensure_sudoers_includedir() {
 }
 
 # --------------------------------------------------------------------------------------------------
-# Orchestrator user: runs cron/agentctl and holds the GitLab token and webhooks. Created if missing.
+# Orchestrator user: runs cron/agentctl and holds the GitLab or GitHub token and webhooks. Created if missing.
 # It must not be an admin, and the runner user (untrusted code) must not read its home.
 # --------------------------------------------------------------------------------------------------
 
