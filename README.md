@@ -81,14 +81,14 @@ Each step depends on the one before; the details are in the linked docs.
    `agentctl status <id>`, `agentctl logs <id>` and `agentctl report` to follow along, and `agentctl pause` to
    stop at any time.
 
-To update later: `git pull` in the kit checkout and re-run the step 3 command (it is idempotent), then
-`install.sh <project>` for new project files.
+To update later, follow [Updating](docs/install.md#updating): pulling the kit checkout alone changes nothing,
+and `install.sh --force` on a project also overwrites its profile.
 
 ## Documentation
 
 | Topic | Contents |
 |---|---|
-| [Install](docs/install.md) | prerequisites, `--system` options and steps, layout options, credentials, the project part |
+| [Install](docs/install.md) | prerequisites, `--system` options and steps, layout options, credentials, the project part, updating |
 | [Configure](docs/configure.md) | `/configure-project`, from product description to backlog, milestones |
 | [Operations](docs/operations.md) | secrets for cron, the crontab, what one run does, troubleshooting |
 | [Pipeline](docs/pipeline.md) | task and release state machine, human handoff, the test gate |
