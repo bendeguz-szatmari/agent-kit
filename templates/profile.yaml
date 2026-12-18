@@ -3,6 +3,8 @@ project:
   description: TODO            # 2-3 sentences: what the product does and for whom
   repo_default_branch: main
 
+forge: TODO                    # gitlab | github: where the repository lives. Keep only that host's section below.
+
 gitlab:
   offering: TODO               # gitlab.com | self-managed
   host: TODO                   # gitlab.com, or e.g. gitlab.example.com
@@ -14,6 +16,14 @@ gitlab:
   project_path: TODO           # e.g. group/subgroup/project
   token_env: GITLAB_TOKEN      # env var holding the token; never stored in the repo
   human_reviewer: TODO         # my GitLab username: MR reviewer and @mention target
+
+# github:                      # instead of the gitlab section when forge is github
+#   host: github.com           # or your GitHub Enterprise Server host
+#   repository: TODO           # owner/name
+#   ca_cert: ""                # GitHub Enterprise Server only: CA bundle path for an internal CA
+#   bot_username: TODO         # the dedicated agent account that owns the token
+#   token_env: GITHUB_TOKEN    # env var holding the token; never stored in the repo
+#   human_reviewer: TODO       # my GitHub username: PR reviewer and @mention target
 
 git:
   agent_name: "agent-kit"      # git author name for every agent commit

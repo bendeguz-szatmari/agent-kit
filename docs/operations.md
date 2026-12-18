@@ -4,7 +4,7 @@
 
 ### Secrets for cron
 
-Keep the GitLab token and the Discord webhook URLs in one env file outside the repo. It is owned by
+Keep the GitLab or GitHub token and the Discord webhook URLs in one env file outside the repo. It is owned by
 root, so the orchestrator user cannot change it, and readable by the orchestrator user's group (never by
 `agentkit-runner`):
 
@@ -14,12 +14,13 @@ sudoedit /etc/agentkit/agent.env
 ```
 
 ```sh
-export GITLAB_TOKEN=glpat-...
+export GITLAB_TOKEN=glpat-...         # forge: gitlab
+export GITHUB_TOKEN=github_pat_...    # forge: github (instead of GITLAB_TOKEN)
 export DISCORD_WEBHOOK_ALERTS=https://discord.com/api/webhooks/...
 export DISCORD_WEBHOOK_LOG=https://discord.com/api/webhooks/...
 ```
 
-The variable names come from `gitlab.token_env` and `notifications.discord.*_webhook_env`.
+The variable names come from `gitlab.token_env` or `github.token_env` and `notifications.discord.*_webhook_env`.
 
 ### Crontab (`crontab -e` as the orchestrator user)
 
@@ -40,7 +41,7 @@ SHELL=/bin/sh
 - `agentctl pause` creates `.agents/state/paused`, and every run exits immediately while that file
   exists. `agentctl unpause` removes it.
 - Use `agentkit-orchestrate --dry-run` (or `AGENTKIT_DRY_RUN=1`) to see what a run would do. It prints
-  the GitLab API base, the agent identity, the pm decision, the task and release steps, the eligible
+  the git host's API base, the agent identity, the pm decision, the task and release steps, the eligible
   candidates and the WIP count, and changes nothing.
 
 ### What one run does
@@ -83,8 +84,9 @@ request, story areas) with `git show` from its own repository.
 | Cron does nothing | Check `PATH` in the crontab (`/usr/local/bin`), `.agents/logs/agentkit.log`, `.agents/state/paused`, and `agentctl pm` (`stop`? `pause_until`?). Then run `agentkit-orchestrate --dry-run -v` by hand |
 | Run exits with code 2 | Run `agentkit-validate`. It prints every missing, `TODO` or invalid field path, plus backlog errors (duplicate ID, unknown status, missing dependency, cycle) |
 | Always `qa_only` | You set `usage_source: statusline` without an interactive session. Use `none` (see [Rate limits](integrations.md#rate-limits-and-the-pm-data-source)) |
-| `GitLab: 401/403` | Token expired or wrong env var name (`gitlab.token_env`), or missing scopes (`api` + `write_repository`). The bot must have the Developer role |
-| TLS errors (self-managed) | Set `gitlab.ca_cert` to the CA bundle path. `api_protocol: http` only for lab instances |
+| `GitLab ...: HTTP 401/403` | Token expired or wrong env var name (`gitlab.token_env`), or missing scopes (`api` + `write_repository`). The bot must have the Developer role |
+| `GitHub ...: HTTP 401/403/404` | Token expired or wrong env var name (`github.token_env`), the token can't reach the repository (fine-grained: resource owner and repository access), or a missing permission (Contents, Pull requests, Commit statuses). GitHub answers 404 for repositories a token can't see. The agent account needs the Write role |
+| TLS errors (self-managed, Enterprise Server) | Set `gitlab.ca_cert` or `github.ca_cert` to the CA bundle path. `api_protocol: http` only for GitLab lab instances |
 | Push rejected | Branch protection: the agent may push `feat/*`, `release/*`, `infra/*` only. With HTTPS remotes, check that `agentkit-askpass` is on `PATH` |
 | Agent run blocked with `agentkit-guard: blocked for role ...` | The guard rule is in the message. Add the tool to the profile's `stack.commands` (the developer and qa allowlist is built from their first words), or check the role's write scope |
 | `sudo: a password is required` (deployer) | `/etc/sudoers.d/agentkit` is missing, ignored or names another user. Run `sudo -l -U agentkit-runner` (the deploy rule names the **runner** user now). The guard requires the exact form `sudo -n -u deploy <bin_dir>/agentkit-deploy ...`; the orchestrator puts that prefix into the deployer's prompt |
@@ -102,6 +104,8 @@ request, story areas) with `git show` from its own repository.
 | `... deploys only the artifact copy staged by an earlier successful deploy ...` | Production was requested for a version that never went through an `approval: auto` environment. Deploy to staging first |
 | A blocked task doesn't resume | The backlog edit must land on the **default branch** in a commit not authored by `git.agent_email`, and `workflow.auto_resume_on_backlog_edit` must be true. Otherwise run `agentctl resume <id>` |
 | An MR that can't be merged with "Pipelines must succeed" | It has no pipeline. Run `agentctl gate <ref>` (see [GitLab](integrations.md#gitlab-offering-and-tier-matrix)) |
+| A GitHub pull request waits for the required gate status | It has no status. Run `agentctl gate <ref>` (see [GitHub](integrations.md#github)) |
+| A task stops with "GitHub Actions workflows" in the reason | The agent branch changed `.github/workflows/` or `.github/actions/`. Make that change yourself on the default branch, remove it from the branch, then `agentctl resume <id>` |
 | `install.sh`: `... is not valid JSON` | Fix `.claude/settings.json` by hand, then re-run |
 
 Logs:

@@ -17,9 +17,13 @@ decides on its own.
    you through `agentctl secrets set <env> <name>` for every secret, then `agentctl provision staging
    --check` and `agentctl provision staging`.
 5. Has you try every command: `agentctl gate --local`, `agentctl build --trial`, `agentkit-infra-check`.
-6. GitLab: offering and tier, `auth_mode` (see [GitLab offering and tier matrix](integrations.md#gitlab-offering-and-tier-matrix)), token creation,
-   an access check, a check that `human_reviewer` exists, and a test commit status on a throwaway branch.
-7. GitLab project settings: protected default branch, protected `v*` tags, "Pipelines must succeed".
+6. The git host: `forge: gitlab` or `forge: github`, then token creation, an access check, a check that
+   `human_reviewer` exists, and a test commit status on a throwaway branch. On GitLab also the offering,
+   tier and `auth_mode` (see [GitLab offering and tier matrix](integrations.md#gitlab-offering-and-tier-matrix));
+   on GitHub the agent account and a token without the Workflows permission (see [GitHub](integrations.md#github)).
+7. Host settings. GitLab: protected default branch, protected `v*` tags, "Pipelines must succeed". GitHub:
+   rulesets for the default branch and `v*` tags with only you on the bypass list, no rebase merging,
+   automatic head branch deletion.
 8. Discord (see [Discord setup](integrations.md#discord-setup)), with one test message per severity.
 9. Offers to help write the first backlog tasks. For a larger product, use `/plan-backlog` instead (see
    [below](#from-product-description-to-backlog)).

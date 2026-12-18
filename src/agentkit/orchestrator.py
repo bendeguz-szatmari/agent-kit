@@ -15,7 +15,7 @@ from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
 from agentkit.backlog import BacklogError, Status, Task, select_candidates
 from agentkit.clock import Clock, SystemClock, iso
 from agentkit.context import Ctx
-from agentkit.gitlab import DryRunGitLab, GitLabApi, GitLabError, HttpGitLab
+from agentkit.forge import ForgeApi, ForgeError, dry_run_forge, forge_info, http_forge
 from agentkit.gitops import Git, askpass_env
 from agentkit.handoff import should_resume
 from agentkit.locks import LockBusyError, exclusive
@@ -46,7 +46,7 @@ def make_ctx(
     *,
     dry_run: bool = False,
     runner: Runner | None = None,
-    gitlab: GitLabApi | None = None,
+    forge: ForgeApi | None = None,
     transport: RunnerTransport | None = None,
     clock: Clock | None = None,
     infra_check_bin: str = "agentkit-infra-check",
@@ -55,10 +55,11 @@ def make_ctx(
     clock = clock or SystemClock()
     runner = runner or SubprocessRunner()
     conn = db.open_db(paths.db if (not dry_run or paths.db.exists()) else Path(":memory:"))
-    push_env = tuple(askpass_env(profile.gitlab.token_env).items())
+    info = forge_info(profile)
+    push_env = tuple(askpass_env(info.token_env, info.git_username).items())
     git = Git(runner, paths.root, push_env=push_env)
-    if gitlab is None:
-        gitlab = DryRunGitLab(profile.gitlab) if dry_run else HttpGitLab.from_env(profile.gitlab)
+    if forge is None:
+        forge = dry_run_forge(profile) if dry_run else http_forge(profile)
     notifier = Notifier(
         profile.notifications,
         profile.project.name,
@@ -71,7 +72,7 @@ def make_ctx(
         paths=paths,
         conn=conn,
         git=git,
-        gitlab=gitlab,
+        forge=forge,
         runner=runner,
         clock=clock,
         notifier=notifier,
@@ -103,9 +104,9 @@ def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
         if row.mr_iid is None:
             continue
         try:
-            mr = ctx.gitlab.get_mr(row.mr_iid)
-        except GitLabError as exc:
-            log.warning("MR !%s lookup failed: %s", row.mr_iid, exc)
+            mr = ctx.forge.get_mr(row.mr_iid)
+        except ForgeError as exc:
+            log.warning("%s lookup failed: %s", ctx.forge_info.mr_ref(row.mr_iid), exc)
             continue
         if mr.state == "merged":
             forget_workspace(ctx, row)
@@ -118,8 +119,8 @@ def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
                 Message(
                     "needs_human",
                     row.id,
-                    f"{row.id}: MR closed without merge",
-                    "MR closed without merge.",
+                    f"{row.id}: {ctx.forge_info.mr_term} closed without merge",
+                    f"{ctx.forge_info.mr_term} closed without merge.",
                     row.mr_url,
                     "review",
                     (("Action needed", "Nothing; the task is back to todo unless you drop it."),),
@@ -167,7 +168,7 @@ def start_new(ctx: Ctx, decision: Decision, tasks: dict[str, Task]) -> None:
                     "wip_limit_reached",
                     f"wip:{ctx.now()[:10]}",
                     "WIP limit reached",
-                    f"{open_agent_mrs(ctx)} agent MRs await review; no new task starts until one is merged or closed.",
+                    f"{open_agent_mrs(ctx)} agent {ctx.forge_info.mr_term}s await review; no new task starts until one is merged or closed.",
                 ),
                 dedup=True,
             )
@@ -219,14 +220,8 @@ def run_once(ctx: Ctx) -> int:
 def dry_run_report(ctx: Ctx) -> int:
     decision = pm_decision(ctx)
     print(f"dry-run: project {ctx.paths.root}")
-    print(
-        f"dry-run: GitLab API {ctx.gitlab.__class__.__name__} -> {getattr(ctx.gitlab, 'section', None) and _api(ctx)}"
-    )
-    print(
-        f"dry-run: agent identity {ctx.profile.gitlab.auth_mode.value}"
-        + (f" ({ctx.profile.gitlab.bot_username})" if ctx.profile.gitlab.bot_username else "")
-        + f", commits as {ctx.profile.git.agent_name} <{ctx.profile.git.agent_email}>"
-    )
+    print(f"dry-run: {ctx.forge_info.describe()} ({ctx.forge.__class__.__name__})")
+    print(f"dry-run: agent commits as {ctx.profile.git.agent_name} <{ctx.profile.git.agent_email}>")
     print(f"dry-run: pm mode={decision.mode.value} ({decision.reason}); models={decision.models}")
     try:
         tasks = ctx.backlog(ctx.default_ref if ctx.git.ref_exists(ctx.default_ref) else "HEAD")
@@ -244,14 +239,10 @@ def dry_run_report(ctx: Ctx) -> int:
     in_pipeline = [r.id for r in db.list_tasks(ctx.conn) if r.step != "merged"]
     candidates = select_candidates(tasks, in_pipeline)
     print(f"dry-run: {len(candidates)} eligible candidate(s): {', '.join(t.id for t in candidates) or '-'}")
-    print(f"dry-run: open agent MRs {open_agent_mrs(ctx)}/{ctx.profile.workflow.max_open_mrs}")
+    print(
+        f"dry-run: open agent {ctx.forge_info.mr_term}s {open_agent_mrs(ctx)}/{ctx.profile.workflow.max_open_mrs}"
+    )
     return EXIT_OK
-
-
-def _api(ctx: Ctx) -> str:
-    from agentkit.gitlab import api_base
-
-    return api_base(ctx.profile.gitlab) + f" project={ctx.profile.gitlab.project_path}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -278,8 +269,8 @@ def main(argv: list[str] | None = None) -> int:
     except LockBusyError:
         log.info("another orchestrator run holds the lock")
         return EXIT_OK
-    except GitLabError as exc:
-        log.error("GitLab: %s", exc)
+    except ForgeError as exc:
+        log.error("%s", exc)
         return EXIT_FAILURE
     except Exception:
         log.exception("orchestrator run failed at %s", iso(SystemClock().now()))

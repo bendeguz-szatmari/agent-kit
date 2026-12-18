@@ -27,7 +27,7 @@ from agentkit.backlog import (
 )
 from agentkit.build import tag_for
 from agentkit.context import Ctx
-from agentkit.gitlab import GitLabError
+from agentkit.forge import ForgeError, dry_run_forge
 from agentkit.gitops import Git
 from agentkit.locks import LockBusyError, exclusive
 from agentkit.notify import build_payload
@@ -73,16 +73,14 @@ def paths_from(args: argparse.Namespace) -> ProjectPaths:
     return ProjectPaths(args.project.resolve() if args.project else find_project_root())
 
 
-def ctx_from(args: argparse.Namespace, need_gitlab: bool = True) -> Ctx:
+def ctx_from(args: argparse.Namespace, need_forge: bool = True) -> Ctx:
     paths = paths_from(args)
     try:
         profile = load_profile(paths.profile)
     except ProfileError as exc:
         raise CliError(f"profile invalid:\n{exc}", EXIT_CONFIG) from exc
-    from agentkit.gitlab import DryRunGitLab
-
-    gitlab = None if need_gitlab and not args.dry_run else DryRunGitLab(profile.gitlab)
-    return make_ctx(paths, profile, dry_run=args.dry_run, gitlab=gitlab)
+    forge = None if need_forge and not args.dry_run else dry_run_forge(profile)
+    return make_ctx(paths, profile, dry_run=args.dry_run, forge=forge)
 
 
 def confirm(prompt: str, expected: str = "y") -> bool:
@@ -158,14 +156,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         for gate in db.gate_runs_for(conn, args.id):
             print(f"  {gate.started_at} {gate.sha[:10]} {gate.result:<8} {gate.summary}")
         return EXIT_OK
-    print(f"{'ID':<8} {'STEP':<12} {'QA':>3} {'GATE':<8} {'UPDATED':<20} {'TITLE':<40} MR")
+    print(f"{'ID':<8} {'STEP':<12} {'QA':>3} {'GATE':<8} {'UPDATED':<20} {'TITLE':<40} MR/PR")
     for row in db.list_tasks(conn):
         print(
             f"{row.id:<8} {row.step:<12} {row.qa_round:>3} {row.gate_result or '-':<8} {row.updated_at:<20} {row.title[:40]:<40} {row.mr_url}"
         )
     releases = db.list_releases(conn)
     if releases:
-        print(f"\n{'VERSION':<12} {'STEP':<22} MR")
+        print(f"\n{'VERSION':<12} {'STEP':<22} MR/PR")
         for rel in releases:
             print(f"{rel.version:<12} {rel.step:<22} {rel.mr_url}")
     for dep in db.interrupted_deployments(db.deployments(conn)):
@@ -174,7 +172,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     if args.target == "release":
         if not args.version:
             raise CliError("usage: agentctl resume release <version>")
@@ -194,7 +192,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_retry(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     row = db.get_task(ctx.conn, args.id)
     if row is None:
         raise CliError(f"{args.id} is not in the pipeline")
@@ -206,7 +204,7 @@ def cmd_retry(args: argparse.Namespace) -> int:
 
 
 def cmd_drop(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     files = ctx.git.read_dir(ctx.default_ref, "backlog")
     name = next((n for n in files if n.startswith(args.id + "-")), None)
     if name is None:
@@ -219,7 +217,7 @@ def cmd_drop(args: argparse.Namespace) -> int:
 
 
 def cmd_promote(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     human_git(ctx).fetch()
     files = ctx.git.read_dir(ctx.default_ref, "backlog")
     try:
@@ -246,7 +244,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     ingest_deploy_results(ctx)
     try:
         reports = collect(ctx, args.milestone)
@@ -287,9 +285,9 @@ def cmd_release_tag(args: argparse.Namespace) -> int:
     rel = db.get_release(ctx.conn, args.version)
     if rel is None or rel.step != "awaiting_tag" or rel.mr_iid is None:
         raise CliError(f"release {args.version} is not awaiting a tag")
-    mr = ctx.gitlab.get_mr(rel.mr_iid)
+    mr = ctx.forge.get_mr(rel.mr_iid)
     if mr.state != "merged" or not mr.merge_commit_sha:
-        raise CliError("the release MR is not merged yet")
+        raise CliError(f"the release {ctx.forge_info.mr_term} is not merged yet")
     tag = tag_for(args.version)
     git = human_git(ctx)
     git.fetch()
@@ -299,14 +297,14 @@ def cmd_release_tag(args: argparse.Namespace) -> int:
     git.create_annotated_tag(tag, mr.merge_commit_sha, f"Release {args.version}", None)
     git.push_ref(f"refs/tags/{tag}")
     notes = ctx.git.show_file(tag, f"specs/release-{args.version}/release-notes.md") or f"Release {args.version}"
-    ctx.gitlab.create_release(tag, f"Release {args.version}", notes)
+    ctx.forge.create_release(tag, f"Release {args.version}", notes)
     db.update_release(ctx.conn, rel, ctx.now(), step="tagged", tag_sha=mr.merge_commit_sha)
     print(f"tagged {tag}; the orchestrator builds it on the next run")
     return EXIT_OK
 
 
 def cmd_approve(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     ingest_deploy_results(ctx)
     staging = [d for d in db.deployments(ctx.conn) if d.version == args.version and d.result == "success"]
     print(
@@ -326,7 +324,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=not args.local)
+    ctx = ctx_from(args, need_forge=not args.local)
     sha = ctx.git.rev_parse(args.ref)
     result = ctx.gate().run(sha, subject=f"manual:{args.ref}", ref=args.ref, report=not args.local)
     print(result.summary)
@@ -335,7 +333,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     if not args.trial:
         raise CliError("only --trial builds are run manually; release builds run from the orchestrator")
     out, listing = builder(ctx).trial(args.ref)
@@ -346,7 +344,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 
 def cmd_artifacts(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     ingest_deploy_results(ctx)
     root = ctx.paths.artifacts
     rows = db.deployments(ctx.conn)
@@ -363,7 +361,7 @@ def cmd_artifacts(args: argparse.Namespace) -> int:
 
 
 def cmd_secrets(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     if args.action in ("list", "check"):
         ref = ctx.default_ref
         missing = missing_secrets(ctx.git, ctx.profile, ref, args.env)
@@ -392,7 +390,7 @@ def cmd_secrets(args: argparse.Namespace) -> int:
 
 
 def cmd_provision(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     ref = args.ref or ctx.git.out("describe", "--tags", "--abbrev=0", ctx.default_ref)
     sha = ctx.git.rev_parse(ref)
     deploy_argv = _deploy_argv(ctx)
@@ -439,7 +437,7 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 
 def cmd_pm(args: argparse.Namespace) -> int:
-    ctx = ctx_from(args, need_gitlab=False)
+    ctx = ctx_from(args, need_forge=False)
     print(pm_decision(ctx).to_json())
     return EXIT_OK
 
@@ -473,15 +471,15 @@ def cmd_infra_bootstrap(args: argparse.Namespace) -> int:
         if ok:
             ctx.git.push_branch(branch)
             notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/infra-notes.md")
-            mr = ctx.gitlab.create_mr(
+            mr = ctx.forge.create_mr(
                 branch,
                 ctx.profile.default_branch,
                 "[infra] Bootstrap deployment code",
                 notes or "Bootstrap",
-                ctx.profile.gitlab.human_reviewer,
+                ctx.forge_info.human_reviewer,
             )
             ctx.client.cleanup(workspace)
-            print(f"MR opened: {mr.web_url}")
+            print(f"{ctx.forge_info.mr_term} opened: {mr.web_url}")
             return EXIT_OK
     raise CliError(f"agentkit-infra-check still failing:\n{feedback[-2000:]}")
 
@@ -553,7 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("logs", cmd_logs, "list log files of a task").add_argument("id")
     add("pm", cmd_pm, "print the pm decision as JSON")
     add("db", cmd_db, "db init|migrate").add_argument("action", choices=["init", "migrate"])
-    add("infra-bootstrap", cmd_infra_bootstrap, "run the infra agent in bootstrap mode and open an MR")
+    add("infra-bootstrap", cmd_infra_bootstrap, "run the infra agent in bootstrap mode and open an MR/PR")
     return parser
 
 
@@ -571,8 +569,8 @@ def main(argv: list[str] | None = None) -> int:
     except LockBusyError:
         print("agentctl: a build or deploy is running; try again shortly", file=sys.stderr)
         return EXIT_FAILURE
-    except GitLabError as exc:
-        print(f"agentctl: GitLab: {exc}", file=sys.stderr)
+    except ForgeError as exc:
+        print(f"agentctl: {exc}", file=sys.stderr)
         return EXIT_FAILURE
 
 

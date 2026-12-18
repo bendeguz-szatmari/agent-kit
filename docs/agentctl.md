@@ -13,9 +13,9 @@ All commands accept `--project <path>` (by default the git root of the cwd) and 
 | `agentctl promote <milestone-or-id>... [--yes]` | sets `status: todo` on the given `idea` tasks (a milestone means all of its `idea` tasks), shows them, asks, then commits and pushes as you on the default branch. Named tasks that are not `idea` are skipped |
 | `agentctl report [<milestone>] [--post] [--out FILE]` | Markdown progress per milestone (all by default): tasks, acceptance criteria with QA results, release state, and the staging checklist. `--out` writes a file, `--post` also sends a compact summary to the Discord log channel |
 | `agentctl pause` / `unpause` | creates or removes `.agents/state/paused` |
-| `agentctl release tag <version> [--yes]` | tags the merged release commit, pushes the tag, creates the GitLab release |
+| `agentctl release tag <version> [--yes]` | tags the merged release commit, pushes the tag, creates the release on GitLab or GitHub |
 | `agentctl approve-production <version> [--yes]` | commits the production approval file as you |
-| `agentctl gate [--local] [<ref>]` | runs the gate. `--local` does not report to GitLab |
+| `agentctl gate [--local] [<ref>]` | runs the gate. `--local` does not report a commit status |
 | `agentctl build --trial [<ref>]` | trial build into a temp directory. Lists the artifacts, stores nothing |
 | `agentctl artifacts` | stored artifacts, checksums, where each one is deployed, and interrupted deploys |
 | `agentctl secrets list\|check <env>` | names that are set / missing according to `secrets.schema.yml`. Values are never shown |

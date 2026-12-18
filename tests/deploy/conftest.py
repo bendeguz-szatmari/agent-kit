@@ -25,6 +25,7 @@ NOW = "2026-12-01T00:00:00+00:00"
 
 BASE_PROFILE: dict[str, Any] = {
     "project": {"name": "demo", "description": "A demo project.", "repo_default_branch": "main"},
+    "forge": "gitlab",
     "gitlab": {
         "offering": "gitlab.com",
         "host": "gitlab.com",

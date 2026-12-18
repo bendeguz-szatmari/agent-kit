@@ -98,7 +98,7 @@ def test_agentctl_pause_resume_retry_drop(make_project: Callable[..., Project]) 
     assert row.step == "review"
     assert row.head_sha != first_head
     assert project.origin_sha("refs/heads/feat/T-0001") == row.head_sha
-    assert len(project.gitlab.created) == 1
+    assert len(project.forge.created) == 1
 
     # drop: committed as the human on main; the orchestrator closes the MR and removes the worktree
     assert agentctl(project, "drop", "T-0001", "--yes") == 0
@@ -107,5 +107,5 @@ def test_agentctl_pause_resume_retry_drop(make_project: Callable[..., Project]) 
     assert author != AGENT_EMAIL
     assert project.run() == 0
     assert project.task("T-0001").step == "dropped"
-    assert project.gitlab.closed == [row.mr_iid]
+    assert project.forge.closed == [row.mr_iid]
     assert not project.paths.worktree("T-0001").exists()

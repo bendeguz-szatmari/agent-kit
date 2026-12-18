@@ -24,7 +24,7 @@ a supported Linux distribution: Debian/Ubuntu (apt), RHEL/Rocky/AlmaLinux/CentOS
 | `ansible-lint` | `agentkit-infra-check` (production profile) | pinned, into the tools venv |
 | Claude Code (`claude`) | the agents. The runner user `agentkit-runner` runs it and logs in **as that user**: `sudo -u agentkit-runner -i claude` | only with `--install-claude` (official installer, run as `agentkit-runner`) |
 | your project's toolchain | e.g. JDK + Gradle/Maven, or Node + npm/pnpm. The gate and the build run your profile commands as-is | only what you list in `--extra-packages` |
-| `glab` (optional) | a convenience for you only. The kit itself talks to GitLab over the REST API | no |
+| `glab` / `gh` (optional) | a convenience for you only. The kit itself talks to GitLab or GitHub over the REST API | no |
 | `docker` (optional) | `agentkit-infra-check` runs the container idempotency test only if Docker is available | no |
 
 ## System part (root, once per server)
@@ -35,7 +35,7 @@ sudo ./install.sh --system [options]
 
 | Option | Effect |
 |---|---|
-| `--orchestrator-user USER` | the OS user that runs cron and `agentctl` and holds the GitLab token and webhooks. Default `orchestrator`, created if missing; must not be an admin (see [Server preparation](#server-preparation-done-by---system)). `--agent-user` is a deprecated alias |
+| `--orchestrator-user USER` | the OS user that runs cron and `agentctl` and holds the GitLab or GitHub token and webhooks. Default `orchestrator`, created if missing; must not be an admin (see [Server preparation](#server-preparation-done-by---system)). `--agent-user` is a deprecated alias |
 | `--deploy-user USER` | the OS user that runs Ansible. Default `deploy`, created if missing |
 | `--project PATH` | the project checkout; writes `deploy.yaml` and sets up the project's permissions. Requires `--remote-url` |
 | `--remote-url URL` | the git URL the deploy user mirrors from (it needs read access, see [Credentials](#credentials-after-the-system-part)) |
@@ -138,9 +138,11 @@ Set `deploy.vault_password_file: /home/deploy/.vault-pass` in the profile.
 
 The deploy user also needs **read access to the remote** (`remote_url`), because it keeps its own mirror:
 
-- SSH remote: add a read-only deploy key (`~/.ssh/id_ed25519.pub` of `deploy`, or a separate key) to the
-  GitLab project and accept the host key once (`sudo -iu deploy ssh -T git@gitlab.example.com`).
-- HTTPS remote: put a read-only token (`read_repository`) in a file owned by `deploy` (mode 0600) and add
+- SSH remote (recommended): add a read-only deploy key (`~/.ssh/id_ed25519.pub` of `deploy`, or a
+  separate key) to the GitLab project or GitHub repository and accept the host key once
+  (`sudo -iu deploy ssh -T git@gitlab.example.com`, or `git@github.com`).
+- HTTPS remote: put a read-only token (GitLab: `read_repository`; GitHub: fine-grained with Contents
+  read) in a file owned by `deploy` (mode 0600) and add
   `token_file: /home/deploy/.gitlab-read-token` to `/etc/agentkit/deploy.yaml`. `agentkit-deploy` reads
   it and hands it to git through `agentkit-askpass`.
 

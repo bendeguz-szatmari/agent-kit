@@ -35,12 +35,12 @@ def test_one_task_end_to_end(make_project: Callable[..., Project]) -> None:
     assert git("show", f"{head}:specs/T-0001/gate-report.md", cwd=project.origin).startswith("# Gate report")
 
     # commit status: exactly the pushed head, success, gate status name
-    assert [(s.sha, s.state, s.name, s.ref) for s in project.gitlab.statuses] == [
+    assert [(s.sha, s.state, s.name, s.ref) for s in project.forge.statuses] == [
         (head, "success", STATUS_NAME, "feat/T-0001")
     ]
-    assert "lint ✓" in project.gitlab.statuses[0].description
+    assert "lint ✓" in project.forge.statuses[0].description
     # MR with the human reviewer and a description built from the specs
-    (created,) = project.gitlab.created
+    (created,) = project.forge.created
     assert created["source"] == "feat/T-0001"
     assert created["target"] == "main"
     assert created["reviewer"] == "alice"
@@ -54,7 +54,7 @@ def test_one_task_end_to_end(make_project: Callable[..., Project]) -> None:
 
     # Act: the human merges the MR
     merge_sha = project.merge_into_main("feat/T-0001")
-    project.gitlab.set_state(1, "merged", merge_sha)
+    project.forge.set_state(1, "merged", merge_sha)
     assert project.run() == 0
 
     # Assert: merged, worktree removed, backlog done on main, nothing new started
@@ -83,7 +83,7 @@ def test_killed_run_resumes_at_recorded_step(make_project: Callable[..., Project
     # Assert: resumed at developing; po/architect not re-run
     assert project.agents.roles() == ["po", "architect", "developer", "developer", "qa"]
     assert project.task("T-0001").step == "review"
-    assert len(project.gitlab.created) == 1
+    assert len(project.forge.created) == 1
 
 
 def test_task_not_started_when_po_writes_story_to_wrong_path(make_project: Callable[..., Project]) -> None:

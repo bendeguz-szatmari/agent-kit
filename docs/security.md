@@ -5,7 +5,7 @@ scripts, Gradle builds, ansible-lint plugins) runs only as the runner user, whic
 
 | User | Runs | Can read | Cannot read |
 |---|---|---|---|
-| **orchestrator** (O, default `orchestrator`) | cron, `agentkit-orchestrate`, `agentctl`. Never executes repo code | the project (owner), SQLite, `/etc/agentkit/agent.env` (GitLab token, Discord webhooks), the exchange dir, the runner's outbox (traverse ACL + no-follow copies) | `/home/deploy`, the runner's clones and Claude login |
+| **orchestrator** (O, default `orchestrator`) | cron, `agentkit-orchestrate`, `agentctl`. Never executes repo code | the project (owner), SQLite, `/etc/agentkit/agent.env` (GitLab or GitHub token, Discord webhooks), the exchange dir, the runner's outbox (traverse ACL + no-follow copies) | `/home/deploy`, the runner's clones and Claude login |
 | **runner** (R, `agentkit-runner`) | `agentkit-runner-exec`: every agent (`claude -p`), the gate, the build, `agentkit-infra-check` | its own home/runner root, bundles in `/var/lib/agentkit/exchange/<project>/`, anything world-readable on the host | the project (`o-rwx`, no ACL), `agent.env`, O's process environment (`/proc/<pid>/environ` of another user), `/home/deploy` |
 | **deploy** (`deploy`) | `agentkit-deploy` (Ansible) | the project via ACL `u:deploy:rX` (artifacts, `pipeline.db`), its state dir, SSH key, vault password | — |
 
@@ -23,7 +23,7 @@ agentkit-runner ALL=(deploy) NOPASSWD: /usr/local/bin/agentkit-deploy check *, /
 
 - The orchestrator calls exactly `sudo -n -u agentkit-runner /usr/local/bin/agentkit-runner-exec
   <agent|exec|rebase|cleanup>` with cwd `/`, a two-variable environment and a JSON request on stdin.
-  `env_reset` + `!env_keep` drop everything else, so the GitLab token never reaches the runner side.
+  `env_reset` + `!env_keep` drop everything else, so the GitLab or GitHub token never reaches the runner side.
 - The deployer agent (running as the runner user) calls exactly `sudo -n -u deploy
   /usr/local/bin/agentkit-deploy <subcommand> <env> [<version>]`; the orchestrator puts this exact prefix
   (with the layout's bin dir) into the deployer's prompt, and the guard accepts only that prefix. The
@@ -65,18 +65,26 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 
 - Install the tool **root-owned and read-only** (`/opt/agentkit`, `/usr/local/bin`). Both wrappers run as
   other users through sudo, so neither the orchestrator nor the runner may be able to change their code.
-- Give the orchestrator a **dedicated GitLab identity**: a project access token, or on GitLab.com Free a
-  separate bot account with a personal access token. Use the Developer role, the scopes `api` +
-  `write_repository`, and an expiry date. Never use your own account.
-- **Protect** the default branch (push and merge: Maintainers only, no force push) and `v*` tags (create:
-  Maintainers). The orchestrator pushes only `feat/*`, `release/*` and `infra/*`. Production approval
+- Give the orchestrator a **dedicated identity** on the git host, never your own account. GitLab: a project
+  access token, or on GitLab.com Free a separate bot account with a personal access token; the Developer
+  role, the scopes `api` + `write_repository`, and an expiry date. GitHub: a separate account with the
+  Write role and a token with an expiry date and **without the Workflows permission** (see
+  [GitHub](integrations.md#github)).
+- **Protect** the default branch and `v*` tags. GitLab: push and merge Maintainers only, no force push;
+  tags created by Maintainers. GitHub: rulesets that require a pull request and block force pushes, with
+  only you on the bypass list. The orchestrator pushes only `feat/*`, `release/*` and `infra/*`. Production approval
   works only because it can't push the default branch.
-- **Merge with merge commits or squash, not fast-forward.** An approval counts only when every commit that
+- **Merge with merge commits or squash, not fast-forward** (on GitHub: turn rebase merging off). An approval counts only when every commit that
   touched it is on the default branch's first-parent chain, so a file merged in from an agent branch never
   counts; with fast-forward merges agent commits would land on that chain. The orchestrator also refuses
-  to push or open any agent MR whose diff touches `releases/approvals/**`, `**/vault.yml` or
-  `**/vault.index` (the task goes to `needs_human`). Where your GitLab tier allows it, also protect
-  `releases/approvals/` (and the vault files) with CODEOWNERS approval or push rules.
+  to push or open any agent MR whose diff touches `releases/approvals/**`, `**/vault.yml`,
+  `**/vault.index`, `.github/workflows/**` or `.github/actions/**` (the task goes to `needs_human`). Where
+  your GitLab tier or GitHub plan allows it, also protect `releases/approvals/` (and the vault files) with
+  CODEOWNERS approval or push rules.
+- **GitHub Actions run before review.** GitHub runs a pushed branch's workflows with the repository's
+  secrets. Agents can't change workflow files (the token lacks the Workflows permission and agent-kit
+  refuses such branches), but existing workflows still run agent-written code on every agent push, for
+  example the tests. Give those workflows no secrets they don't need, or limit them to the default branch.
 - Make **production credentials** reachable only by the deploy OS user: the SSH key in
   `/home/deploy/.ssh`, and the vault password file `0600 deploy:deploy`.
 - Run the whole thing in a VM or devcontainer that holds nothing else of value.
@@ -153,4 +161,5 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   orchestrator's own user (dev and tests only; a warning is logged once per run). Children still get a
   from-scratch environment, but an agent can read the token from the orchestrator's process or env file.
 - **The deploy user reads the whole project** via its ACL (as before), and the orchestrator keeps the
-  GitLab token. Keep the token's power small (Developer role, protected branches and tags, an expiry date).
+  GitLab or GitHub token. Keep the token's power small (Developer role on GitLab, Write role without Workflows on GitHub,
+  protected branches and tags, an expiry date).

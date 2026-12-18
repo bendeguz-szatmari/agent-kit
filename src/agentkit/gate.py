@@ -11,7 +11,7 @@ from pathlib import Path
 
 from agentkit import db
 from agentkit.clock import Clock, iso
-from agentkit.gitlab import GitLabApi, GitLabError
+from agentkit.forge import ForgeApi, ForgeError
 from agentkit.gitops import Git
 from agentkit.profile import Profile
 from agentkit.runnerclient import RunnerClient, RunnerError
@@ -93,7 +93,7 @@ class Gate:
     conn: sqlite3.Connection
     clock: Clock
     log_dir: Path
-    gitlab: GitLabApi | None = None
+    forge: ForgeApi | None = None
     infra_check_bin: str = "agentkit-infra-check"
 
     def steps_for(self, sha: str) -> list[str]:
@@ -134,12 +134,12 @@ class Gate:
         return result
 
     def _status(self, report: bool, sha: str, state: str, name: str, text: str, ref: str) -> None:
-        if not report or self.gitlab is None:
+        if not report or self.forge is None:
             return
         try:
-            self.gitlab.set_status(sha, state, name, status_text(text), ref=ref)
-        except GitLabError as exc:
-            log_file = self.log_dir / "agentkit-gitlab-errors.log"
+            self.forge.set_status(sha, state, name, status_text(text), ref=ref)
+        except ForgeError as exc:
+            log_file = self.log_dir / "agentkit-forge-errors.log"
             log_file.parent.mkdir(parents=True, exist_ok=True)
             with log_file.open("a", encoding="utf-8") as handle:
                 handle.write(f"{iso(self.clock.now())} status {state} for {sha}: {exc}\n")

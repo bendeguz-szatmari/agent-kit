@@ -2,10 +2,10 @@
 
 1. All tasks of a `milestone` are `done` on the default branch. The release-manager writes
    `CHANGELOG.md`, the version bump and release notes on `release/<version>`. The gate runs, and the
-   **orchestrator** opens the release MR. The release-manager has no `glab` and no push.
+   **orchestrator** opens the release MR. The release-manager has no `glab`, no `gh` and no push.
 2. You merge it. The step becomes `awaiting_tag` and you get a notification.
 3. You run `agentctl release tag <version>` with **your own** git credentials. It shows the merge commit,
-   creates the annotated tag `v<version>`, pushes it, and creates the GitLab release with the notes.
+   creates the annotated tag `v<version>`, pushes it, and creates the release on GitLab or GitHub with the notes.
 4. **Build:** the gate runs on the tag first. A red gate is `build_failed`. Then `build.command` runs (via
    `bash -c`, with `{version}` substituted and `build.env` set) as the runner user in a fresh checkout of the
 tag. The runner copies the artifacts (regular files and directories only, never through a symlink or out
@@ -24,7 +24,7 @@ of the checkout) into its outbox; the orchestrator copies them again without fol
 7. You run `agentctl approve-production <version>`. It shows what is on staging, asks for confirmation,
    then commits `releases/approvals/<version>-production` as you and pushes it.
 8. **Production:** the same artifact, with the same manifest checksum, is deployed. It is never
-   rebuilt. The deploy report is attached to the GitLab release and sent to Discord.
+   rebuilt. The deploy report is attached to the release on GitLab or GitHub and sent to Discord.
 
 **`agentkit-deploy` guarantees:**
 

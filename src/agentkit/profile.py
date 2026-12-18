@@ -24,6 +24,13 @@ class Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class Forge(StrEnum):
+    """The git host the project lives on; the profile names it explicitly."""
+
+    GITLAB = "gitlab"
+    GITHUB = "github"
+
+
 class Offering(StrEnum):
     COM = "gitlab.com"
     SELF_MANAGED = "self-managed"
@@ -78,6 +85,30 @@ class GitLabSection(Frozen):
                 )
         if "/" not in self.project_path:
             raise ValueError("project_path must be the full path, e.g. group/project")
+        return self
+
+
+class GitHubSection(Frozen):
+    host: str = "github.com"  # or a GitHub Enterprise Server host
+    repository: str  # owner/name
+    ca_cert: str = ""  # GitHub Enterprise Server only: CA bundle of an internal CA
+    bot_username: str  # the dedicated agent account that owns the token
+    token_env: str = "GITHUB_TOKEN"
+    human_reviewer: str
+
+    @model_validator(mode="after")
+    def _check(self) -> GitHubSection:
+        if self.repository.count("/") != 1 or not all(self.repository.split("/")):
+            raise ValueError("repository must be owner/name, e.g. acme/shop")
+        if not self.host or "/" in self.host:
+            raise ValueError("host must be a host name, e.g. github.com or github.example.com")
+        if self.host == "github.com" and self.ca_cert:
+            raise ValueError("ca_cert is for GitHub Enterprise Server only; github.com uses a public CA")
+        if self.bot_username.lower() == self.human_reviewer.lower():
+            raise ValueError(
+                "bot_username must be a dedicated agent account, not human_reviewer: GitHub cannot request a "
+                "review from the author of a pull request"
+            )
         return self
 
 
@@ -278,7 +309,9 @@ class NotificationsSection(Frozen):
 
 class Profile(Frozen):
     project: ProjectSection
-    gitlab: GitLabSection
+    forge: Forge
+    gitlab: GitLabSection | None = None
+    github: GitHubSection | None = None
     git: GitSection
     stack: StackSection
     gate: GateSection
@@ -288,6 +321,16 @@ class Profile(Frozen):
     budget: BudgetSection = BudgetSection()
     workflow: WorkflowSection = WorkflowSection()
     notifications: NotificationsSection
+
+    @model_validator(mode="after")
+    def _forge_section(self) -> Profile:
+        present = {Forge.GITLAB: self.gitlab is not None, Forge.GITHUB: self.github is not None}
+        if not present[self.forge]:
+            raise ValueError(f"forge is {self.forge.value}, so the {self.forge.value} section is required")
+        extra = [f.value for f, there in present.items() if there and f is not self.forge]
+        if extra:
+            raise ValueError(f"forge is {self.forge.value}: remove the {', '.join(extra)} section")
+        return self
 
     @model_validator(mode="after")
     def _gate_steps(self) -> Profile:
@@ -328,6 +371,8 @@ def parse_profile(raw: Any) -> Profile:
     todos = [f"{path}: still TODO" for path in find_todos(raw)]
     if todos:
         raise ProfileError(todos)
+    if "forge" not in raw and "gitlab" in raw:
+        raise ProfileError(["forge: required since GitHub support; add `forge: gitlab` to the profile"])
     try:
         return Profile.model_validate(raw)
     except ValidationError as exc:

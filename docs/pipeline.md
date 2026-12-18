@@ -47,16 +47,18 @@ the commit under test. Each step's timeout is the remaining gate
 budget, out of `gate.timeout_minutes`. If the commit touches `playbook_dir` (compared with the default
 branch), `agentkit-infra-check` becomes a required step. The gate posts commit status `gate.status_name`
 as `running`, then `success` or `failed`, with a description such as
-`runner-reported: lint ✓ unit ✓ e2e ✗ (3 failed)`, truncated to 255 characters. Logs go to `.agents/logs/gate-<ref>-<sha>-<ts>.log` and results to
+`runner-reported: lint ✓ unit ✓ e2e ✗ (3 failed)`, truncated to 255 characters (140 on GitHub, where
+`running` shows as pending). Logs go to `.agents/logs/gate-<ref>-<sha>-<ts>.log` and results to
 `gate_runs`.
 
-Why there is no GitLab CI:
+Why there is no GitLab CI or GitHub Actions:
 
 - **No runners** to host, register, secure or pay for. The gate runs where the toolchain already is.
 - **An independent check:** QA is an LLM grading the work, and the gate is plain commands with exit
   codes. An MR is opened, and a rebased MR is pushed, only when **both** are green.
-- **The result still shows on the MR:** the commit status creates an *external* pipeline that GitLab
-  displays, and "Pipelines must succeed" can use it (see [GitLab offering and tier matrix](integrations.md#gitlab-offering-and-tier-matrix)).
+- **The result still shows on the MR:** on GitLab the commit status creates an *external* pipeline, and
+  "Pipelines must succeed" can use it (see [GitLab offering and tier matrix](integrations.md#gitlab-offering-and-tier-matrix)).
+  On GitHub a ruleset can require the status (see [GitHub](integrations.md#github)).
 
 **The gate is advisory.** It runs as the runner user, the same OS user that runs the agents, so an agent
 could in principle tamper with what the gate executes or reports (build files, test config, tools in its
@@ -68,5 +70,5 @@ home). Hence the `runner-reported:` prefix on the status, a banner in every agen
 runs `git` and `bash` from `/usr/bin:/bin` (never from the runner's `~/.local/bin`), with
 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and hooks disabled; the steps keep the runner's PATH.
 
-`agentctl gate --local [<ref>]` runs the same gate without reporting to GitLab.
+`agentctl gate --local [<ref>]` runs the same gate without reporting a commit status.
 `agentctl gate <ref>` reports the status.

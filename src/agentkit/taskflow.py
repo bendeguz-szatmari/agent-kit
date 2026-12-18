@@ -23,8 +23,8 @@ from agentkit.branchpaths import (
 )
 from agentkit.clock import iso
 from agentkit.context import Ctx
+from agentkit.forge import forge_info
 from agentkit.gate import status_text
-from agentkit.gitlab import file_web_url
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.mrdesc import task_mr_description
 from agentkit.notify import Message
@@ -90,7 +90,12 @@ def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
 def scrub_names(profile: Profile, existing: str = "") -> str:
     """Env var names the profile points at for credentials, merged with an existing scrub list."""
     discord = profile.notifications.discord
-    names = [*existing.split(","), profile.gitlab.token_env, discord.alerts_webhook_env, discord.log_webhook_env]
+    names = [
+        *existing.split(","),
+        forge_info(profile).token_env,
+        discord.alerts_webhook_env,
+        discord.log_webhook_env,
+    ]
     return ",".join(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
@@ -409,10 +414,10 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
     if problem:
         return _stop(ctx, row, task, None, problem)
     ctx.git.push_branch(row.branch, force_with_lease_sha=_push_lease(ctx, row))
-    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate_summary), ref=row.branch)
-    existing = ctx.gitlab.find_open_mr(row.branch)
-    section = ctx.profile.gitlab
-    backlog_url = file_web_url(section, ctx.profile.default_branch, f"backlog/{task.file}") if task else ""
+    ctx.forge.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate_summary), ref=row.branch)
+    existing = ctx.forge.find_open_mr(row.branch)
+    info = ctx.forge_info
+    backlog_url = info.file_url(ctx.profile.default_branch, f"backlog/{task.file}") if task else ""
     if existing is None:
         prefix = "[infra] " if row.type == TaskType.INFRA.value else ""
         title = f"{prefix}{row.id}: {task.title if task else row.title}"
@@ -421,11 +426,11 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
             row.id,
             gate_summary,
             backlog_url,
-            section.human_reviewer,
+            info.human_reviewer,
             build_config_paths(ctx, changed),
         )
-        existing = ctx.gitlab.create_mr(
-            row.branch, ctx.profile.default_branch, title, description, section.human_reviewer
+        existing = ctx.forge.create_mr(
+            row.branch, ctx.profile.default_branch, title, description, info.human_reviewer
         )
     updated = db.update_task(
         ctx.conn, row, ctx.now(), step="review", mr_iid=existing.iid, mr_url=existing.web_url, head_sha=sha
@@ -470,9 +475,9 @@ def advance(ctx: Ctx, d: Decision, row: db.TaskRow, tasks: dict[str, Task], qa_o
 def drop_task(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
     if row.mr_iid:
         try:
-            ctx.gitlab.close_mr(row.mr_iid)
+            ctx.forge.close_mr(row.mr_iid)
         except Exception as exc:
-            log.warning("could not close MR !%s: %s", row.mr_iid, exc)
+            log.warning("could not close %s: %s", ctx.forge_info.mr_ref(row.mr_iid), exc)
     forget_workspace(ctx, row)
     return db.update_task(ctx.conn, row, ctx.now(), step="dropped", worktree="")
 

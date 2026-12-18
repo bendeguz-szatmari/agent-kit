@@ -1,6 +1,6 @@
 ---
 name: configure-project
-description: Interactive one-time setup of agent-kit for this project - proposes and fills .agents/profile.yaml and .agents/domain.md, bootstraps the deployment code, tries the commands, and walks the human through GitLab, branch protection and Discord setup. Run it manually with /configure-project.
+description: Interactive one-time setup of agent-kit for this project - proposes and fills .agents/profile.yaml and .agents/domain.md, bootstraps the deployment code, tries the commands, and walks the human through GitLab or GitHub, branch protection and Discord setup. Run it manually with /configure-project.
 disable-model-invocation: true
 allowed-tools:
   - "Read"
@@ -49,7 +49,7 @@ Look for evidence of the stack and propose values for `stack`, `gate` and `build
 - frameworks and UI libraries from the dependencies; the database from drivers, ORM, `docker-compose*.yml`
   services and migration folders (and their tool);
 - test setup: unit test framework, end-to-end tool and its config, existing test folders;
-- existing scripts (`package.json` scripts, Gradle tasks, `Makefile`, CI files such as `.gitlab-ci.yml`)
+- existing scripts (`package.json` scripts, Gradle tasks, `Makefile`, CI files such as `.gitlab-ci.yml` or `.github/workflows/`)
   that reveal the real install, build, lint, test and dev-server commands;
 - code conventions (lint/format config, folder structure) for `stack.conventions`.
 
@@ -90,7 +90,8 @@ Go through these groups, one at a time:
    usage data never arrives in headless runs, see the README), `max_qa_retries`, `max_turns` overrides,
    `agent_timeout_minutes`.
 
-GitLab and git identity fields are filled in step 5.
+The git host fields (`forge` and its `gitlab` or `github` section) and the git identity are filled in
+step 5.
 
 ## Step 3: Fill in the files and validate
 
@@ -125,13 +126,18 @@ Only if `deploy.playbook_dir` doesn't exist yet or is empty:
 
 1. Run each `stack.commands` entry (install first; for `dev_server`, start it, check it responds, stop it).
    Report what works and fix the profile for what doesn't.
-2. Ask the human to run `! agentctl gate --local` (full gate in a clean worktree, no GitLab reporting).
+2. Ask the human to run `! agentctl gate --local` (full gate in a clean worktree, no commit status reported).
 3. Ask the human to run `! agentctl build --trial` (builds `HEAD` into a temporary directory and lists the
    collected artifacts). Check that every `build.artifacts` entry matched.
 4. Ask the human to run `! agentkit-infra-check` (if `playbook_dir` exists).
 5. Summarize: a table of each check and its result.
 
-## Step 5: GitLab setup
+## Step 5: Git host setup
+
+Ask where the repository lives (`git remote -v` usually tells): GitLab or GitHub. Set `forge: gitlab` or
+`forge: github` and keep only that host's section in the profile. Then follow 5A or 5B, and 6A or 6B.
+
+### Step 5A: GitLab
 
 1. Ask: GitLab.com or self-managed? Which tier (of the namespace on GitLab.com, or the instance license)?
    Set `gitlab.offering`, `host`, `tier`, `project_path` (from `git remote -v` if it points at GitLab).
@@ -171,7 +177,50 @@ Only if `deploy.playbook_dir` doesn't exist yet or is empty:
    human's own git e-mail, because it is how agent commits are told apart). Ask the human to run
    `! agentkit-validate` again.
 
-## Step 6: GitLab project settings
+### Step 5B: GitHub
+
+1. Ask: github.com or GitHub Enterprise Server? Set `github.host` (`github.com` or the server's host name)
+   and `github.repository` (`owner/name`, from `git remote -v`). Ask for `human_reviewer` (the human's
+   GitHub username).
+2. **Enterprise Server only:** confirm the host with `curl -sS https://<host>/api/v3/meta`. If TLS fails
+   because of an internal CA, offer to set `github.ca_cert` to the CA bundle path and retry with
+   `--cacert <path>`.
+3. **Agent account:** a dedicated GitHub account for the agents, never the human's own (GitHub cannot
+   request a review from a pull request's author, and agent commits must be told apart). Add it to the
+   repository with the **Write** role (organization: a team or direct access; personal repository: invite
+   it as a collaborator) and accept the invitation as the agent account. Set `github.bot_username`.
+4. **Walk through creating the token** as the agent account, with an **expiry date**:
+   - **Repository owned by an organization:** a fine-grained personal access token. Resource owner: the
+     organization (an owner may have to allow or approve fine-grained tokens). Repository access: only this
+     repository. Permissions: **Contents** read and write, **Pull requests** read and write, **Commit
+     statuses** read and write (Metadata read is added automatically).
+   - **Repository owned by a personal account:** fine-grained tokens of a collaborator cannot reach it, so
+     use a classic token with only the **`repo`** scope.
+   - **Never grant Workflows** (fine-grained) or the **`workflow`** scope (classic). Without it GitHub refuses
+     any push that adds or changes a workflow file, so an agent branch can never run code with the
+     repository's secrets. agent-kit also refuses to push such branches.
+   - The human stores the token in the env var named by `github.token_env` (outside the repo) and makes it
+     available to this session; it is never pasted into the chat.
+5. **Check access** with curl against the API base (`https://api.github.com`, or
+   `https://<host>/api/v3`; add `--cacert <ca_cert>` when set; headers
+   `Authorization: Bearer $GITHUB_TOKEN` and `Accept: application/vnd.github+json`; never echo the token):
+   - `GET /user`: `login` is `bot_username`. The response header `github-authentication-token-expiration`
+     shows the expiry; it must be present;
+   - classic token only: the `x-oauth-scopes` response header lists `repo` and not `workflow`;
+   - `GET /repos/<owner>/<name>`: reachable, `permissions.push` is `true` and `permissions.admin` is `false`;
+   - `GET /repos/<owner>/<name>/collaborators/<human_reviewer>`: HTTP 204 (the reviewer can be requested).
+6. **Commit status test on a throwaway branch:** read the default branch head
+   (`GET /repos/<owner>/<name>/git/ref/heads/<default branch>`), create
+   `POST /repos/<owner>/<name>/git/refs` with `ref=refs/heads/agentkit-status-test` and that `sha`, then
+   `POST /repos/<owner>/<name>/statuses/<sha>` with `state=success`, `context=agentkit/token-test`,
+   `description=agent-kit token test`; expect HTTP 201. Then delete the branch
+   (`DELETE /repos/<owner>/<name>/git/refs/heads/agentkit-status-test`).
+7. Set `git.agent_name` and `git.agent_email`. Suggest the agent account's noreply address
+   (`<id>+<login>@users.noreply.github.com`, with the `id` from `GET /user`) so commits link to it; it must
+   differ from the human's own git e-mail, because it is how agent commits are told apart. Ask the human to
+   run `! agentkit-validate` again.
+
+## Step 6A: GitLab project settings
 
 Walk the human through these (Settings -> Repository, and Settings -> Merge requests):
 
@@ -192,8 +241,39 @@ Walk the human through these (Settings -> Repository, and Settings -> Merge requ
    - Merge request pipelines take precedence over branch pipelines and external statuses: if the project
      still has a `.gitlab-ci.yml` that creates merge request pipelines, their result decides instead of the
      gate. Check for one.
-   Confirm the behavior on this GitLab version (step 5's `/api/v4/version`) with the throwaway-branch test or a
+   Confirm the behavior on this GitLab version (step 5A's `/api/v4/version`) with the throwaway-branch test or a
    first real merge request, then suggest enabling the check if it honors the external status.
+
+## Step 6B: GitHub repository settings
+
+Walk the human through these (Settings -> Rules -> Rulesets, and Settings -> General):
+
+1. **Ruleset for the default branch** (target: the default branch; enforcement: active):
+   - **Require a pull request before merging**, **Require status checks to pass** with the gate's
+     `gate.status_name` (it appears after the first status, e.g. from step 5B's status test), **Block force pushes** and
+     **Restrict deletions**.
+   - **Bypass list: the human only** (or the Repository admin role). `agentctl approve-production`,
+     `agentctl secrets set` and the human's own backlog edits commit straight to the default branch with
+     the human's credentials, so the human must be able to push there. The agent account has the Write role
+     and is never on the bypass list, so it can push only its own `feat/*`, `release/*` and `infra/*`
+     branches. Production approvals rely on this.
+   - On a plan without rulesets for private repositories, use classic branch protection with the same
+     settings, and leave "Do not allow bypassing the above settings" off so the human, as an admin, can
+     still push.
+2. **Ruleset for tags `v*`:** **Restrict creations**, **Restrict updates** and **Restrict deletions**, with
+   the human on the bypass list. Release tags are created by `agentctl release tag <version>`, which the
+   human runs with their own credentials after merging the release pull request.
+3. **General -> Pull Requests:** allow **merge commits** and/or **squash merging**, and turn **rebase merging
+   off**: a production approval counts only from commits on the default branch's first-parent chain, and
+   rebase merging puts agent commits on that chain like a fast-forward. Turn on **Automatically delete head
+   branches** (GitLab deletes the source branch per merge request; GitHub only has this repository
+   setting).
+4. **Required checks and the human's own pull requests:** with the gate status required, a pull request
+   without it cannot merge. For the human's own pull requests, run `agentctl gate <ref>` (it reports the
+   status) or commit directly to the default branch through the bypass.
+5. **Existing GitHub Actions:** workflows that run on `push` or `pull_request` also run for agent branches,
+   with the workflow files as they are on the branch, which agents cannot change. Decide whether their
+   checks should also be required. Agent-kit itself does not need Actions.
 
 ## Step 7: Discord
 

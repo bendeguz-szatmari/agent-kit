@@ -13,7 +13,7 @@ import yaml
 
 from agentkit import EXIT_OK, orchestrator
 from agentkit import profile as profile_mod
-from agentkit.gitlab import HttpGitLab
+from agentkit.forge.gitlab import HttpGitLab
 from agentkit.profile import parse_profile
 
 from .conftest import git
@@ -71,17 +71,17 @@ def gitlab_self_managed(protocol: str, ca_cert: str) -> dict[str, Any]:
 
 CASES = [
     pytest.param(gitlab_free(), "https://gitlab.com/api/v4", "bot_user (demo-bot)", id="com-free-bot-user"),
-    pytest.param(gitlab_premium(), "https://gitlab.com/api/v4", "project_token,", id="com-premium-project-token"),
+    pytest.param(gitlab_premium(), "https://gitlab.com/api/v4", "project_token", id="com-premium-project-token"),
     pytest.param(
         gitlab_self_managed("https", certifi.where()),
         "https://git.internal.example:8443/api/v4",
-        "project_token,",
+        "project_token",
         id="self-managed-https-ca-cert",
     ),
     pytest.param(
         gitlab_self_managed("http", ""),
         "http://git.internal.example:8443/api/v4",
-        "project_token,",
+        "project_token",
         id="self-managed-http",
     ),
 ]
@@ -127,9 +127,11 @@ def test_validate_and_dry_run(
     assert orchestrator.main(["--project", str(root), "--dry-run"]) == EXIT_OK
 
     captured = capsys.readouterr()
-    assert f"dry-run: GitLab API DryRunGitLab -> {api} project={gitlab['project_path']}" in captured.out
-    assert f"dry-run: agent identity {identity}" in captured.out
-    assert "commits as agent-kit <agent@example.com>" in captured.out
+    assert (
+        f"dry-run: GitLab API {api} project={gitlab['project_path']}; agent identity {identity} (DryRunForge)"
+        in captured.out
+    )
+    assert "dry-run: agent commits as agent-kit <agent@example.com>" in captured.out
     assert "dry-run: 1 eligible candidate(s): T-0001" in captured.out
     # A dry run creates no state: no pipeline.db, no runtime directories, no logs.
     assert not (root / ".agents" / "state" / "pipeline.db").exists()
@@ -142,6 +144,7 @@ def test_http_client_uses_api_base_token_header_and_ca(
     make_profile_data: Callable[..., dict[str, Any]], gitlab: dict[str, Any], api: str, identity: str
 ) -> None:
     section = parse_profile(make_profile_data(gitlab=gitlab)).gitlab
+    assert section is not None
     client_owner = HttpGitLab(section=section, token="glpat-test")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)  # httpx >= 0.28 deprecates verify=<path str>

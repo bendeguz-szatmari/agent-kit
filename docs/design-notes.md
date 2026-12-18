@@ -26,3 +26,6 @@
   Claude Agent SDK for Python can replace `ClaudeCliRunner` without changing the orchestrator.
 - **Other notification channels:** Telegram, Slack or ntfy, as new implementations of the channel
   interface in `notify.py`.
+- **GitHub App authentication:** short-lived installation tokens instead of a personal access token of an
+  agent account, minted before each run. The forge interface in `agentkit/forge/` and the `x-access-token`
+  git username already fit it.

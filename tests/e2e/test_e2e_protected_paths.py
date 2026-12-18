@@ -25,8 +25,8 @@ def test_branch_with_forged_approval_is_not_pushed(make_project: Callable[..., P
     assert row.step == "needs_human"
     assert "releases/approvals/9.9.9-production" in row.blocked_reason
     assert git("ls-remote", "--heads", str(project.origin), "feat/T-0001", cwd=project.tmp) == ""
-    assert project.gitlab.created == []
-    assert project.gitlab.statuses == []
+    assert project.forge.created == []
+    assert project.forge.statuses == []
 
 
 def test_mr_flags_runner_reported_gate_and_build_config_changes(make_project: Callable[..., Project]) -> None:
@@ -39,9 +39,9 @@ def test_mr_flags_runner_reported_gate_and_build_config_changes(make_project: Ca
 
     # Assert
     assert project.task("T-0001").step == "review"
-    (status,) = project.gitlab.statuses
+    (status,) = project.forge.statuses
     assert status.description.startswith("runner-reported: ")
-    (created,) = project.gitlab.created
+    (created,) = project.forge.created
     assert "gate ran on the agent runner" in created["description"]
     assert "## ⚠️ Build/test configuration changed" in created["description"]
     assert "- `package.json`" in created["description"]

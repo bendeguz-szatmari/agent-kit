@@ -1,4 +1,4 @@
-"""Keep open agent MRs rebased on the default branch (the only force-push in the system)."""
+"""Keep open agent MRs (merge or pull requests) rebased on the default branch (the only force-push in the system)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from dataclasses import replace
 from agentkit import db
 from agentkit.backlog import Task
 from agentkit.context import Ctx
+from agentkit.forge import ForgeError
 from agentkit.gate import status_text
-from agentkit.gitlab import GitLabError
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.pm import Decision
 from agentkit.runnerclient import RunnerError
@@ -38,10 +38,10 @@ def _comment_once(ctx: Ctx, row: db.TaskRow, key: str, body: str) -> None:
     if row.mr_iid is None or db.notification_sent_since(ctx.conn, key, row.id, since):
         return
     try:
-        ctx.gitlab.comment_mr(row.mr_iid, body)
+        ctx.forge.comment_mr(row.mr_iid, body)
         db.record_notification(ctx.conn, key, row.id, ctx.now())
-    except GitLabError as exc:
-        log.warning("comment on !%s failed: %s", row.mr_iid, exc)
+    except ForgeError as exc:
+        log.warning("comment on %s failed: %s", ctx.forge_info.mr_ref(row.mr_iid), exc)
 
 
 def rebase_all(ctx: Ctx, decision: Decision, tasks: dict[str, Task], allow_agents: bool) -> None:
@@ -63,7 +63,7 @@ def rebase_one(ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None,
             ctx,
             row,
             "rebase_skipped_human",
-            f"@{ctx.profile.gitlab.human_reviewer} the default branch moved, but this MR contains commits not "
+            f"@{ctx.forge_info.human_reviewer} the default branch moved, but this {ctx.forge_info.mr_term} contains commits not "
             "made by agent-kit, so it will not be rebased automatically. Please rebase it yourself.",
         )
         return
@@ -147,6 +147,6 @@ def _push(ctx: Ctx, row: db.TaskRow, task: Task | None, remote_sha: str, summary
         return
     sha = branch_head(ctx, row.branch)
     ctx.git.push_branch(row.branch, force_with_lease_sha=remote_sha)
-    ctx.gitlab.set_status(sha, "success", ctx.profile.gate.status_name, status_text(summary), ref=row.branch)
+    ctx.forge.set_status(sha, "success", ctx.profile.gate.status_name, status_text(summary), ref=row.branch)
     db.update_task(ctx.conn, row, ctx.now(), head_sha=sha, gate_result="success")
     log.info("rebased %s onto %s", row.id, ctx.default_ref)
