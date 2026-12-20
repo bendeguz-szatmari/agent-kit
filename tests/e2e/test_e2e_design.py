@@ -57,3 +57,27 @@ def test_branch_that_changes_design_material_is_not_pushed(make_project: Callabl
     assert row.step == "needs_human"
     assert "design/T-0001/form.html" in row.blocked_reason
     assert git("ls-remote", "--heads", str(project.origin), "feat/T-0001", cwd=project.tmp) == ""
+
+
+def test_agents_are_told_about_the_design_material(make_project: Callable[..., Project]) -> None:
+    # Arrange
+    project = make_project({"T-0001-signup.md": task_md("T-0001", "Signup form", status="idea")})
+    project.commit_on_main(
+        {
+            "design/README.md": "# Design\nUse the tokens in shared/.\n",
+            "design/shared/tokens.css": ":root { --accent: #0a7; }\n",
+            "design/T-0001/form.html": "<form></form>\n",
+            "backlog/T-0001-signup.md": DESIGN_TASK,
+        },
+        "T-0001 with its design",
+    )
+
+    # Act
+    assert project.run() == 0
+
+    # Assert: every task-bound role gets the paths, the shared rules and the precedence
+    prompts = {c.role: c.prompt for c in project.agents.calls if c.task == "T-0001"}
+    for role in ("architect", "developer", "qa"):
+        assert "design/shared, design/T-0001/form.html" in prompts[role]
+        assert "design/README.md holds the shared design rules" in prompts[role]
+        assert "never copy their code" in prompts[role]

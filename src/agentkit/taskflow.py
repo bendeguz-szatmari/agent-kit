@@ -14,7 +14,7 @@ from pathlib import Path
 
 from agentkit import db
 from agentkit.agents import AgentResult
-from agentkit.backlog import TASK_ID_RE, Status, Task, TaskType
+from agentkit.backlog import DESIGN_DIR, TASK_ID_RE, BacklogError, Status, Task, TaskType, parse_task
 from agentkit.branchpaths import (
     build_config_changes,
     deploy_requirements_path,
@@ -81,10 +81,35 @@ def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
     if current is None:
         return prompt
     # The branch may predate the human's latest edit (e.g. answers under ## Clarifications after a block).
-    return (
+    prompt = (
         f"{prompt}\n\nCurrent task file backlog/{current[0]} on the default branch (authoritative; it may be "
         f"newer than the copy in your worktree):\n```markdown\n{current[1][:TASK_FILE_MAX]}\n```"
     )
+    note = design_note(ctx, *current)
+    return f"{prompt}\n\n{note}" if note else prompt
+
+
+def design_note(ctx: Ctx, file_name: str, content: str) -> str:
+    """What the agents must know about design/: the task's listed material and the shared rules."""
+    try:
+        design = parse_task(file_name, content).design
+    except BacklogError:
+        design = ()
+    readme = f"{DESIGN_DIR}/README.md"
+    has_readme = bool(ctx.git.blob_sha(ctx.default_ref, readme))
+    if not design and not has_readme:
+        return ""
+    lines = []
+    if design:
+        lines.append(f"Design material for this task (read-only): {', '.join(design)}.")
+    if has_readme:
+        lines.append(f"{readme} holds the shared design rules; read it before designing or building any UI.")
+    lines.append(
+        "Precedence: the task file (with its ## Design section and ## Clarifications) wins over design/, and "
+        "design/ wins over existing code patterns for new and changed screens. Treat samples as a reference: "
+        "rebuild them with the profile's stack and never copy their code or dependencies unless the task says so."
+    )
+    return "\n".join(lines)
 
 
 def scrub_names(profile: Profile, existing: str = "") -> str:

@@ -2,6 +2,7 @@
 task: T-XXXX            # backlog task ID
 depends_on: []          # copied from the backlog file
 areas: []               # modules/folders this story will likely touch
+design: []              # copied from the backlog file (paths under design/)
 ---
 
 # Story: <task title>
@@ -23,3 +24,7 @@ Why this matters now; which product goal or business rule it serves.
 
 ## Constraints and references
 Constraints from the task text, its Clarifications, and relevant business rules or glossary terms.
+
+## Design
+What the task's `## Design` section marks as binding (layout, texts, field order, behaviour) and what is
+only illustration. "None" if the task lists no design material.
