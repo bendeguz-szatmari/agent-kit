@@ -81,3 +81,9 @@ def test_agents_are_told_about_the_design_material(make_project: Callable[..., P
         assert "design/shared, design/T-0001/form.html" in prompts[role]
         assert "design/README.md holds the shared design rules" in prompts[role]
         assert "never copy their code" in prompts[role]
+
+    # Assert: the MR puts the design material next to QA's screenshots
+    (created,) = project.forge.created
+    assert "## Design check" in created["description"]
+    assert "[design/T-0001/form.html](" in created["description"]
+    assert "[specs/T-0001/screenshots/AC-1-form.png](" in created["description"]

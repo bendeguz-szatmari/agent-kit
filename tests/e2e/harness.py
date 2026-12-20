@@ -332,6 +332,8 @@ class StubAgents:
             f"{verdict}\n# QA report\n\n## Results per criterion\n| Criterion | Result | Test(s) | Evidence |\n"
             f"|---|---|---|---|\n| AC-1 | {verdict.lower()} | e2e | stub |\n",
         )
+        if "Design material for this task" in request.prompt:
+            _write(request.cwd / "specs" / request.task / "screenshots" / "AC-1-form.png", "fake png\n")
         return AgentResult("DONE", f"qa {verdict}")
 
     def _release_manager(self, request: AgentRequest) -> AgentResult:

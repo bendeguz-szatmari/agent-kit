@@ -9,6 +9,8 @@ SECTION_MAX = 6000
 CHECKLIST_MAX = 20000
 HEADING_UP_RE = re.compile(r"^#(#+ )", re.MULTILINE)
 MAX_LISTED_PATHS = 50
+MAX_SCREENSHOTS = 20
+SCREENSHOT_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 SpecReader = Callable[[str], str | None]  # spec file name -> content (from `git show`), None if missing
 GATE_BANNER = (
     "> ℹ️ The test gate ran on the agent runner (the same OS user that runs the agents), so its commit status "
@@ -39,6 +41,33 @@ def build_config_section(paths: Sequence[str]) -> list[str]:
     ]
 
 
+Link = tuple[str, str]  # (repository path, URL)
+
+
+def design_section(design: Sequence[Link], screenshots: Sequence[Link]) -> list[str]:
+    """Markdown lines putting the task's design material next to QA's screenshots (nothing when both are
+    empty). Looks are not part of the QA verdict: this is for the human to compare."""
+    if not design and not screenshots:
+        return []
+    lines = [
+        "## Design check",
+        "",
+        "Compare the screenshots with the design material; QA does not judge looks.",
+        "",
+    ]
+    if design:
+        lines += ["Design material:", "", *(f"- [{path}]({url})" for path, url in design), ""]
+    if screenshots:
+        shown = screenshots[:MAX_SCREENSHOTS]
+        more = [f"- …and {len(screenshots) - MAX_SCREENSHOTS} more"] if len(screenshots) > MAX_SCREENSHOTS else []
+        lines += ["Screenshots from QA:", "", *(f"- [{path}]({url})" for path, url in shown), *more, ""]
+    return lines
+
+
+def is_screenshot(name: str) -> bool:
+    return name.lower().endswith(SCREENSHOT_SUFFIXES)
+
+
 def task_mr_description(
     read: SpecReader,
     task_id: str,
@@ -46,6 +75,8 @@ def task_mr_description(
     backlog_url: str,
     reviewer: str,
     build_config: Sequence[str] = (),
+    design: Sequence[Link] = (),
+    screenshots: Sequence[Link] = (),
 ) -> str:
     parts = [f"Task **{task_id}** · backlog file: {backlog_url}", "", GATE_BANNER, ""]
     parts += build_config_section(build_config)
@@ -68,6 +99,7 @@ def task_mr_description(
         body = _clean(read(name))
         if body:
             parts += [f"## {title}", "", body, ""]
+    parts += design_section(design, screenshots)
     parts += ["## Test gate", "", f"`{gate_summary}`", "", f"/cc @{reviewer}" if reviewer else ""]
     return "\n".join(parts).strip() + "\n"
 

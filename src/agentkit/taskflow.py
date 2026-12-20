@@ -26,7 +26,7 @@ from agentkit.context import Ctx
 from agentkit.forge import forge_info
 from agentkit.gate import status_text
 from agentkit.handoff import Handoff, action_for, hand_off
-from agentkit.mrdesc import task_mr_description
+from agentkit.mrdesc import is_screenshot, task_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
@@ -422,6 +422,14 @@ def branch_changes(ctx: Ctx, branch: str) -> list[str]:
     return ctx.git.changed_paths(ctx.default_ref, f"refs/heads/{branch}")
 
 
+def screenshot_paths(ctx: Ctx, row: db.TaskRow) -> list[str]:
+    """Image files QA saved under specs/<id>/screenshots/ on the task branch."""
+    directory = f"specs/{row.id}/screenshots"
+    return [
+        f"{directory}/{n}" for n in ctx.git.list_dir(f"refs/heads/{row.branch}", directory) if is_screenshot(n)
+    ]
+
+
 def protected_problem(changed: list[str]) -> str:
     """Why an agent branch must not be pushed ('' when it touches no human-owned path)."""
     hits = protected_changes(changed)
@@ -453,6 +461,8 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
             backlog_url,
             info.human_reviewer,
             build_config_paths(ctx, changed),
+            design=[(p, info.file_url(ctx.profile.default_branch, p)) for p in (task.design if task else ())],
+            screenshots=[(p, info.file_url(row.branch, p)) for p in screenshot_paths(ctx, row)],
         )
         existing = ctx.forge.create_mr(
             row.branch, ctx.profile.default_branch, title, description, info.human_reviewer
