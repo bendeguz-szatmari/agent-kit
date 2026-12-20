@@ -34,10 +34,15 @@ priority: 2             # 1 = highest
 milestone: 0.3.0        # optional; groups tasks into a release (version x.y.z)
 depends_on: [T-0009]    # task IDs that must be done (merged) first
 areas: [reports, export] # optional hint: modules/folders it will likely touch
+design: [design/T-0012/] # optional: design material under design/ (must exist)
 ---
 
 ## What and why
 Free text: the need, who it's for, any constraints.
+
+## Design
+Binding: the field order and labels in design/T-0012/report.html, the PDF's header layout.
+Illustration only: colours, the sample data, the mockup's JavaScript.
 
 ## Notes
 Optional links, examples, screenshots.
@@ -45,6 +50,10 @@ Optional links, examples, screenshots.
 ## Clarifications
 Answers to the agents' open questions go here (add them when a task is blocked).
 ```
+
+Put mockups, screenshots and other design material in `design/` (see `design/README.md`), not in this
+folder: `design/T-0012/` for one task, `design/shared/` for what many tasks follow. The agents read it but
+never change it.
 
 ## Milestones (`MILESTONES.md`, optional)
 

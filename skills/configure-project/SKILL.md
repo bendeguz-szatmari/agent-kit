@@ -52,6 +52,9 @@ Look for evidence of the stack and propose values for `stack`, `gate` and `build
 - existing scripts (`package.json` scripts, Gradle tasks, `Makefile`, CI files such as `.gitlab-ci.yml` or `.github/workflows/`)
   that reveal the real install, build, lint, test and dev-server commands;
 - code conventions (lint/format config, folder structure) for `stack.conventions`.
+- design material: if `design/` holds code (HTML/CSS/JS mockups), check that the lint, format and test
+  commands skip it (their ignore files or config) and propose the exclusion if not. Agents never edit
+  `design/`, so a lint error there could never be fixed.
 
 For an empty repository, ask what the human wants to build with and propose a coherent stack.
 

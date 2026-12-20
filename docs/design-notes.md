@@ -29,12 +29,6 @@
   the runner's `env_file`, a memory limit, a configurable data directory); `--no-docker` skips it, and a
   host without systemd gets a warning instead of a failure. To settle: cleanup of old containers and
   images, and a health check that tells "Docker unreachable" apart from failing tests.
-- **Samples for backlog tasks:** a documented place for reference material such as an HTML/CSS/JS mockup or
-  a screenshot: `backlog/samples/<task id>/`, linked from a `## Samples` section of the task that says what is
-  binding (layout, texts, behaviour) and what is only illustration. The agents read a sample as a
-  reference and never copy its code or dependencies unchecked. Needs: the task template, `agentctl new`,
-  the po/architect/developer/qa prompts, a check for missing files and a size limit in
-  `agentkit-validate`, and samples kept out of lint and builds.
 - **Agent SDK runner:** `agents.py` hides the CLI behind the `AgentRunner` protocol. A runner built on the
   Claude Agent SDK for Python can replace `ClaudeCliRunner` without changing the orchestrator.
 - **Other notification channels:** Telegram, Slack or ntfy, as new implementations of the channel

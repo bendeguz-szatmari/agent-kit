@@ -775,6 +775,7 @@ project_install() {
   copy_file "$KIT_DIR/templates/product.md" "$PROJECT/.agents/product.md"
   copy_file "$KIT_DIR/templates/backlog/README.md" "$PROJECT/backlog/README.md"
   copy_file "$KIT_DIR/templates/backlog/task.md" "$PROJECT/backlog/task.md"
+  copy_file "$KIT_DIR/templates/design/README.md" "$PROJECT/design/README.md"
   copy_kit_templates
   mkdir -p "$PROJECT/specs"
   [[ -e "$PROJECT/specs/.gitkeep" ]] || touch "$PROJECT/specs/.gitkeep"

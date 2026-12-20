@@ -78,7 +78,7 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   touched it is on the default branch's first-parent chain, so a file merged in from an agent branch never
   counts; with fast-forward merges agent commits would land on that chain. The orchestrator also refuses
   to push or open any agent MR whose diff touches `releases/approvals/**`, `**/vault.yml`,
-  `**/vault.index`, `.github/workflows/**` or `.github/actions/**` (the task goes to `needs_human`). Where
+  `**/vault.index`, `.github/workflows/**`, `.github/actions/**` or `design/**` (the task goes to `needs_human`). Where
   your GitLab tier or GitHub plan allows it, also protect `releases/approvals/` (and the vault files) with
   CODEOWNERS approval or push rules.
 - **GitHub Actions run before review.** GitHub runs a pushed branch's workflows with the repository's
@@ -136,6 +136,8 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   still produce malicious bytes. **Your staging review is the trust anchor:** approve production only for
   what you checked on staging, and never commit approvals ahead of time. (Future: an independent CI
   rebuild of the tag and a checksum comparison.)
+- **Design material is human-owned, but the agents read it.** Treat `design/` like the task text: an agent
+  follows what it says. Keep secrets and real customer data out of it, and review changes to it like code.
 - **The gate is advisory (runner-reported).** It runs as the same OS user as the agents; see
   [The test gate](pipeline.md#the-test-gate-why-it-replaces-gitlab-ci). Review build/test configuration changes in every MR.
 - **The runner user holds the Claude credential** (its Claude login, or the API key in `env_file`). Any

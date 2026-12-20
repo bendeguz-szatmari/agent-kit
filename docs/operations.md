@@ -106,6 +106,7 @@ request, story areas) with `git show` from its own repository.
 | An MR that can't be merged with "Pipelines must succeed" | It has no pipeline. Run `agentctl gate <ref>` (see [GitLab](integrations.md#gitlab-offering-and-tier-matrix)) |
 | A GitHub pull request waits for the required gate status | It has no status. Run `agentctl gate <ref>` (see [GitHub](integrations.md#github)) |
 | A task stops with "GitHub Actions workflows" in the reason | The agent branch changed `.github/workflows/` or `.github/actions/`. Make that change yourself on the default branch, remove it from the branch, then `agentctl resume <id>` |
+| A task stops with "design material" in the reason | The agent branch changed `design/`, which only you change. Remove that change from the branch (or make it yourself on the default branch), then `agentctl resume <id>` |
 | `install.sh`: `... is not valid JSON` | Fix `.claude/settings.json` by hand, then re-run |
 
 Logs:

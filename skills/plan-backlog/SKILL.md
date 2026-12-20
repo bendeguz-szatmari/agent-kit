@@ -48,6 +48,8 @@ next. The human may stop after any step and re-run the skill later (for example 
 2. `.agents/domain.md`, `.agents/profile.yaml` (`project`, `stack` summary, `deploy.environments`, and
    `workflow`), and `backlog/README.md` (the task format).
 3. `backlog/MILESTONES.md` if it exists, and every `backlog/T-*.md` (front matter and `## What and why`).
+4. `design/README.md` and the list of files under `design/` (names only; open a file only when a task
+   needs it).
    Note the highest task ID, every existing milestone, and each task's status.
 4. Summarize for the human: product in two sentences, existing milestones with done/todo/idea counts,
    and what looks unplanned.
@@ -116,6 +118,10 @@ Ask which milestone to plan (default: the first one without tasks). For it, prop
 - **Ordered:** `depends_on` lists the tasks that must be merged first (keep chains short, never circular);
   `priority` 1 (highest) to 5; `areas` names the likely modules or folders (short lowercase words).
 - **In the milestone:** `milestone: <version>` of the milestone being planned.
+- **Designed:** when material under `design/` covers the task's screens, list it in `design` (existing
+  paths only) and draft a `## Design` section: what is binding and what is only illustration. Ask the
+  human when you can't tell. Never create or change files in `design/`; if a task needs a mockup that
+  doesn't exist, say so and leave `design` empty.
 
 Show the tasks as a table and ask for approval before writing anything:
 
@@ -136,11 +142,16 @@ priority: 2
 milestone: 0.2.0
 depends_on: [T-0005]
 areas: [catalog]
+design: [design/shared/lists.html]
 ---
 
 ## What and why
 Who needs it, what they can do afterwards, rules and edge cases, out of scope.
 Source: product.md, Features by area > Catalog.
+
+## Design
+Binding: the list layout and the filter order in design/shared/lists.html.
+Illustration only: colours and sample data.
 
 ## Notes
 

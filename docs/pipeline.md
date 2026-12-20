@@ -24,7 +24,8 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 - **review:** the branch is pushed, the gate status is posted on the pushed SHA, and an MR is opened with
   `human_reviewer` as reviewer. Its description is built from `story.md`, `acceptance.md`,
   `qa-report.md`, the gate summary and, when present, `infra-notes.md` ("Deployment changes, action
-  needed").
+  needed") and a "Design check" section linking the task's design material next to QA's screenshots
+  (see [Design material](configure.md#design-material)).
 - The developer's final commit sets the task file to `status: done`, so merging the MR completes the
   task atomically.
 
