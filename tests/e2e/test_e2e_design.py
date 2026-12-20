@@ -1,0 +1,36 @@
+"""Design material: tasks list files under design/, which must exist on the default branch."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import pytest
+from harness import Project, task_md
+
+from agentkit import EXIT_CONFIG
+
+pytestmark = pytest.mark.e2e
+
+DESIGN_TASK = task_md("T-0001", "Signup form").replace(
+    "priority: 1", "priority: 1\ndesign: [design/shared/, design/T-0001/form.html]"
+)
+
+
+def test_missing_design_path_stops_the_run_until_the_human_adds_it(make_project: Callable[..., Project]) -> None:
+    # Arrange: the task lists design files that are not on the default branch yet
+    project = make_project({"T-0001-signup.md": task_md("T-0001", "Signup form", status="idea")})
+    project.commit_on_main({"backlog/T-0001-signup.md": DESIGN_TASK}, "T-0001: link the design")
+
+    # Act / Assert: invalid backlog, no agent runs
+    assert project.run() == EXIT_CONFIG
+    assert project.agents.roles() == []
+
+    # Act: the human commits the design material
+    project.commit_on_main(
+        {"design/shared/tokens.css": ":root { --accent: #0a7; }\n", "design/T-0001/form.html": "<form></form>\n"},
+        "design for T-0001",
+    )
+
+    # Assert: the task starts
+    assert project.run() == 0
+    assert project.agents.roles()[0] == "po"

@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.backlog import Task, parse_backlog
+from agentkit.backlog import BacklogError, Task, design_problems, parse_backlog
 from agentkit.clock import Clock, iso
 from agentkit.forge import ForgeApi, ForgeInfo, forge_info
 from agentkit.gate import Gate
@@ -66,8 +66,14 @@ class Ctx:
         )
 
     def backlog(self, ref: str | None = None) -> dict[str, Task]:
-        """Backlog as it is on the default branch (the human-owned source of truth)."""
-        return parse_backlog(self.git.read_dir(ref or self.default_ref, "backlog"))
+        """Backlog as it is on the default branch (the human-owned source of truth), with every task's
+        design paths present on the same ref."""
+        ref = ref or self.default_ref
+        tasks = parse_backlog(self.git.read_dir(ref, "backlog"))
+        problems = design_problems(tasks, lambda path: bool(self.git.blob_sha(ref, path)))
+        if problems:
+            raise BacklogError(problems)
+        return tasks
 
     def worktree(self, name: str) -> Path:
         return self.paths.worktree(name)

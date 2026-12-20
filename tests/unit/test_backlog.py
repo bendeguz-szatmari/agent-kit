@@ -8,6 +8,7 @@ from agentkit.backlog import (
     BacklogError,
     Status,
     Task,
+    design_problems,
     milestone_complete,
     next_task_id,
     parse_backlog,
@@ -162,3 +163,33 @@ def test_task_clarifications_extracts_section() -> None:
 
     assert task.clarifications == "Use UTC."
     assert make_task("T-0002").clarifications == ""
+
+
+def test_design_paths_are_parsed_without_trailing_slash() -> None:
+    text = task_text("T-0001").replace(
+        "priority: 1", "priority: 1\ndesign: [design/shared/forms.html, design/T-0001/]"
+    )
+
+    task = parse_task("T-0001-a.md", text)
+
+    assert task.design == ("design/shared/forms.html", "design/T-0001")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["backlog/samples/x.html", "/design/x.html", "design/../secret", "design/.hidden", "design", "design/a b"],
+)
+def test_design_path_outside_design_is_rejected(path: str) -> None:
+    text = task_text("T-0001").replace("priority: 1", f"priority: 1\ndesign: ['{path}']")
+
+    problems = _problems({"T-0001-a.md": text})
+
+    assert any("T-0001-a.md: design" in p for p in problems)
+
+
+def test_design_problems_reports_missing_paths() -> None:
+    tasks = {"T-0001": make_task("T-0001", design=("design/shared", "design/T-0001"), file="T-0001-a.md")}
+
+    problems = design_problems(tasks, lambda path: path == "design/shared")
+
+    assert problems == ["T-0001-a.md: design path design/T-0001 does not exist"]
