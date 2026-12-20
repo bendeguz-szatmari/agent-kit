@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from harness import Project, task_md
+from harness import Project, git, task_md
 
 from agentkit import EXIT_CONFIG
 
@@ -34,3 +34,26 @@ def test_missing_design_path_stops_the_run_until_the_human_adds_it(make_project:
     # Assert: the task starts
     assert project.run() == 0
     assert project.agents.roles()[0] == "po"
+
+
+def test_branch_that_changes_design_material_is_not_pushed(make_project: Callable[..., Project]) -> None:
+    # Arrange: the developer edits the mockup it was asked to build against
+    project = make_project({"T-0001-signup.md": task_md("T-0001", "Signup form", status="idea")})
+    project.commit_on_main(
+        {
+            "design/shared/tokens.css": ":root { --accent: #0a7; }\n",
+            "design/T-0001/form.html": "<form></form>\n",
+            "backlog/T-0001-signup.md": DESIGN_TASK,
+        },
+        "T-0001 with its design",
+    )
+    project.agents.developer.append("edit_design")
+
+    # Act
+    assert project.run() == 0
+
+    # Assert: handed to the human, nothing pushed
+    row = project.task("T-0001")
+    assert row.step == "needs_human"
+    assert "design/T-0001/form.html" in row.blocked_reason
+    assert git("ls-remote", "--heads", str(project.origin), "feat/T-0001", cwd=project.tmp) == ""

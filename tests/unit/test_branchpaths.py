@@ -37,6 +37,12 @@ def test_protected_changes_match_github_actions_workflows_and_actions() -> None:
     assert protected_changes(paths) == [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]
 
 
+def test_protected_changes_match_design_material_at_the_root_only() -> None:
+    paths = ["design/T-0001/form.html", "design/README.md", "src/design/button.tsx", "designs/x.html"]
+
+    assert protected_changes(paths) == ["design/T-0001/form.html", "design/README.md"]
+
+
 def test_build_config_changes_match_common_names_and_extra_paths() -> None:
     # Arrange
     paths = [
