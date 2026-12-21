@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -238,3 +240,71 @@ def test_derivation_skips_missing_files(tmp_path: Path) -> None:
     values = parse(ok(script))
 
     assert values == {"orchestrator_user": ("orchestrator", "default"), "project": ("", "default")}
+
+
+# --- project part: --update-files -------------------------------------------------------------------
+
+
+def run_project(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(INSTALL_SH), *args], capture_output=True, text=True, check=False)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    if shutil.which("jq") is None or shutil.which("git") is None:
+        pytest.skip("jq and git are needed for the project part")
+    root = tmp_path / "proj"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    first = run_project(str(root))
+    assert first.returncode == 0, first.stderr
+    return root
+
+
+def test_update_files_replaces_kit_files_and_keeps_the_users(project: Path) -> None:
+    profile = project / ".agents" / "profile.yaml"
+    profile.write_text("# my profile\n", encoding="utf-8")
+    agent = project / ".claude" / "agents" / "developer.md"
+    agent.write_text("old agent\n", encoding="utf-8")
+    stale = project / ".claude" / "agents" / "retired.md"
+    stale.write_text("gone from the kit\n", encoding="utf-8")
+    settings = project / ".claude" / "settings.json"
+    settings.write_text('{"model": "my-choice", "permissions": {"deny": ["Bash(mine *)"]}}\n', encoding="utf-8")
+
+    result = run_project("--update-files", str(project))
+
+    assert result.returncode == 0, result.stderr
+    assert agent.read_text(encoding="utf-8") == (KIT_DIR / "agents" / "developer.md").read_text(encoding="utf-8")
+    assert profile.read_text(encoding="utf-8") == "# my profile\n"
+    assert stale.exists()
+    assert ".claude/agents/retired.md is no longer shipped by the kit" in result.stderr
+    merged = json.loads(settings.read_text(encoding="utf-8"))
+    assert merged["model"] == "my-choice"
+    assert "Bash(mine *)" in merged["permissions"]["deny"]
+    assert "Bash(git push *)" in merged["permissions"]["deny"]
+    assert "  update  .claude/agents/developer.md" in result.stdout
+    assert "  keep    .agents/profile.yaml (yours)" in result.stdout
+    assert re.search(r"^changed: [1-9]\d* files$", result.stdout, re.MULTILINE), result.stdout
+
+
+def test_update_files_on_an_up_to_date_project_changes_nothing(project: Path) -> None:
+    result = run_project("--update-files", str(project))
+
+    assert result.returncode == 0, result.stderr
+    assert "changed: 0 files" in result.stdout.splitlines()
+
+
+def test_update_files_adds_a_missing_user_file(project: Path) -> None:
+    (project / "design" / "README.md").unlink()
+
+    result = run_project("--update-files", str(project))
+
+    assert (project / "design" / "README.md").exists()
+    assert "changed: 1 files" in result.stdout.splitlines()
+
+
+def test_update_files_and_force_exclude_each_other(project: Path) -> None:
+    result = run_project("--update-files", "--force", str(project))
+
+    assert result.returncode != 0
+    assert "--force and --update-files exclude each other" in result.stderr

@@ -23,10 +23,11 @@
 #   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
 #       Print what --system would install and exit (no root needed, changes nothing).
 #
-#   ./install.sh [--force] <project-path>
+#   ./install.sh [--force | --update-files] <project-path>
 #       Project part, as the orchestrator OS user: agents, skills, settings merge, profile/domain/product templates,
 #       backlog/specs skeleton, .gitignore entries, SQLite init. Never overwrites existing files
-#       unless --force.
+#       unless --force. --update-files replaces only the kit's own files (agents, skills, .agents/kit) and
+#       keeps the user's (profile, domain, product, backlog and design notes, settings values).
 #
 # Both parts are idempotent.
 set -euo pipefail
@@ -62,6 +63,8 @@ source "$KIT_DIR/scripts/runner-docker.sh"
 source "$KIT_DIR/scripts/update.sh"
 
 FORCE=0
+UPDATE_FILES=0
+CHANGED_FILES=0
 SYSTEM=0
 PRINT_LAYOUT=0
 PRINT_DEPS=0
@@ -98,7 +101,7 @@ usage() {
 Usage:
   sudo ./install.sh --system [--deploy-user deploy] [--deploy-home DIR] [--orchestrator-user <user>]
                     [--project <path> --remote-url <git-url>] [layout options]
-  ./install.sh [--force] <project-path>
+  ./install.sh [--force | --update-files] <project-path>
   ./install.sh [layout options] --print-layout
   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
 
@@ -137,6 +140,7 @@ parse_args() {
     case "$1" in
       --system) SYSTEM=1 ;;
       --force) FORCE=1 ;;
+      --update-files) UPDATE_FILES=1 ;;
       --deploy-user) DEPLOY_USER="${2:?--deploy-user needs a value}"; shift ;;
       --orchestrator-user) ORCH_USER="${2:?--orchestrator-user needs a value}"; shift ;;
       --agent-user)
@@ -702,14 +706,40 @@ system_install() {
 # Project part (orchestrator OS user)
 # --------------------------------------------------------------------------------------------------
 
+# Kit-owned files: kept as they are by default, replaced by --force and --update-files.
 copy_file() {
-  local src="$1" dst="$2"
-  if [[ -e "$dst" && "$FORCE" -eq 0 ]]; then
-    log "  keep    ${dst#"$PROJECT"/}"
-    return
+  local src="$1" dst="$2" verb="write  "
+  if [[ -e "$dst" ]]; then
+    if [[ "$FORCE" -eq 0 && "$UPDATE_FILES" -eq 0 ]] || cmp -s "$src" "$dst"; then
+      log "  keep    ${dst#"$PROJECT"/}"
+      return
+    fi
+    verb="update "
   fi
   install -D -m 0644 "$src" "$dst"
-  log "  write   ${dst#"$PROJECT"/}"
+  CHANGED_FILES=$((CHANGED_FILES + 1))
+  log "  $verb ${dst#"$PROJECT"/}"
+}
+
+# Files the user edits (profile, domain, product, backlog and design notes): --update-files only adds
+# missing ones; only --force replaces them.
+copy_user_file() {
+  if [[ "$UPDATE_FILES" -eq 1 && -e "$2" ]]; then
+    log "  keep    ${2#"$PROJECT"/} (yours)"
+    return
+  fi
+  copy_file "$@"
+}
+
+# Files in a kit-owned project folder that the kit no longer ships: reported, never deleted.
+report_stale_files() {
+  local src_dir="$1" dst_dir="$2" skip="${3:-}" file rel
+  [[ -d "$dst_dir" ]] || return 0
+  while IFS= read -r -d '' file; do
+    rel="${file#"$dst_dir"/}"
+    [[ -n "$skip" && "$rel" == "$skip"/* ]] && continue
+    [[ -e "$src_dir/$rel" ]] || warn "${file#"$PROJECT"/} is no longer shipped by the kit (left in place; delete it if unused)"
+  done < <(find "$dst_dir" -type f -print0 | sort -z)
 }
 
 copy_tree() {
@@ -753,6 +783,7 @@ merge_settings() {
   mkdir -p "$PROJECT/.claude"
   if [[ ! -f "$dst" ]]; then
     install -m 0644 "$src" "$dst"
+    CHANGED_FILES=$((CHANGED_FILES + 1))
     log "  write   .claude/settings.json"
     return
   fi
@@ -766,6 +797,7 @@ merge_settings() {
   else
     mv "$tmp" "$dst"
     chmod 0644 "$dst"
+    CHANGED_FILES=$((CHANGED_FILES + 1))
     log "  merge   .claude/settings.json"
   fi
 }
@@ -779,6 +811,7 @@ update_gitignore() {
       [[ "$added" -eq 0 ]] && printf '# agent-kit runtime state\n' >>"$file"
       printf '%s\n' "$entry" >>"$file"
       added=1
+      CHANGED_FILES=$((CHANGED_FILES + 1))
     fi
   done
   log "  $([[ "$added" -eq 1 ]] && echo "update " || echo "keep   ") .gitignore"
@@ -805,20 +838,31 @@ project_install() {
   [[ -n "$PROJECT" ]] || { usage >&2; die "project path missing"; }
   [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
   [[ "$(id -u)" -ne 0 ]] || die "run the project part as the orchestrator OS user, not as root"
+  [[ "$FORCE" -eq 0 || "$UPDATE_FILES" -eq 0 ]] || die "--force and --update-files exclude each other"
   check_project_tools
   PROJECT="$(cd "$PROJECT" && pwd -P)"
   git -C "$PROJECT" rev-parse --git-dir >/dev/null 2>&1 || warn "$PROJECT is not a git repository yet"
-  log "Installing agent-kit project files into $PROJECT$([[ "$FORCE" -eq 1 ]] && echo " (--force)")"
+  local mode=""
+  [[ "$FORCE" -eq 0 ]] || mode=" (--force)"
+  [[ "$UPDATE_FILES" -eq 0 ]] || mode=" (--update-files: kit files only)"
+  log "Installing agent-kit project files into $PROJECT$mode"
   copy_tree "$KIT_DIR/agents" "$PROJECT/.claude/agents"
   copy_tree "$KIT_DIR/skills/configure-project" "$PROJECT/.claude/skills/configure-project"
   copy_tree "$KIT_DIR/skills/plan-backlog" "$PROJECT/.claude/skills/plan-backlog"
-  copy_file "$KIT_DIR/templates/profile.yaml" "$PROJECT/.agents/profile.yaml"
-  copy_file "$KIT_DIR/templates/domain.md" "$PROJECT/.agents/domain.md"
-  copy_file "$KIT_DIR/templates/product.md" "$PROJECT/.agents/product.md"
-  copy_file "$KIT_DIR/templates/backlog/README.md" "$PROJECT/backlog/README.md"
-  copy_file "$KIT_DIR/templates/backlog/task.md" "$PROJECT/backlog/task.md"
-  copy_file "$KIT_DIR/templates/design/README.md" "$PROJECT/design/README.md"
+  copy_user_file "$KIT_DIR/templates/profile.yaml" "$PROJECT/.agents/profile.yaml"
+  copy_user_file "$KIT_DIR/templates/domain.md" "$PROJECT/.agents/domain.md"
+  copy_user_file "$KIT_DIR/templates/product.md" "$PROJECT/.agents/product.md"
+  copy_user_file "$KIT_DIR/templates/backlog/README.md" "$PROJECT/backlog/README.md"
+  copy_user_file "$KIT_DIR/templates/backlog/task.md" "$PROJECT/backlog/task.md"
+  copy_user_file "$KIT_DIR/templates/design/README.md" "$PROJECT/design/README.md"
   copy_kit_templates
+  if [[ "$UPDATE_FILES" -eq 1 ]]; then
+    report_stale_files "$KIT_DIR/agents" "$PROJECT/.claude/agents"
+    report_stale_files "$KIT_DIR/skills/configure-project" "$PROJECT/.claude/skills/configure-project"
+    report_stale_files "$KIT_DIR/skills/plan-backlog" "$PROJECT/.claude/skills/plan-backlog"
+    report_stale_files "$KIT_DIR/templates" "$PROJECT/.agents/kit/templates" ansible
+    report_stale_files "$KIT_DIR/templates/ansible" "$PROJECT/.agents/kit/ansible"
+  fi
   mkdir -p "$PROJECT/specs"
   [[ -e "$PROJECT/specs/.gitkeep" ]] || touch "$PROJECT/specs/.gitkeep"
   local dir
@@ -826,6 +870,11 @@ project_install() {
   merge_settings
   update_gitignore
   init_database
+  if [[ "$UPDATE_FILES" -eq 1 ]]; then
+    # Parsed by install.sh --update: keep the format.
+    log "changed: $CHANGED_FILES files"
+    return 0
+  fi
   log ""
   log "Done. Next step: Run \`claude\`, then \`/configure-project\`"
   log "Then put your product description into .agents/product.md and run \`/plan-backlog\`"
@@ -843,6 +892,7 @@ main() {
     exit 0
   fi
   if [[ "$SYSTEM" -eq 1 ]]; then
+    [[ "$UPDATE_FILES" -eq 0 ]] || die "--update-files is for the project part (as the orchestrator user)"
     system_install
   else
     project_install
