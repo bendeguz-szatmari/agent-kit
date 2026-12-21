@@ -15,9 +15,12 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not a
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root always reads the real /etc/os-release")
 
 
-def run_install(*args: str, os_release: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run_install(
+    *args: str, os_release: Path | None = None, docker: str = "rootless"
+) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env.pop("AGENTKIT_OS_RELEASE", None)
+    env["AGENTKIT_DOCKER_STATE"] = docker
     if os_release is not None:
         env["AGENTKIT_OS_RELEASE"] = str(os_release)
     return subprocess.run(
@@ -75,6 +78,64 @@ def test_print_deps_on_an_unknown_distribution_lists_what_to_install_by_hand(tmp
     assert "distribution: gentoo unsupported" in result.stdout
     assert "unsupported distribution: install these yourself:" in result.stdout
     assert "agentkit-no-such-package-1 (--extra-packages)" in result.stdout
+
+
+@not_root
+@pytest.mark.parametrize(("os_id", "manager"), [("ubuntu\nVERSION_CODENAME=noble", "apt"), ("fedora", "dnf")])
+def test_print_deps_plans_docker_from_its_repository_when_missing(
+    tmp_path: Path, os_id: str, manager: str
+) -> None:
+    os_release = fake_os_release(tmp_path, f"ID={os_id}\n")
+
+    result = run_install("--print-deps", os_release=os_release, docker="absent")
+
+    assert result.returncode == 0, result.stderr
+    assert f"Docker's package repository (https://download.docker.com/linux, {manager})" in result.stdout
+    assert "docker-ce docker-ce-cli containerd.io docker-ce-rootless-extras" in result.stdout
+
+
+@not_root
+def test_print_deps_adds_only_the_rootless_extras_to_docker_from_its_repository(tmp_path: Path) -> None:
+    os_release = fake_os_release(tmp_path, "ID=debian\nVERSION_CODENAME=bookworm\n")
+
+    result = run_install("--print-deps", os_release=os_release, docker="repo")
+
+    assert result.returncode == 0, result.stderr
+    assert "Docker's package repository" not in result.stdout
+    assert "(apt): docker-ce-rootless-extras" in result.stdout
+
+
+@not_root
+@pytest.mark.parametrize(("os_id", "docker", "reason"), [
+    ("arch", "absent", "no Docker repository for this distribution"),
+    ("ubuntu", "foreign", "Docker is installed, but not from Docker's repository"),
+])  # fmt: skip
+def test_print_deps_explains_when_rootless_docker_cannot_be_installed(
+    tmp_path: Path, os_id: str, docker: str, reason: str
+) -> None:
+    os_release = fake_os_release(tmp_path, f"ID={os_id}\n")
+
+    result = run_install("--print-deps", os_release=os_release, docker=docker)
+
+    assert result.returncode == 0, result.stderr
+    assert f"rootless Docker: {reason}" in result.stdout
+    assert "--no-docker" in result.stdout
+
+
+@not_root
+def test_no_docker_plans_no_docker(tmp_path: Path) -> None:
+    os_release = fake_os_release(tmp_path, "ID=ubuntu\nVERSION_CODENAME=noble\n")
+
+    result = run_install("--no-docker", "--print-deps", os_release=os_release, docker="absent")
+
+    assert result.returncode == 0, result.stderr
+    assert "docker" not in result.stdout.lower()
+
+
+def test_deps_script_pins_the_docker_repository_key() -> None:
+    text = (INSTALL_SH.parent / "scripts" / "deps.sh").read_text(encoding="utf-8")
+
+    assert 'readonly DOCKER_APT_KEY_FPR="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"' in text
 
 
 def test_deps_script_pins_versions_and_uv_checksums() -> None:

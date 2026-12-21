@@ -13,9 +13,9 @@
 #       The effective layout is written to <etc-dir>/layout.yaml and, as generated code, into the
 #       installed package (agentkit/_layout.py), which is where the installed tools read it from.
 #
-#       Missing prerequisites (git, jq, sudo, acl, curl, python3, ansible-core, ansible-lint, uv, ...) are
-#       installed first, after confirmation (scripts/deps.sh; --yes, --no-install-deps, --install-claude,
-#       --extra-packages).
+#       Missing prerequisites (git, jq, sudo, acl, curl, python3, ansible-core, ansible-lint, uv, Docker with
+#       its rootless extras, ...) are installed first, after confirmation (scripts/deps.sh; --yes,
+#       --no-install-deps, --install-claude, --extra-packages, --no-docker).
 #
 #   ./install.sh [layout options] --print-layout
 #       Print the effective layout and exit (no root needed, changes nothing).
@@ -56,6 +56,8 @@ readonly GITIGNORE_ENTRIES=(
 readonly RUNTIME_DIRS=(logs state work reports artifacts)
 # shellcheck source=scripts/deps.sh
 source "$KIT_DIR/scripts/deps.sh"
+# shellcheck source=scripts/runner-docker.sh
+source "$KIT_DIR/scripts/runner-docker.sh"
 
 FORCE=0
 SYSTEM=0
@@ -64,6 +66,9 @@ PRINT_DEPS=0
 ASSUME_YES=0
 NO_INSTALL_DEPS=0
 INSTALL_CLAUDE=0
+RUNNER_DOCKER=1
+DOCKER_DATA_DIR=""
+RUNNER_MEMORY="75%"
 EXTRA_PACKAGES=()
 VENV_DIR="$DEFAULT_PREFIX"
 BIN_DIR="$DEFAULT_BIN_DIR"
@@ -105,6 +110,12 @@ Prerequisites (--system installs what is missing, after printing the plan):
   --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
   --extra-packages "a b"  extra distro packages, e.g. the project's toolchain
 
+Rootless Docker for agentkit-runner (on by default; needs systemd):
+  --no-docker          skip it (by default Docker comes from Docker's repository when missing)
+  --docker-data-dir DIR  images, containers and volumes (default: Docker's, in the runner's home)
+  --runner-memory SIZE memory limit for the runner and its containers, systemd MemoryMax
+                       (default 75%; e.g. 8G, 50%, infinity)
+
 Layout options (absolute paths without spaces or glob characters):
   --prefix DIR         root-owned venv                     (default /opt/agentkit)
   --bin-dir DIR        entry point symlinks, sudoers paths (default /usr/local/bin)
@@ -137,6 +148,9 @@ parse_args() {
       -y | --yes) ASSUME_YES=1 ;;
       --no-install-deps) NO_INSTALL_DEPS=1 ;;
       --install-claude) INSTALL_CLAUDE=1 ;;
+      --no-docker) RUNNER_DOCKER=0 ;;
+      --docker-data-dir) DOCKER_DATA_DIR="${2:?--docker-data-dir needs a value}"; shift ;;
+      --runner-memory) RUNNER_MEMORY="${2:?--runner-memory needs a value}"; shift ;;
       --extra-packages) parse_extra_packages "${2?--extra-packages needs a value}"; shift ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
@@ -185,6 +199,11 @@ finalize_layout() {
     valid_layout_path "$value" \
       || die "invalid ${pair%%:*}: '$value' (absolute path without '..', spaces or glob characters)"
   done
+  if [[ -n "$DOCKER_DATA_DIR" ]]; then
+    DOCKER_DATA_DIR="$(strip_trailing_slashes "$DOCKER_DATA_DIR")"
+    valid_layout_path "$DOCKER_DATA_DIR" || die "invalid --docker-data-dir: '$DOCKER_DATA_DIR'"
+  fi
+  valid_memory_limit "$RUNNER_MEMORY" || die "invalid --runner-memory: '$RUNNER_MEMORY' (e.g. 8G, 75%, infinity)"
   if [[ -n "$DEPLOY_HOME" ]]; then
     DEPLOY_HOME="$(strip_trailing_slashes "$DEPLOY_HOME")"
     valid_layout_path "$DEPLOY_HOME" || die "invalid --deploy-home: '$DEPLOY_HOME'"
@@ -522,6 +541,9 @@ write_runner_config() {
   printf 'runner_user: %s\nrunner_root: %s\nexchange_root: %s\n' \
     "$RUNNER_USER" "$RUNNER_ROOT" "$EXCHANGE_ROOT" >"$tmp"
   [[ -z "$env_line" ]] || printf '%s\n' "$env_line" >>"$tmp"
+  if [[ -n "$RUNNER_ENV_FILE" ]] && ! grep -q '^env_file: ' "$tmp"; then
+    printf 'env_file: %s\n' "$RUNNER_ENV_FILE" >>"$tmp"
+  fi
   if [[ -f "$CONFIG_DIR/runner.yaml" ]] && cmp -s "$tmp" "$CONFIG_DIR/runner.yaml"; then
     rm -f "$tmp"
   else
@@ -620,9 +642,11 @@ system_install() {
   ensure_deploy_user
   ensure_runner_user
   install_claude_for_runner
+  setup_runner_docker
   grant_orchestrator_traverse
   prepare_exchange
   write_runner_config
+  check_runner_docker
   write_sudoers
   if [[ -n "$PROJECT" ]]; then
     [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
@@ -647,8 +671,8 @@ system_install() {
     log "One-time: install Claude Code for $RUNNER_USER (--install-claude, system-wide, or in"
     log "$RUNNER_ROOT/.local/bin) and log in with your subscription:   sudo -u $RUNNER_USER -i claude"
   fi
-  log "API-key users: put ANTHROPIC_API_KEY=... in a file owned by $RUNNER_USER (mode 0600, e.g."
-  log "$RUNNER_ROOT/.agentkit-env) and add 'env_file: <path>' to $CONFIG_DIR/runner.yaml."
+  log "API-key users: add ANTHROPIC_API_KEY=... to the env file named in $CONFIG_DIR/runner.yaml"
+  log "(owner $RUNNER_USER, mode 0600; with --no-docker create one and add 'env_file: <path>' there)."
   log "The project's toolchain (JDK, Node, ...) must be usable by $RUNNER_USER: the gate, the build and"
   log "the agents run as it."
   log "Then as $DEPLOY_USER: put the SSH key in $(user_home "$DEPLOY_USER")/.ssh and the vault password file"

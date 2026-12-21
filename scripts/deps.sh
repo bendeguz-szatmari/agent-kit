@@ -23,6 +23,13 @@ readonly TOOLS_PYTHON_MAX_MINOR=12
 readonly ANY_PYTHON_MINOR=99
 readonly ANSIBLE_COMMANDS=(ansible ansible-playbook ansible-vault ansible-galaxy ansible-config)
 readonly CLAUDE_INSTALLER_URL="https://claude.ai/install.sh"
+# Docker's package repository (rootless Docker for the runner user). The apt key is verified against this
+# fingerprint before it is trusted; dnf checks the repo's own gpgkey over HTTPS.
+readonly DOCKER_REPO_URL="https://download.docker.com/linux"
+readonly DOCKER_APT_KEY_FPR="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+readonly DOCKER_APT_KEYRING="/etc/apt/keyrings/docker.asc"
+readonly DOCKER_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-ce-rootless-extras)
+readonly ROOTLESS_TOOL="dockerd-rootless-setuptool.sh"
 readonly CA_BUNDLES=(/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem)
 # command:package key (package keys are translated per package manager by distro_package_name).
 readonly REQUIRED_COMMANDS=(
@@ -39,6 +46,9 @@ DEPS_UV=0
 DEPS_ANSIBLE="" # "", distro or venv
 DEPS_LINT=0
 DEPS_CLAUDE=0
+DEPS_DOCKER_REPO="" # "", apt or dnf: Docker's repository is added before DEPS_DOCKER_PKGS are installed
+DEPS_DOCKER_PKGS=()
+DEPS_DOCKER_BLOCKED=""
 
 valid_package_name() { [[ "$1" =~ ^[A-Za-z0-9.+:_-]+$ && "$1" != -* ]]; }
 
@@ -125,7 +135,8 @@ detect_package_manager() {
 distro_package_name() {
   case "$PKG_MANAGER:$1" in
     apt:shadow) printf 'passwd' ;;
-    dnf:shadow) printf 'shadow-utils' ;;
+    dnf:shadow | dnf:uidmap) printf 'shadow-utils' ;;
+    zypper:uidmap | pacman:uidmap) printf 'shadow' ;;
     pacman:python3) printf 'python' ;;
     *) printf '%s' "$1" ;;
   esac
@@ -229,6 +240,63 @@ plan_ansible() {
     || DEPS_NOTES+=("distro ansible-core version unknown without root (package lists not refreshed); the install run checks again")
 }
 
+# rootless (the setup tool is there), repo (docker-ce without its rootless extras), foreign (another Docker)
+# or absent. The override exists for tests of --print-deps; root always looks at the real system.
+docker_state() {
+  if [[ "$(id -u)" -ne 0 && -n "${AGENTKIT_DOCKER_STATE:-}" ]]; then
+    printf '%s' "$AGENTKIT_DOCKER_STATE"
+  elif has_command "$ROOTLESS_TOOL"; then
+    printf 'rootless'
+  elif package_installed docker-ce; then
+    printf 'repo'
+  elif has_command dockerd; then
+    printf 'foreign'
+  else
+    printf 'absent'
+  fi
+}
+
+# Rootless Docker for the runner user (on unless --no-docker): newuidmap/newgidmap, the user D-Bus session,
+# slirp4netns for container networking, and Docker with its rootless extras from Docker's repository.
+plan_docker() {
+  local pkg state
+  [[ "$RUNNER_DOCKER" -eq 1 ]] || return 0
+  if ! has_command newuidmap || ! has_command newgidmap; then
+    DEPS_MISSING+=("newuidmap/newgidmap (rootless Docker)")
+    add_package uidmap
+  fi
+  has_command slirp4netns || { DEPS_MISSING+=("slirp4netns (rootless Docker)"); add_package slirp4netns; }
+  if [[ "$PKG_MANAGER" == "apt" ]] && ! package_installed dbus-user-session; then
+    DEPS_MISSING+=("dbus-user-session (rootless Docker)")
+    add_package dbus-user-session
+  fi
+  state="$(docker_state)"
+  [[ "$state" != "rootless" ]] || return 0
+  case "$PKG_MANAGER" in
+    apt | dnf) ;;
+    *)
+      DEPS_DOCKER_BLOCKED="no Docker repository for this distribution: install Docker with its rootless extras"
+      DEPS_DOCKER_BLOCKED+=" ($ROOTLESS_TOOL) yourself, or pass --no-docker"
+      DEPS_MISSING+=("$ROOTLESS_TOOL (Docker rootless extras)")
+      return 0
+      ;;
+  esac
+  if [[ "$state" == "foreign" ]]; then
+    DEPS_DOCKER_BLOCKED="Docker is installed, but not from Docker's repository and without $ROOTLESS_TOOL:"
+    DEPS_DOCKER_BLOCKED+=" install its rootless extras yourself, or pass --no-docker"
+    DEPS_MISSING+=("$ROOTLESS_TOOL (Docker rootless extras)")
+    return 0
+  fi
+  DEPS_MISSING+=("Docker with rootless extras")
+  if [[ "$state" == "repo" ]]; then
+    DEPS_DOCKER_PKGS=(docker-ce-rootless-extras)
+    return 0
+  fi
+  DEPS_DOCKER_REPO="$PKG_MANAGER"
+  [[ "$PKG_MANAGER" != "apt" ]] || has_command gpg || add_package gnupg
+  DEPS_DOCKER_PKGS=("${DOCKER_PACKAGES[@]}")
+}
+
 runner_has_claude() {
   local home
   has_command claude && return 0
@@ -253,6 +321,7 @@ compute_dependency_plan() {
     DEPS_MISSING+=("uv")
     DEPS_UV=1
   fi
+  plan_docker
   if [[ "$INSTALL_CLAUDE" -eq 1 ]] && ! runner_has_claude; then
     DEPS_MISSING+=("Claude Code for $RUNNER_USER (--install-claude)")
     DEPS_CLAUDE=1
@@ -261,7 +330,7 @@ compute_dependency_plan() {
 
 plan_is_empty() {
   [[ ${#DEPS_PACKAGES[@]} -eq 0 && "$DEPS_UV" -eq 0 && -z "$DEPS_ANSIBLE" && "$DEPS_LINT" -eq 0 \
-    && "$DEPS_CLAUDE" -eq 0 ]]
+    && "$DEPS_CLAUDE" -eq 0 && ${#DEPS_DOCKER_PKGS[@]} -eq 0 && -z "$DEPS_DOCKER_BLOCKED" ]]
 }
 
 distro_label() { printf '%s' "$(os_release_value ID) ${PKG_MANAGER:-unsupported}"; }
@@ -281,6 +350,9 @@ print_plan() {
       [[ "$DEPS_LINT" -eq 0 ]] || links="${links:+$links }ansible-lint"
       log "      linked into $BIN_DIR: $links"
     fi
+    [[ -z "$DEPS_DOCKER_REPO" ]] || log "    Docker's package repository ($DOCKER_REPO_URL, $DEPS_DOCKER_REPO)"
+    [[ ${#DEPS_DOCKER_PKGS[@]} -eq 0 ]] \
+      || log "    Docker for rootless use by $RUNNER_USER ($PKG_MANAGER): ${DEPS_DOCKER_PKGS[*]}"
     [[ "$DEPS_ANSIBLE" != "distro" ]] || log "    ansible-core from the distribution (>= $MIN_ANSIBLE_CORE)"
     [[ "$DEPS_CLAUDE" -eq 0 ]] || log "    Claude Code for $RUNNER_USER (official installer, run as $RUNNER_USER)"
   fi
@@ -288,6 +360,7 @@ print_plan() {
   if [[ -z "$PKG_MANAGER" && ${#DEPS_PACKAGES[@]} -gt 0 ]]; then
     log "  unsupported distribution: install these yourself: ${DEPS_MISSING[*]}"
   fi
+  [[ -z "$DEPS_DOCKER_BLOCKED" ]] || log "  rootless Docker: $DEPS_DOCKER_BLOCKED"
 }
 
 # --print-deps: report only (no root needed, changes nothing).
@@ -309,18 +382,89 @@ confirm_plan() {
 # Install
 # --------------------------------------------------------------------------------------------------
 
-install_distro_packages() {
-  [[ ${#DEPS_PACKAGES[@]} -gt 0 ]] || return 0
+install_packages() {
+  [[ $# -gt 0 ]] || return 0
   refresh_package_metadata
-  log "installing distro packages ($PKG_MANAGER): ${DEPS_PACKAGES[*]}"
+  log "installing distro packages ($PKG_MANAGER): $*"
   case "$PKG_MANAGER" in
-    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${DEPS_PACKAGES[@]}" ;;
-    dnf) dnf install -y -q "${DEPS_PACKAGES[@]}" ;;
-    zypper) zypper --non-interactive install --no-recommends "${DEPS_PACKAGES[@]}" ;;
-    pacman) pacman -Syu --needed --noconfirm "${DEPS_PACKAGES[@]}" ;;
+    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@" ;;
+    dnf) dnf install -y -q "$@" ;;
+    zypper) zypper --non-interactive install --no-recommends "$@" ;;
+    pacman) pacman -Syu --needed --noconfirm "$@" ;;
     *) die "no supported package manager" ;;
   esac
   hash -r
+}
+
+install_distro_packages() { install_packages "${DEPS_PACKAGES[@]}"; }
+
+install_docker_packages() {
+  [[ ${#DEPS_DOCKER_PKGS[@]} -gt 0 ]] || return 0
+  add_docker_repo
+  install_packages "${DEPS_DOCKER_PKGS[@]}"
+  disable_system_docker
+}
+
+apt_docker_distro() {
+  local word
+  # shellcheck disable=SC2046  # ID_LIKE is a space-separated list
+  for word in $(os_release_value ID) $(os_release_value ID_LIKE); do
+    case "$word" in
+      ubuntu) printf 'ubuntu %s' "$(os_release_value UBUNTU_CODENAME || true)"; return ;;
+      debian) printf 'debian %s' "$(os_release_value VERSION_CODENAME)"; return ;;
+    esac
+  done
+}
+
+dnf_docker_distro() {
+  [[ "$(os_release_value ID)" == "fedora" ]] && printf 'fedora' || printf 'rhel'
+}
+
+add_docker_apt_repo() {
+  local distro codename tmp fpr
+  read -r distro codename <<<"$(apt_docker_distro)"
+  [[ "$distro" == "ubuntu" && -z "$codename" ]] && codename="$(os_release_value VERSION_CODENAME)"
+  [[ -n "$distro" && -n "$codename" ]] || die "cannot tell the Debian/Ubuntu release for Docker's repository;" \
+    "install Docker with its rootless extras yourself, or pass --no-docker"
+  tmp="$(mktemp)"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp" "$DOCKER_REPO_URL/$distro/gpg" \
+    || { rm -f "$tmp"; die "download failed: $DOCKER_REPO_URL/$distro/gpg"; }
+  fpr="$(gpg --show-keys --with-colons "$tmp" 2>/dev/null | sed -n 's/^fpr:\{9\}\([0-9A-F]*\):.*/\1/p' | head -n 1)"
+  [[ "$fpr" == "$DOCKER_APT_KEY_FPR" ]] \
+    || { rm -f "$tmp"; die "Docker's repository key has fingerprint '${fpr:-none}', expected $DOCKER_APT_KEY_FPR"; }
+  install -d -o root -g root -m 0755 "$(dirname "$DOCKER_APT_KEYRING")"
+  install -o root -g root -m 0644 "$tmp" "$DOCKER_APT_KEYRING"
+  rm -f "$tmp"
+  printf 'deb [arch=%s signed-by=%s] %s/%s %s stable\n' "$(dpkg --print-architecture)" "$DOCKER_APT_KEYRING" \
+    "$DOCKER_REPO_URL" "$distro" "$codename" >/etc/apt/sources.list.d/docker.list
+  chmod 0644 /etc/apt/sources.list.d/docker.list
+}
+
+add_docker_dnf_repo() {
+  local url
+  url="$DOCKER_REPO_URL/$(dnf_docker_distro)/docker-ce.repo"
+  curl -fsSL --proto '=https' --tlsv1.2 -o /etc/yum.repos.d/docker-ce.repo "$url" || die "download failed: $url"
+  chmod 0644 /etc/yum.repos.d/docker-ce.repo
+}
+
+# Runs after install_distro_packages, which brings gnupg and curl.
+add_docker_repo() {
+  [[ -n "$DEPS_DOCKER_REPO" ]] || return 0
+  log "adding Docker's package repository ($DEPS_DOCKER_REPO)"
+  case "$DEPS_DOCKER_REPO" in
+    apt) add_docker_apt_repo ;;
+    dnf) add_docker_dnf_repo ;;
+  esac
+  METADATA_REFRESHED=0
+}
+
+# docker-ce enables a rootful system daemon; agent-kit uses only the runner's rootless one. Stop the system
+# daemon only if this run installed it (an admin's existing daemon is left alone).
+disable_system_docker() {
+  [[ -n "$DEPS_DOCKER_REPO" ]] || return 0
+  [[ -d /run/systemd/system ]] || return 0
+  systemctl disable --now docker.service docker.socket >/dev/null 2>&1 || true
+  log "system Docker daemon disabled (not used by agent-kit; the runner gets its own rootless daemon)"
 }
 
 # The distro's candidate version is only a hint: check what was actually installed.
@@ -401,10 +545,12 @@ ensure_dependencies() {
     die "unsupported distribution ($(os_release_value ID); supported: Debian/Ubuntu, RHEL/Rocky/Alma/CentOS/Fedora," \
       "openSUSE/SLES, Arch). Install these yourself, then re-run: ${DEPS_MISSING[*]}"
   fi
+  [[ -z "$DEPS_DOCKER_BLOCKED" ]] || die "rootless Docker: $DEPS_DOCKER_BLOCKED"
   [[ "$NO_INSTALL_DEPS" -eq 0 ]] || die "missing prerequisites (--no-install-deps): ${DEPS_MISSING[*]}"
   print_plan
   confirm_plan
   install_distro_packages
+  install_docker_packages
   verify_distro_ansible
   install_uv_release
   install_tools_venv

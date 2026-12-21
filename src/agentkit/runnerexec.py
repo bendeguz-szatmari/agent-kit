@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -58,6 +59,7 @@ from agentkit.syslayout import load_layout
 
 log = logging.getLogger(__name__)
 Emit = Callable[[str], None]
+DOCKER_PING_TIMEOUT_S = 10.0
 
 
 class AgentBackend(Protocol):
@@ -180,11 +182,38 @@ def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
     return AgentReply(bundle=bundle, rebase_in_progress=False, timed_out=timed_out, reports=reports)
 
 
+def docker_problem(env: Mapping[str, str], timeout_s: float = DOCKER_PING_TIMEOUT_S) -> str:
+    """Empty when DOCKER_HOST is unset, not a unix socket, or answers Docker's /_ping; else what is wrong.
+
+    Without this check a stopped daemon looks like failing tests, and the task would go back to the developer.
+    """
+    host = env.get("DOCKER_HOST", "")
+    if not host.startswith("unix://"):
+        return ""
+    path = host.removeprefix("unix://")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout_s)
+            sock.connect(path)
+            sock.sendall(b"GET /_ping HTTP/1.0\r\nHost: docker\r\n\r\n")
+            answer = sock.recv(256)
+    except OSError as exc:
+        return f"docker unreachable at {path}: {exc.strerror or exc}"
+    status = answer.split(b"\r\n", 1)[0].decode("ascii", "replace")
+    if not status.startswith("HTTP/1.") or status.split(" ")[1:2] != ["200"]:
+        return f"docker at {path} answered {status!r} to /_ping"
+    return ""
+
+
 def do_exec(rt: Runtime, call: ExecCall, emit: Emit) -> ExecReply:
+    env = {**rt.env, **call.env}
+    problem = docker_problem(env)
+    if problem:
+        raise RunnerWorkError(problem)
     ws = rt.workspace(call.project)
     checkout = checkout_commit(ws, call.bundle, call.ref, call.commit)
     try:
-        steps = run_steps(call.steps, checkout, {**rt.env, **call.env}, call.timeout_s)
+        steps = run_steps(call.steps, checkout, env, call.timeout_s)
         required_ok = all(s.ok for s, spec in zip(steps, call.steps, strict=False) if not spec.optional)
         if not call.artifacts or call.outbox_name is None or not required_ok:
             return ExecReply(steps=steps)

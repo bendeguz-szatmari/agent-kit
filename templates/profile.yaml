@@ -143,6 +143,7 @@ notifications:
     needs_human: normal                  # alerts channel, no mention, yellow embed
     blocked: normal
     gate_failed_after_qa_pass: normal
+    runner_unavailable: high             # the gate could not run (e.g. the runner's Docker is down)
     mr_ready_for_review: low             # log channel, grey embed
     wip_limit_reached: low
   daily_summary:

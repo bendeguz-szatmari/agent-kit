@@ -20,7 +20,9 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 - **developing / testing:** developer, then qa. `qa-report.md` starts with `PASS` or `FAIL`. There are
   up to `budget.max_qa_retries` rounds. `type: infra` tasks skip this loop.
 - **gating:** the deterministic gate runs on the branch head. A red gate writes `gate-report.md`, sends
-  `gate_failed_after_qa_pass` and counts as a QA round.
+  `gate_failed_after_qa_pass` and counts as a QA round. A gate that could not run at all (the runner
+  failed, e.g. its Docker does not answer) is not a red gate: the task stays in gating, `runner_unavailable`
+  goes out (at most every 6 hours), and the next run tries again.
 - **review:** the branch is pushed, the gate status is posted on the pushed SHA, and an MR is opened with
   `human_reviewer` as reviewer. Its description is built from `story.md`, `acceptance.md`,
   `qa-report.md`, the gate summary and, when present, `infra-notes.md` ("Deployment changes, action

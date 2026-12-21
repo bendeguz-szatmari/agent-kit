@@ -18,6 +18,7 @@ from agentkit.runnerclient import RunnerClient, RunnerError
 from agentkit.runnerproto import StepReply, StepSpec
 
 INFRA_STEP = "infra_check"
+RUNNER_STEP = "runner"  # pseudo step: the runner could not run the steps at all (not a code failure)
 FAILED_TEST_PATTERNS = (
     re.compile(r"^FAILED\s+(\S+::\S+)", re.MULTILINE),  # pytest
     re.compile(r"^(\S+ > .+) FAILED$", re.MULTILINE),  # gradle/junit
@@ -46,6 +47,11 @@ class GateResult:
     steps: tuple[StepResult, ...]
     log_path: Path
     summary: str
+
+    @property
+    def infra_error(self) -> bool:
+        """The runner failed before or around the steps (Docker down, sudo, disk): retry, don't blame the code."""
+        return any(step.name == RUNNER_STEP and not step.ok for step in self.steps)
 
     def report_markdown(self) -> str:
         lines = [f"# Gate report for {self.sha[:12]}", "", f"Result: {'PASS' if self.passed else 'FAIL'}", ""]
@@ -125,7 +131,7 @@ class Gate:
                 subject=subject,
                 sha=sha,
                 steps_json=json.dumps([asdict(s) for s in steps]),
-                result="success" if passed else "failed",
+                result="success" if passed else "error" if result.infra_error else "failed",
                 summary=summary,
                 log_path=str(log_path),
             ),
@@ -155,7 +161,7 @@ class Gate:
         try:
             reply = self.client.exec("gate", sha, specs, self.profile.gate.timeout_minutes * 60, log_path)
         except RunnerError as exc:
-            return (StepResult("runner", False, 0.0, tail=str(exc)[-4000:]),)
+            return (StepResult(RUNNER_STEP, False, 0.0, tail=str(exc)[-4000:]),)
         results = tuple(_step_result(step) for step in reply.steps)
         return tuple(r for r in results if r.name != "install" or not r.ok) or results
 

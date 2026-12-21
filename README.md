@@ -55,6 +55,9 @@ Each step depends on the one before; the details are in the linked docs.
    ```
    If the orchestrator user and the project already exist, the single second command is enough. Read the
    output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
+   It also gives the runner its own rootless Docker for tests that start containers (`--no-docker` skips
+   it, `--docker-data-dir` moves the images to a larger disk; see
+   [Rootless Docker](docs/install.md#rootless-docker-for-the-runner)).
 4. **Log the runner in to Claude (interactive, once).**
    ```bash
    sudo -u agentkit-runner -i claude                                # subscription login, or configure
