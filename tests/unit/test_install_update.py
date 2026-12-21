@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -308,3 +310,52 @@ def test_update_files_and_force_exclude_each_other(project: Path) -> None:
 
     assert result.returncode != 0
     assert "--force and --update-files exclude each other" in result.stderr
+
+
+# --- backup --------------------------------------------------------------------------------------------
+
+
+def test_backup_copies_state_and_kit_files(project: Path, tmp_path: Path) -> None:
+    state = project / ".agents" / "state"
+    con = sqlite3.connect(state / "pipeline.db")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE IF NOT EXISTS backup_probe (v TEXT)")
+    con.execute("INSERT INTO backup_probe VALUES ('kept')")
+    con.commit()  # stays open: the change may still be in the WAL file
+    (state / "usage.json").write_text("{}\n", encoding="utf-8")
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    write_conf(etc / "install.conf", kit_commit="a" * 40)
+    root = tmp_path / "backups"
+
+    out = ok(f"""
+ORCH_USER="$(id -un)" CONFIG_DIR="{etc}"
+load_install_conf "{etc}/install.conf"
+create_backup "{project}" "{root}" {"b" * 40}
+printf 'dir=%s\\n' "$BACKUP_DIR"
+""")
+    con.close()
+
+    backup = Path(out.split("dir=")[1].strip())
+    assert backup.parent == root
+    assert backup.name.startswith("proj-")
+    assert oct(root.stat().st_mode & 0o777) == "0o700"
+    assert oct(backup.stat().st_mode & 0o777) == "0o700"
+    copied = sqlite3.connect(backup / "state" / "pipeline.db")
+    assert copied.execute("SELECT v FROM backup_probe").fetchall() == [("kept",)]
+    copied.close()
+    assert not (backup / "state" / "pipeline.db-wal").exists()
+    assert (backup / "state" / "usage.json").read_text(encoding="utf-8") == "{}\n"
+    with tarfile.open(backup / "project-files.tar.gz") as tar:
+        names = tar.getnames()
+    assert ".claude/agents/developer.md" in names
+    assert ".claude/settings.json" in names
+    assert any(name.startswith(".agents/kit/") for name in names)
+    assert not any(name.startswith(".agents/profile") for name in names)
+    assert (backup / "install.conf").read_text(encoding="utf-8") == (etc / "install.conf").read_text(
+        encoding="utf-8"
+    )
+    kit = (backup / "kit.txt").read_text(encoding="utf-8")
+    assert f"old_kit_commit={'a' * 40}" in kit
+    assert f"new_kit_commit={'b' * 40}" in kit
+    assert f"project={project}" in kit

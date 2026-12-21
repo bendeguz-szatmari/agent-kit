@@ -212,3 +212,83 @@ mark_overrides() {
     fi
   done
 }
+
+# --------------------------------------------------------------------------------------------------
+# Backup before an update: pipeline state, the kit's project files, the old options and kit commit
+# --------------------------------------------------------------------------------------------------
+
+readonly BACKUP_PROJECT_PATHS=(.claude/agents .claude/skills .claude/settings.json .agents/kit)
+# SQLite's backup API: a consistent copy even while a WAL file is in use.
+readonly SQLITE_BACKUP_PY='import sqlite3, sys
+src = sqlite3.connect(sys.argv[1])
+dst = sqlite3.connect(sys.argv[2])
+with dst:
+    src.backup(dst)
+dst.close()
+src.close()'
+
+# Run a command as the orchestrator user with a clean environment (directly when already that user).
+as_orchestrator() {
+  local home
+  if [[ "$(id -un)" == "$ORCH_USER" ]]; then
+    "$@"
+    return
+  fi
+  home="$(user_home "$ORCH_USER")"
+  runuser -u "$ORCH_USER" -- env -i HOME="$home" USER="$ORCH_USER" LOGNAME="$ORCH_USER" \
+    PATH="$SAFE_PATH" LANG=C.UTF-8 "$@"
+}
+
+backup_python() {
+  if [[ -x "$VENV_DIR/bin/python" ]]; then
+    printf '%s' "$VENV_DIR/bin/python"
+  else
+    command -v python3 || die "python3 not found (needed to back up the pipeline database)"
+  fi
+}
+
+# .agents/state: databases through SQLite, other files as they are; WAL, shm and journal files are left out.
+backup_state() {
+  local src="$1" dst="$2" entry name python
+  as_orchestrator mkdir -m 0700 "$dst"
+  [[ -d "$src" ]] || return 0
+  python="$(backup_python)"
+  for entry in "$src"/* "$src"/.[!.]*; do
+    [[ -e "$entry" ]] || continue
+    name="$(basename "$entry")"
+    case "$name" in
+      *.db-wal | *.db-shm | *.db-journal) ;;
+      *.db) as_orchestrator "$python" -I -c "$SQLITE_BACKUP_PY" "$entry" "$dst/$name" ;;
+      *) as_orchestrator cp -a "$entry" "$dst/" ;;
+    esac
+  done
+}
+
+backup_project_files() {
+  local project="$1" dest="$2" path
+  local -a parts=()
+  for path in "${BACKUP_PROJECT_PATHS[@]}"; do
+    if [[ -e "$project/$path" ]]; then parts+=("$path"); fi
+  done
+  if ((${#parts[@]} > 0)); then
+    as_orchestrator tar -czf "$dest" -C "$project" "${parts[@]}"
+  fi
+}
+
+# Creates <backup root>/<project>-<UTC time>/ (orchestrator-owned, 0700) and sets BACKUP_DIR.
+#   create_backup <project> <backup root> <new kit commit>
+create_backup() {
+  local project="$1" root="$2" new_commit="$3"
+  BACKUP_DIR="$root/$(basename "$project")-$(date -u +%Y%m%dT%H%M%SZ)"
+  as_orchestrator mkdir -p "$root"
+  as_orchestrator chmod 0700 "$root"
+  as_orchestrator mkdir -m 0700 "$BACKUP_DIR"
+  backup_state "$project/.agents/state" "$BACKUP_DIR/state"
+  backup_project_files "$project" "$BACKUP_DIR/project-files.tar.gz"
+  if [[ -f "$CONFIG_DIR/install.conf" ]]; then
+    as_orchestrator tee "$BACKUP_DIR/install.conf" <"$CONFIG_DIR/install.conf" >/dev/null
+  fi
+  printf 'project=%s\nold_kit_commit=%s\nnew_kit_commit=%s\ncreated=%s\n' "$project" "$SAVED_KIT_COMMIT" \
+    "$new_commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | as_orchestrator tee "$BACKUP_DIR/kit.txt" >/dev/null
+  log "backup: $BACKUP_DIR ($(du -sh "$BACKUP_DIR" | cut -f1))"
+}
