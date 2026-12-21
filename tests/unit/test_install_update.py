@@ -1,0 +1,240 @@
+"""install.sh --update helpers (scripts/update.sh): saved options, derivation, overrides (no root needed)."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+KIT_DIR = Path(__file__).resolve().parents[2]
+INSTALL_SH = KIT_DIR / "install.sh"
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+
+
+def bash(script: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run `script` with install.sh's functions defined (sourcing it does not run main)."""
+    full = f'source "{INSTALL_SH}"\n{script}'
+    return subprocess.run(["bash", "-c", full, "bash", *args], capture_output=True, text=True, check=False)
+
+
+def ok(script: str, *args: str) -> str:
+    result = bash(script, *args)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def show(*keys: str) -> str:
+    return "".join(
+        f'printf "%s=%s|%s\\n" {key} "$(option_value {key})" "${{OPTION_SOURCE[{key}]:-default}}"\n'
+        for key in keys
+    )
+
+
+def parse(output: str) -> dict[str, tuple[str, str]]:
+    result: dict[str, tuple[str, str]] = {}
+    for line in output.splitlines():
+        key, _, rest = line.partition("=")
+        value, _, source = rest.rpartition("|")
+        result[key] = (value, source)
+    return result
+
+
+def write_conf(path: Path, **values: str) -> None:
+    path.write_text("# comment\n\n" + "".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+
+
+def test_install_conf_round_trip(tmp_path: Path) -> None:
+    script = f"""
+ORCH_USER=orchi DEPLOY_USER=dep DEPLOY_HOME=/srv/dep PROJECT="/home/orchi/projects/my app"
+REMOTE_URL=git@example.com:me/app.git RUNNER_DOCKER=0 DOCKER_DATA_DIR=/data/docker RUNNER_MEMORY=8G
+INSTALL_CLAUDE=1 EXTRA_PACKAGES=(openjdk-21-jdk nodejs)
+install_conf_text >"{tmp_path}/install.conf"
+ORCH_USER=x DEPLOY_USER=y DEPLOY_HOME="" PROJECT="" REMOTE_URL="" RUNNER_DOCKER=1 DOCKER_DATA_DIR=""
+RUNNER_MEMORY=75% INSTALL_CLAUDE=0 EXTRA_PACKAGES=()
+load_install_conf "{tmp_path}/install.conf"
+{
+        show(
+            "orchestrator_user",
+            "deploy_user",
+            "deploy_home",
+            "project",
+            "remote_url",
+            "docker",
+            "docker_data_dir",
+            "runner_memory",
+            "install_claude",
+            "extra_packages",
+            "kit_commit",
+        )
+    }
+"""
+    values = parse(ok(script))
+
+    assert values == {
+        "orchestrator_user": ("orchi", "saved"),
+        "deploy_user": ("dep", "saved"),
+        "deploy_home": ("/srv/dep", "saved"),
+        "project": ("/home/orchi/projects/my app", "saved"),
+        "remote_url": ("git@example.com:me/app.git", "saved"),
+        "docker": ("0", "saved"),
+        "docker_data_dir": ("/data/docker", "saved"),
+        "runner_memory": ("8G", "saved"),
+        "install_claude": ("1", "saved"),
+        "extra_packages": ("openjdk-21-jdk nodejs", "saved"),
+        "kit_commit": (values["kit_commit"][0], "saved"),
+    }
+    assert values["kit_commit"][0] == "unknown" or len(values["kit_commit"][0]) >= 40
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("nonsense", "expected key=value"),
+        ("colour=blue", "unknown key 'colour'"),
+        ("orchestrator_user=Root!", "invalid orchestrator_user"),
+        ("docker=yes", "invalid docker"),
+        ("runner_memory=lots", "invalid runner_memory"),
+        ("extra_packages=ok;rm", "invalid extra_packages"),
+        ("project=relative/path", "invalid project"),
+        ("kit_commit=$(id)", "invalid kit_commit"),
+    ],
+)
+def test_install_conf_rejects_bad_lines(tmp_path: Path, line: str, message: str) -> None:
+    conf = tmp_path / "install.conf"
+    conf.write_text(f"deploy_user=deploy\n{line}\n", encoding="utf-8")
+
+    result = bash(f'load_install_conf "{conf}"')
+
+    assert result.returncode != 0
+    assert f"{conf}:2: {message}" in result.stderr
+
+
+def test_load_saved_options_reads_layout_and_conf(tmp_path: Path) -> None:
+    (tmp_path / "layout.yaml").write_text(
+        "# generated\nprefix: /srv/kit\nbin_dir: /usr/local/bin\netc_dir: /etc/agentkit\n"
+        "state_dir: /srv/state\nrunner_root: /srv/runner\n",
+        encoding="utf-8",
+    )
+    write_conf(tmp_path / "install.conf", orchestrator_user="orchi", runner_memory="50%", project="/p")
+
+    values = parse(
+        ok(
+            f'load_saved_options "{tmp_path}"\n'
+            + show("prefix", "state_dir", "orchestrator_user", "runner_memory", "docker")
+        )
+    )
+
+    assert values["prefix"] == ("/srv/kit", "saved")
+    assert values["state_dir"] == ("/srv/state", "saved")
+    assert values["orchestrator_user"] == ("orchi", "saved")
+    assert values["runner_memory"] == ("50%", "saved")
+    assert values["docker"] == ("1", "default")
+
+
+def test_load_saved_options_without_an_install_fails(tmp_path: Path) -> None:
+    result = bash(f'load_saved_options "{tmp_path}"')
+
+    assert result.returncode != 0
+    assert "no earlier install found" in result.stderr
+
+
+def test_command_line_overrides_saved_values(tmp_path: Path) -> None:
+    write_conf(
+        tmp_path / "install.conf",
+        orchestrator_user="orchi",
+        runner_memory="8G",
+        docker="0",
+        extra_packages="nodejs",
+        project="/srv/proj",
+        remote_url="/srv/origin.git",
+    )
+    script = f"""
+load_saved_options "{tmp_path}"
+snapshot_options
+parse_args --runner-memory 50% --docker --extra-packages "openjdk-21-jdk" --orchestrator-user orchi
+mark_overrides
+{show("orchestrator_user", "runner_memory", "docker", "extra_packages", "project")}
+"""
+    values = parse(ok(script))
+
+    assert values["orchestrator_user"] == ("orchi", "saved")
+    assert values["runner_memory"] == ("50%", "override")
+    assert values["docker"] == ("1", "override")
+    assert values["extra_packages"] == ("openjdk-21-jdk", "override")
+    assert values["project"] == ("/srv/proj", "saved")
+
+
+def test_empty_extra_packages_clears_the_saved_list(tmp_path: Path) -> None:
+    write_conf(tmp_path / "install.conf", extra_packages="nodejs maven")
+
+    values = parse(
+        ok(f'load_saved_options "{tmp_path}"\nparse_args --extra-packages ""\n' + show("extra_packages"))
+    )
+
+    assert values["extra_packages"][0] == ""
+
+
+def test_no_install_claude_turns_the_saved_flag_off(tmp_path: Path) -> None:
+    write_conf(tmp_path / "install.conf", install_claude="1")
+
+    values = parse(
+        ok(f'load_saved_options "{tmp_path}"\nparse_args --no-install-claude\n' + show("install_claude"))
+    )
+
+    assert values["install_claude"][0] == "0"
+
+
+def test_etc_dir_is_found_before_parsing() -> None:
+    assert ok("etc_dir_from_args --update --etc-dir /srv/etc/ --yes") == "/srv/etc"
+    assert ok("etc_dir_from_args --update") == "/etc/agentkit"
+
+
+def test_options_are_derived_from_an_older_install(tmp_path: Path) -> None:
+    deploy = tmp_path / "deploy.yaml"
+    deploy.write_text(
+        "project_root: /home/orchi/projects/app\nremote_url: git@gitlab.com:me/app.git\nstate_dir: /var/lib/agentkit/app\n",
+        encoding="utf-8",
+    )
+    sudoers = tmp_path / "sudoers"
+    sudoers.write_text(
+        "# agent-kit\n"
+        'Defaults!/usr/local/bin/agentkit-runner-exec env_reset, !env_keep, secure_path="/usr/local/bin:/usr/bin:/bin"\n'
+        "Defaults:orchi !setenv\n"
+        "orchi ALL=(agentkit-runner) NOPASSWD: /usr/local/bin/agentkit-runner-exec *\n"
+        "agentkit-runner ALL=(deployer) NOPASSWD: /usr/local/bin/agentkit-deploy check *, "
+        "/usr/local/bin/agentkit-deploy run *\n",
+        encoding="utf-8",
+    )
+    daemon = tmp_path / "daemon.json"
+    daemon.write_text('{\n  "data-root": "/mnt/data/agentkit-docker"\n}\n', encoding="utf-8")
+    slice_conf = tmp_path / "agentkit.conf"
+    slice_conf.write_text("[Slice]\nMemoryMax=8G\n", encoding="utf-8")
+
+    script = f'derive_install_options "{deploy}" "{sudoers}" "{daemon}" "{slice_conf}"\n' + show(
+        "project", "remote_url", "orchestrator_user", "deploy_user", "docker_data_dir", "runner_memory", "docker"
+    )
+    values = parse(ok(script))
+
+    assert values == {
+        "project": ("/home/orchi/projects/app", "derived"),
+        "remote_url": ("git@gitlab.com:me/app.git", "derived"),
+        "orchestrator_user": ("orchi", "derived"),
+        "deploy_user": ("deployer", "derived"),
+        "docker_data_dir": ("/mnt/data/agentkit-docker", "derived"),
+        "runner_memory": ("8G", "derived"),
+        "docker": ("1", "default"),
+    }
+
+
+def test_derivation_skips_missing_files(tmp_path: Path) -> None:
+    missing = str(tmp_path / "missing")
+    script = f'derive_install_options "{missing}" "{missing}" "{missing}" ""\n' + show(
+        "orchestrator_user", "project"
+    )
+
+    values = parse(ok(script))
+
+    assert values == {"orchestrator_user": ("orchestrator", "default"), "project": ("", "default")}

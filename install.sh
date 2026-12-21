@@ -58,6 +58,8 @@ readonly RUNTIME_DIRS=(logs state work reports artifacts)
 source "$KIT_DIR/scripts/deps.sh"
 # shellcheck source=scripts/runner-docker.sh
 source "$KIT_DIR/scripts/runner-docker.sh"
+# shellcheck source=scripts/update.sh
+source "$KIT_DIR/scripts/update.sh"
 
 FORCE=0
 SYSTEM=0
@@ -70,6 +72,8 @@ RUNNER_DOCKER=1
 DOCKER_DATA_DIR=""
 RUNNER_MEMORY="75%"
 EXTRA_PACKAGES=()
+EXTRA_PACKAGES_FROM_ARGS=0
+POSITIONAL_PROJECT=0
 VENV_DIR="$DEFAULT_PREFIX"
 BIN_DIR="$DEFAULT_BIN_DIR"
 CONFIG_DIR="$DEFAULT_ETC_DIR"
@@ -108,10 +112,12 @@ Prerequisites (--system installs what is missing, after printing the plan):
   --no-install-deps    only check; fail listing what is missing
   --print-deps         print what would be installed and exit (no root needed, changes nothing)
   --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
-  --extra-packages "a b"  extra distro packages, e.g. the project's toolchain
+  --no-install-claude  the opposite (default; overrides a saved --install-claude with --update)
+  --extra-packages "a b"  extra distro packages, e.g. the project's toolchain ("" for none)
 
 Rootless Docker for agentkit-runner (on by default; needs systemd):
   --no-docker          skip it (by default Docker comes from Docker's repository when missing)
+  --docker             the opposite (default; overrides a saved --no-docker with --update)
   --docker-data-dir DIR  images, containers and volumes (default: Docker's, in the runner's home)
   --runner-memory SIZE memory limit for the runner and its containers, systemd MemoryMax
                        (default 75%; e.g. 8G, 50%, infinity)
@@ -148,6 +154,8 @@ parse_args() {
       -y | --yes) ASSUME_YES=1 ;;
       --no-install-deps) NO_INSTALL_DEPS=1 ;;
       --install-claude) INSTALL_CLAUDE=1 ;;
+      --no-install-claude) INSTALL_CLAUDE=0 ;;
+      --docker) RUNNER_DOCKER=1 ;;
       --no-docker) RUNNER_DOCKER=0 ;;
       --docker-data-dir) DOCKER_DATA_DIR="${2:?--docker-data-dir needs a value}"; shift ;;
       --runner-memory) RUNNER_MEMORY="${2:?--runner-memory needs a value}"; shift ;;
@@ -155,15 +163,24 @@ parse_args() {
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
       -*) usage >&2; die "unknown option: $1" ;;
-      *) [[ -z "$PROJECT" ]] || die "only one project path allowed"; PROJECT="$1" ;;
+      *)
+        [[ "$POSITIONAL_PROJECT" -eq 0 && -z "$PROJECT" ]] || die "only one project path allowed"
+        POSITIONAL_PROJECT=1
+        PROJECT="$1" ;;
     esac
     shift
   done
 }
 
+# The first --extra-packages on the command line replaces the list (saved by an earlier install, see
+# install.conf); further ones add to it. --extra-packages "" clears it.
 parse_extra_packages() {
   local -a names
   local name
+  if [[ "$EXTRA_PACKAGES_FROM_ARGS" -eq 0 ]]; then
+    EXTRA_PACKAGES=()
+    EXTRA_PACKAGES_FROM_ARGS=1
+  fi
   read -r -a names <<<"$1"
   for name in "${names[@]}"; do
     valid_package_name "$name" || die "invalid package name in --extra-packages: '$name'"
@@ -663,6 +680,7 @@ system_install() {
     warn "  this command with --project <path> --remote-url <git-url>."
   fi
   check_system_tools
+  write_install_conf
   log ""
   log "System part done. Next (as $ORCH_USER): ./install.sh ${PROJECT:-<project-path>}"
   if [[ "$INSTALL_CLAUDE" -eq 1 ]]; then
@@ -831,4 +849,7 @@ main() {
   fi
 }
 
-main "$@"
+# Sourcing (tests) defines the functions only.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
