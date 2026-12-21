@@ -47,10 +47,12 @@ sudo ./install.sh --system [options]
 | `--yes`, `-y` | no confirmation prompt. Required when stdin is not a terminal (the script refuses otherwise) |
 | `--no-install-deps` | check only: fail with the list of what is missing, install nothing |
 | `--print-deps` | print the install plan and exit 0. No root needed, changes nothing (as non-root on apt, the distro's ansible-core version may be unknown; the install run checks again) |
+| `--docker`, `--no-install-claude` | the opposites of `--no-docker` and `--install-claude`, to override a saved value with `--update` |
 | `--prefix`, `--bin-dir`, `--etc-dir`, `--state-dir`, `--runner-root`, `--deploy-home`, `--print-layout` | where things go, see [Locations](#locations-layout-options) |
 
 Re-running is safe: it skips steps that are already done, refreshes the venv and keeps a `token_file:` line
-you added by hand. To update an existing install, see [Updating](#updating).
+you added by hand. The options are saved in `<etc-dir>/install.conf`, so an existing install is updated with
+`sudo ./install.sh --update`, see [Updating](#updating).
 
 ### What it does
 
@@ -66,6 +68,7 @@ you added by hand. To update an existing install, see [Updating](#updating).
 | rootless Docker | see [Rootless Docker for the runner](#rootless-docker-for-the-runner) (skipped with `--no-docker`, and with a warning on hosts without systemd) |
 | `/etc/agentkit/runner.yaml` | `root:root 0644`: `runner_user`, `runner_root`, `exchange_root` and `env_file:` (the runner's env file with `DOCKER_HOST`; an `env_file:` line you added is kept on re-runs). Its presence switches the orchestrator to the sudo transport |
 | `/var/lib/agentkit/exchange/` | owned by the orchestrator user, 0755: the git bundles it hands to the runner |
+| `/etc/agentkit/install.conf` | `root:root 0644`: the options of this run and the kit commit, reused by [`--update`](#updating) |
 | `/etc/agentkit/deploy.yaml` | `root:root 0644`, with `project_root: /srv/myapp`, `remote_url: <--remote-url>` and `state_dir: /var/lib/agentkit/myapp` (only with `--project`; `--remote-url` is then required) |
 | `/etc/sudoers.d/agentkit` | `root:root 0440`, checked with `visudo -cf` before it is installed (the rules are in [Security model](security.md#security-model)) |
 | project protection | `chmod o-rwx <project>`; any ACL entry for `agentkit-runner` is removed; the script fails if the runner user can still enter the project |
@@ -214,7 +217,7 @@ and `agentkit-infra-check` run as it.
 
 ```bash
 cd /opt/src/agent-kit
-./install.sh /srv/myapp            # add --force to overwrite existing files with the kit's versions
+./install.sh /srv/myapp            # --update-files: refresh the kit's files; --force: overwrite all
 ```
 
 | Source | Target |
@@ -231,8 +234,8 @@ cd /opt/src/agent-kit
 | — | `.gitignore` gets `.agents/logs/ .agents/state/ .agents/work/ .agents/reports/ .agents/artifacts/ .agents/deploy-results/ .agents/exchange/ .agents/runner/` (the last two are used only without `runner.yaml`) |
 | — | `agentctl db init` (SQLite schema) |
 
-Existing files are never overwritten unless you pass `--force`, and re-running the script changes
-nothing. Commit `.claude/`, `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`,
+Existing files are never overwritten unless you pass `--force` (everything) or `--update-files` (only the
+kit's own files, see [Updating](#updating)), and re-running the script changes nothing. Commit `.claude/`, `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`,
 `.agents/kit/`, `backlog/`, `design/` and `specs/`. The agents read `.agents/kit/` from their clones, so it must be in git.
 
 Next step: **run `claude`, then `/configure-project`.**
@@ -240,9 +243,64 @@ Next step: **run `claude`, then `/configure-project`.**
 ## Updating
 
 Editing or pulling the kit checkout changes nothing by itself: the other users run the root-owned copy in
-`/opt/agentkit`, and every project has its own copies of the agents, skills and templates. An update
-therefore repeats both parts. The same steps apply your own changes to the kit. The examples use the paths
-from the quickstart.
+`/opt/agentkit`, and every project has its own copies of the agents, skills and templates. One command
+updates both, with the options of the last install:
+
+```bash
+git -C /opt/src/agent-kit pull --ff-only
+sudo /opt/src/agent-kit/install.sh --update                # --dry-run first to see the plan
+```
+
+It installs the checkout as it is (it refuses uncommitted changes unless you pass `--allow-dirty`), shows
+the plan with every option and where its value comes from (`saved`, `derived`, `override` or `default`) and
+the commits since the last install, and asks for confirmation (`--yes` skips it). Then:
+
+| Step | What happens |
+|---|---|
+| pause | `.agents/state/paused` is created (by the orchestrator user), and the update waits for a running orchestrator, build or deploy to finish: up to 30 minutes, `--wait 2h` for longer. It holds the pipeline's locks until it ends |
+| backup | `~<orchestrator>/agentkit-backups/<project>-<UTC time>/` (orchestrator-owned, 0700): `state/` (the database copied with SQLite's backup API), `project-files.tar.gz` (`.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.agents/kit`), the old `install.conf` and `kit.txt` with the old and new kit commits. Old backups are not removed: delete them yourself |
+| system part | `install.sh --system` with the saved options (see below) |
+| project files | `install.sh --update-files <project>` as the orchestrator user: the kit's own files (agents, skills, `.agents/kit/`) are replaced, missing files are added, `settings.json` is merged keeping your values. Your profile, domain, product, backlog and design notes are never touched. Files the kit no longer ships are reported, not deleted. Nothing is committed |
+| validate | `agentkit-validate`; if the profile template changed, a hint to compare your profile with it |
+| resume | only when nothing needs you: the pipeline was not paused before, validation passed and no project file changed |
+
+When project files changed, the pipeline stays paused, because the runner only sees what is pushed to the
+default branch. Finish as the orchestrator user:
+
+```bash
+cd /home/orchestrator/projects/myapp
+git status --short && git diff                     # review the updated kit files
+git add -A && git commit -m "Update agent-kit" && git push
+agentctl unpause
+```
+
+If a step fails, the pipeline stays paused and the message names the step and the backup. Fix the cause
+and run `--update` again: it takes over its own pause.
+
+**Saved options.** Every `--system` run writes `<etc-dir>/install.conf` (`root:root 0644`, `key=value`) with
+the options it ran with and the kit commit; the layout comes from `<etc-dir>/layout.yaml`. `--update` reads
+both. Any `--system` option given to `--update` replaces the saved value and is saved for the next update,
+e.g. `sudo ./install.sh --update --runner-memory 8G`. To undo a saved flag, use the opposite option:
+`--docker` / `--no-docker`, `--install-claude` / `--no-install-claude`, `--extra-packages ""`. With a
+non-default etc dir, pass `--etc-dir` so the saved options are found.
+
+**Installs from before `install.conf`:** the first `--update` derives the options from what the install left
+behind (`deploy.yaml`, `/etc/sudoers.d/agentkit`, the runner's `daemon.json` and memory limit) and marks them
+`derived` in the plan. Check them, and pass anything that is missing or wrong, such as `--extra-packages` or
+`--install-claude`, which cannot be derived.
+
+**Not updated by this:** tools that are already installed, i.e. `uv`, `ansible` and `ansible-lint` (see
+[Bumping pinned tool versions](development.md#bumping-pinned-tool-versions)) and Claude Code
+(`sudo -u agentkit-runner -i claude update`).
+
+**Rollback:** check out the old commit from the backup's `kit.txt` in the kit checkout and run
+`--update` again. Then, as the orchestrator user with the pipeline paused, copy the backup's `state/` over
+`.agents/state/` if the update migrated the database (work done since the backup is then missing from it),
+and unpack `project-files.tar.gz` into the project (or `git checkout` the old kit files).
+
+### Manual update
+
+Without `--update`, the same steps by hand. The examples use the paths from the quickstart.
 
 1. **Pause and wait for a running orchestrator (orchestrator user).** `agentctl pause` only stops new runs;
    `flock` returns once the current one has finished. Then back up the database: schema migrations run
@@ -254,28 +312,22 @@ from the quickstart.
    cp -a .agents/state ~/myapp-state-$(date +%F)
    ```
 2. **Update the checkout and the system part (root).** Use the **same options as before**, including the
-   layout options, `--orchestrator-user` and `--deploy-user`: they are not remembered.
+   layout options, `--orchestrator-user` and `--deploy-user` (they are in `<etc-dir>/install.conf`).
    ```bash
    sudo git -C /opt/src/agent-kit rev-parse HEAD      # note it for a rollback
    sudo git -C /opt/src/agent-kit pull --ff-only
    sudo /opt/src/agent-kit/install.sh --system --yes --deploy-user deploy \
      --project /home/orchestrator/projects/myapp --remote-url <git URL the deploy user can read>
    ```
-3. **Update the project files (orchestrator user).** Without `--force` the script only adds new files and
-   settings; changed agents, skills and templates keep their old version. `--force` replaces them, but
-   **also resets `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`, `backlog/README.md`,
-   `backlog/task.md` and `design/README.md` to the kit's templates**. Start from a clean, up-to-date default branch, so that git
-   can bring your versions back:
+3. **Update the project files (orchestrator user).** `--update-files` replaces the kit's own files (agents,
+   skills, `.agents/kit/`) and keeps yours (profile, domain, product, backlog and design notes, your values
+   in `.claude/settings.json`). `--force` would replace those too.
    ```bash
    cd /home/orchestrator/projects/myapp
-   git pull --ff-only && git status --short           # must print no changes: commit or stash them first
-   /opt/src/agent-kit/install.sh --force "$PWD"
-   git restore .agents/profile.yaml .agents/domain.md .agents/product.md backlog/README.md backlog/task.md \
-     design/README.md
-   git diff                                           # restore any other file you customized
+   git pull --ff-only && git status --short           # start from a clean default branch
+   /opt/src/agent-kit/install.sh --update-files "$PWD"
+   git diff                                           # review; re-apply your own changes to kit files
    ```
-   Check `.claude/settings.json` in the diff: `--force` also replaces your scalar values there. Files that
-   were removed from the kit are not deleted from the project.
 4. **Check, push and resume (orchestrator user).** Compare your profile with the new template for added or
    renamed keys (unknown keys are rejected), then commit and push the files to the default branch: the
    runner only sees what is on it.
@@ -285,14 +337,6 @@ from the quickstart.
    agentkit-orchestrate --dry-run                     # with agent.env loaded, as in the crontab
    agentctl unpause
    ```
-
-**Not updated by this:** tools that are already installed, i.e. `uv`, `ansible` and `ansible-lint` (see
-[Bumping pinned tool versions](development.md#bumping-pinned-tool-versions)) and Claude Code
-(`sudo -u agentkit-runner -i claude update`).
-
-**Rollback:** pause, check out the noted commit in the kit checkout, re-run the `--system` command, revert the
-project commit, and restore the `.agents/state` backup from step 1 if the update migrated the database. Work
-done since the backup is then missing from the database.
 
 **From a version before `--orchestrator-user` defaulted to `orchestrator`:** earlier versions used
 `$SUDO_USER`. Pass `--orchestrator-user` with the user you used before, otherwise a new `orchestrator` user is
