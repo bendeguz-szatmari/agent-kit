@@ -56,6 +56,8 @@ readonly GITIGNORE_ENTRIES=(
 readonly RUNTIME_DIRS=(logs state work reports artifacts)
 # shellcheck source=scripts/deps.sh
 source "$KIT_DIR/scripts/deps.sh"
+# shellcheck source=scripts/runner-docker.sh
+source "$KIT_DIR/scripts/runner-docker.sh"
 
 FORCE=0
 SYSTEM=0
@@ -65,6 +67,8 @@ ASSUME_YES=0
 NO_INSTALL_DEPS=0
 INSTALL_CLAUDE=0
 RUNNER_DOCKER=1
+DOCKER_DATA_DIR=""
+RUNNER_MEMORY="75%"
 EXTRA_PACKAGES=()
 VENV_DIR="$DEFAULT_PREFIX"
 BIN_DIR="$DEFAULT_BIN_DIR"
@@ -105,8 +109,12 @@ Prerequisites (--system installs what is missing, after printing the plan):
   --print-deps         print what would be installed and exit (no root needed, changes nothing)
   --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
   --extra-packages "a b"  extra distro packages, e.g. the project's toolchain
-  --no-docker          no rootless Docker for agentkit-runner (by default Docker comes from Docker's
-                       repository when missing, with its rootless extras)
+
+Rootless Docker for agentkit-runner (on by default; needs systemd):
+  --no-docker          skip it (by default Docker comes from Docker's repository when missing)
+  --docker-data-dir DIR  images, containers and volumes (default: Docker's, in the runner's home)
+  --runner-memory SIZE memory limit for the runner and its containers, systemd MemoryMax
+                       (default 75%; e.g. 8G, 50%, infinity)
 
 Layout options (absolute paths without spaces or glob characters):
   --prefix DIR         root-owned venv                     (default /opt/agentkit)
@@ -141,6 +149,8 @@ parse_args() {
       --no-install-deps) NO_INSTALL_DEPS=1 ;;
       --install-claude) INSTALL_CLAUDE=1 ;;
       --no-docker) RUNNER_DOCKER=0 ;;
+      --docker-data-dir) DOCKER_DATA_DIR="${2:?--docker-data-dir needs a value}"; shift ;;
+      --runner-memory) RUNNER_MEMORY="${2:?--runner-memory needs a value}"; shift ;;
       --extra-packages) parse_extra_packages "${2?--extra-packages needs a value}"; shift ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
@@ -189,6 +199,11 @@ finalize_layout() {
     valid_layout_path "$value" \
       || die "invalid ${pair%%:*}: '$value' (absolute path without '..', spaces or glob characters)"
   done
+  if [[ -n "$DOCKER_DATA_DIR" ]]; then
+    DOCKER_DATA_DIR="$(strip_trailing_slashes "$DOCKER_DATA_DIR")"
+    valid_layout_path "$DOCKER_DATA_DIR" || die "invalid --docker-data-dir: '$DOCKER_DATA_DIR'"
+  fi
+  valid_memory_limit "$RUNNER_MEMORY" || die "invalid --runner-memory: '$RUNNER_MEMORY' (e.g. 8G, 75%, infinity)"
   if [[ -n "$DEPLOY_HOME" ]]; then
     DEPLOY_HOME="$(strip_trailing_slashes "$DEPLOY_HOME")"
     valid_layout_path "$DEPLOY_HOME" || die "invalid --deploy-home: '$DEPLOY_HOME'"
@@ -526,6 +541,9 @@ write_runner_config() {
   printf 'runner_user: %s\nrunner_root: %s\nexchange_root: %s\n' \
     "$RUNNER_USER" "$RUNNER_ROOT" "$EXCHANGE_ROOT" >"$tmp"
   [[ -z "$env_line" ]] || printf '%s\n' "$env_line" >>"$tmp"
+  if [[ -n "$RUNNER_ENV_FILE" ]] && ! grep -q '^env_file: ' "$tmp"; then
+    printf 'env_file: %s\n' "$RUNNER_ENV_FILE" >>"$tmp"
+  fi
   if [[ -f "$CONFIG_DIR/runner.yaml" ]] && cmp -s "$tmp" "$CONFIG_DIR/runner.yaml"; then
     rm -f "$tmp"
   else
@@ -624,6 +642,7 @@ system_install() {
   ensure_deploy_user
   ensure_runner_user
   install_claude_for_runner
+  setup_runner_docker
   grant_orchestrator_traverse
   prepare_exchange
   write_runner_config

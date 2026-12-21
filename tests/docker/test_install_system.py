@@ -119,6 +119,10 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     assert first.returncode == 0, f"--- stdout\n{first.stdout}\n--- stderr\n{first.stderr}"
     assert "will install:" in first.stdout
     print(first.stdout)
+    # Docker comes from Docker's repository; without systemd (a plain container) the daemon is skipped.
+    ok(container, "command -v dockerd-rootless-setuptool.sh && command -v newuidmap")
+    assert "rootless Docker skipped: systemd is not running here" in first.stderr
+    assert "env_file" not in ok(container, "cat /etc/agentkit/runner.yaml")
 
     for tool in ("uv", "uvx", "agentctl", "agentkit-deploy", "ansible-lint"):
         ok(container, f"test -x /usr/local/bin/{tool}")
@@ -145,6 +149,8 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     assert "will install:" not in second.stdout
     assert "orchestrator user exists: orchestrator" in second.stdout
     print(f"{container}: first run {first_duration:.0f}s, second run {second_duration:.0f}s")
+    without_docker = ok(container, INSTALL.replace("--system", "--system --no-docker"), timeout=INSTALL_TIMEOUT)
+    assert "rootless Docker: skipped (--no-docker)" in without_docker
 
     ok(container, ADMIN_USER)
     as_admin = INSTALL.replace("--system", "--system --orchestrator-user admin1")
