@@ -180,6 +180,7 @@ cd /opt/src/agent-kit
 | `settings/settings.json` | merged into `.claude/settings.json` with `jq`: objects deep-merged, arrays unioned without duplicates, your scalar values kept (the kit's win only with `--force`) |
 | `templates/profile.yaml`, `templates/domain.md`, `templates/product.md` | `.agents/` |
 | `templates/backlog/{README.md,task.md}` | `backlog/` |
+| `templates/design/README.md` | `design/README.md` (shared design rules; see [Design material](configure.md#design-material)) |
 | `templates/` (without `ansible/`) | `.agents/kit/templates/` (spec templates the agents read) |
 | `templates/ansible/` | `.agents/kit/ansible/` (reference roles for the infra agent) |
 | — | `specs/`, `.agents/{logs,state,work,reports,artifacts}/` |
@@ -188,7 +189,7 @@ cd /opt/src/agent-kit
 
 Existing files are never overwritten unless you pass `--force`, and re-running the script changes
 nothing. Commit `.claude/`, `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`,
-`.agents/kit/`, `backlog/` and `specs/`. The agents read `.agents/kit/` from their clones, so it must be in git.
+`.agents/kit/`, `backlog/`, `design/` and `specs/`. The agents read `.agents/kit/` from their clones, so it must be in git.
 
 Next step: **run `claude`, then `/configure-project`.**
 
@@ -218,14 +219,15 @@ from the quickstart.
    ```
 3. **Update the project files (orchestrator user).** Without `--force` the script only adds new files and
    settings; changed agents, skills and templates keep their old version. `--force` replaces them, but
-   **also resets `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`, `backlog/README.md` and
-   `backlog/task.md` to the kit's templates**. Start from a clean, up-to-date default branch, so that git
+   **also resets `.agents/profile.yaml`, `.agents/domain.md`, `.agents/product.md`, `backlog/README.md`,
+   `backlog/task.md` and `design/README.md` to the kit's templates**. Start from a clean, up-to-date default branch, so that git
    can bring your versions back:
    ```bash
    cd /home/orchestrator/projects/myapp
    git pull --ff-only && git status --short           # must print no changes: commit or stash them first
    /opt/src/agent-kit/install.sh --force "$PWD"
-   git restore .agents/profile.yaml .agents/domain.md .agents/product.md backlog/README.md backlog/task.md
+   git restore .agents/profile.yaml .agents/domain.md .agents/product.md backlog/README.md backlog/task.md \
+     design/README.md
    git diff                                           # restore any other file you customized
    ```
    Check `.claude/settings.json` in the diff: `--force` also replaces your scalar values there. Files that

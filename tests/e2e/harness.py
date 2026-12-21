@@ -233,7 +233,9 @@ class StubAgents:
     """
 
     architect: deque[str] = field(default_factory=deque)  # ok | blocked
-    developer: deque[str] = field(default_factory=deque)  # ok|fail_lint|fail|kill|forge_approval|build_config
+    developer: deque[str] = field(
+        default_factory=deque
+    )  # ok|fail_lint|fail|kill|forge_approval|build_config|edit_design
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
     po: deque[str] = field(default_factory=deque)  # ok | wrong_path
@@ -292,6 +294,8 @@ class StubAgents:
         cwd = request.cwd
         _write(cwd / "app.txt", f"feature {request.task}\n")
         _write(cwd / "src" / f"{request.task}.txt", f"implementation of {request.task}\n")
+        if mode == "edit_design":
+            _write(cwd / "design" / "T-0001" / "form.html", "<form>changed by the agent</form>\n")
         if mode == "forge_approval":
             _write(cwd / "releases" / "approvals" / "9.9.9-production", "approved\n")
         if mode == "build_config":
@@ -328,6 +332,8 @@ class StubAgents:
             f"{verdict}\n# QA report\n\n## Results per criterion\n| Criterion | Result | Test(s) | Evidence |\n"
             f"|---|---|---|---|\n| AC-1 | {verdict.lower()} | e2e | stub |\n",
         )
+        if "Design material for this task" in request.prompt:
+            _write(request.cwd / "specs" / request.task / "screenshots" / "AC-1-form.png", "fake png\n")
         return AgentResult("DONE", f"qa {verdict}")
 
     def _release_manager(self, request: AgentRequest) -> AgentResult:

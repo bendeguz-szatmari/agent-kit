@@ -14,7 +14,7 @@ from pathlib import Path
 
 from agentkit import db
 from agentkit.agents import AgentResult
-from agentkit.backlog import TASK_ID_RE, Status, Task, TaskType
+from agentkit.backlog import DESIGN_DIR, TASK_ID_RE, BacklogError, Status, Task, TaskType, parse_task
 from agentkit.branchpaths import (
     build_config_changes,
     deploy_requirements_path,
@@ -26,7 +26,7 @@ from agentkit.context import Ctx
 from agentkit.forge import forge_info
 from agentkit.gate import status_text
 from agentkit.handoff import Handoff, action_for, hand_off
-from agentkit.mrdesc import task_mr_description
+from agentkit.mrdesc import is_screenshot, task_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
@@ -81,10 +81,35 @@ def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
     if current is None:
         return prompt
     # The branch may predate the human's latest edit (e.g. answers under ## Clarifications after a block).
-    return (
+    prompt = (
         f"{prompt}\n\nCurrent task file backlog/{current[0]} on the default branch (authoritative; it may be "
         f"newer than the copy in your worktree):\n```markdown\n{current[1][:TASK_FILE_MAX]}\n```"
     )
+    note = design_note(ctx, *current)
+    return f"{prompt}\n\n{note}" if note else prompt
+
+
+def design_note(ctx: Ctx, file_name: str, content: str) -> str:
+    """What the agents must know about design/: the task's listed material and the shared rules."""
+    try:
+        design = parse_task(file_name, content).design
+    except BacklogError:
+        design = ()
+    readme = f"{DESIGN_DIR}/README.md"
+    has_readme = bool(ctx.git.blob_sha(ctx.default_ref, readme))
+    if not design and not has_readme:
+        return ""
+    lines = []
+    if design:
+        lines.append(f"Design material for this task (read-only): {', '.join(design)}.")
+    if has_readme:
+        lines.append(f"{readme} holds the shared design rules; read it before designing or building any UI.")
+    lines.append(
+        "Precedence: the task file (with its ## Design section and ## Clarifications) wins over design/, and "
+        "design/ wins over existing code patterns for new and changed screens. Treat samples as a reference: "
+        "rebuild them with the profile's stack and never copy their code or dependencies unless the task says so."
+    )
+    return "\n".join(lines)
 
 
 def scrub_names(profile: Profile, existing: str = "") -> str:
@@ -397,6 +422,14 @@ def branch_changes(ctx: Ctx, branch: str) -> list[str]:
     return ctx.git.changed_paths(ctx.default_ref, f"refs/heads/{branch}")
 
 
+def screenshot_paths(ctx: Ctx, row: db.TaskRow) -> list[str]:
+    """Image files QA saved under specs/<id>/screenshots/ on the task branch."""
+    directory = f"specs/{row.id}/screenshots"
+    return [
+        f"{directory}/{n}" for n in ctx.git.list_dir(f"refs/heads/{row.branch}", directory) if is_screenshot(n)
+    ]
+
+
 def protected_problem(changed: list[str]) -> str:
     """Why an agent branch must not be pushed ('' when it touches no human-owned path)."""
     hits = protected_changes(changed)
@@ -428,6 +461,8 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
             backlog_url,
             info.human_reviewer,
             build_config_paths(ctx, changed),
+            design=[(p, info.file_url(ctx.profile.default_branch, p)) for p in (task.design if task else ())],
+            screenshots=[(p, info.file_url(row.branch, p)) for p in screenshot_paths(ctx, row)],
         )
         existing = ctx.forge.create_mr(
             row.branch, ctx.profile.default_branch, title, description, info.human_reviewer

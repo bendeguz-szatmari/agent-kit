@@ -53,6 +53,15 @@ def test_developer_cannot_edit_playbooks_or_approvals(project: Path, target: str
     assert not write(ctx_for(project, "developer"), target)
 
 
+@pytest.mark.parametrize("role", ["po", "architect", "developer", "qa", "infra", "release_manager"])
+def test_no_role_may_change_design_material(project: Path, role: str) -> None:
+    ctx = ctx_for(project, role)
+
+    assert not write(ctx, "design/T-0001/form.html")
+    assert not bash(ctx, "echo x > design/shared/tokens.css")
+    assert evaluate(ctx, "Read", {"file_path": "design/T-0001/form.html"}).allowed
+
+
 def test_developer_cannot_edit_orchestrator_state(project: Path) -> None:
     ctx = ctx_for(project, "developer")
 

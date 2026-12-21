@@ -407,6 +407,23 @@ def domain_problems(path: Path) -> list[str]:
     ]
 
 
+DESIGN_WARN_BYTES = 20 * 1024**2
+
+
+def design_size_warning(root: Path, limit: int = DESIGN_WARN_BYTES) -> str:
+    """A warning when design/ is large: every task clone and runner bundle carries it ('' otherwise)."""
+    design = root / "design"
+    if not design.is_dir():
+        return ""
+    total = sum(p.lstat().st_size for p in design.rglob("*") if p.is_file() and not p.is_symlink())
+    if total <= limit:
+        return ""
+    return (
+        f"design/ holds {total / 1024**2:.0f} MB; every task clone carries it. Keep large source files "
+        "(design tool exports, videos) elsewhere and commit only what the agents need."
+    )
+
+
 def validate_project(paths: ProjectPaths) -> tuple[Profile | None, list[str]]:
     """Full validation used by `agentkit-validate` and the orchestrator's pre-flight."""
 
@@ -436,6 +453,9 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return EXIT_CONFIG
+    warning = design_size_warning(paths.root)
+    if warning:
+        print(f"WARNING: {warning}", file=sys.stderr)
     print(f"OK: {paths.root} profile, domain and backlog are valid")
     return EXIT_OK
 

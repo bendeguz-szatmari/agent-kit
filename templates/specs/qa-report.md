@@ -28,5 +28,9 @@ Expected:
 Actual:
 Output excerpt (no secrets):
 
+## Screenshots
+One line per file under `specs/<task ID>/screenshots/` (criterion, screen, viewport), for the human to
+compare with the design material. "None" when the task changes no screens or the e2e tool has no browser.
+
 ## Notes
 Anything else the developer should know (flaky behavior, manual checks performed).

@@ -7,6 +7,10 @@ The approach in a few sentences.
 | Path | New/changed | Purpose |
 |---|---|---|
 
+## Design material
+Which parts of `design/` (the task's material and the shared rules in `design/README.md`) this change
+follows: components, tokens, layouts. Any deviation, with the reason. "None" if no UI is involved.
+
 ## Data model and migrations
 Entities, fields, constraints, indexes; the migration(s) to add with the profile's migration tool. "None" if not applicable.
 

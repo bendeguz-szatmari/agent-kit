@@ -62,6 +62,45 @@ tasks, you approve them, and you get one view of what is done and what to check 
    (new secrets, re-provisioning). The release MR and the `production_approval_needed` message include it.
 8. **Approve production** after checking: `agentctl approve-production <version>`.
 
+## Design material
+
+Mockups, screenshots and design rules go in `design/` at the repository root. You own it: agents read it
+but never change it (the guard denies writes, and an agent branch that touches `design/` is not pushed).
+
+```
+design/
+  README.md       # shared rules: tokens, components, layouts; every UI task reads it
+  shared/         # design system, layouts, brand: what many tasks follow
+  T-0012/         # samples for one task (HTML/CSS/JS mockup, screenshots)
+```
+
+A task lists what applies and says what is binding:
+
+```markdown
+---
+id: T-0012
+...
+design: [design/shared/forms.html, design/T-0012/]
+---
+
+## Design
+Binding: field order and labels in design/T-0012/signup.html; errors below each field.
+Illustration only: colours, sample data, the mockup's JavaScript.
+```
+
+- `agentkit-validate` and the orchestrator check that every listed path exists on the default branch;
+  until it does, the backlog is invalid and the run stops. `agentkit-validate` warns when `design/` grows
+  past 20 MB, because every task clone carries it.
+- Every agent prompt for the task names the paths and the precedence: the task file wins over `design/`,
+  and `design/` wins over existing code patterns for new and changed screens.
+- The po copies what is binding into `story.md`, the architect turns it into acceptance criteria that can
+  be tested without judging looks, and the developer rebuilds samples with the profile's stack instead of
+  copying their code.
+- QA saves screenshots of changed screens when the e2e tool drives a browser. The MR's "Design check"
+  section links them next to the design material, so you compare the looks when you review.
+- Exclude `design/` from your linter, formatter and test discovery when it holds code, and keep real
+  customer data and secrets out of it.
+
 `backlog/MILESTONES.md` format (checked by `agentkit-validate`: one heading per version, and every task's
 `milestone` must be listed):
 

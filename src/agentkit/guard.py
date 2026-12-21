@@ -24,6 +24,7 @@ from agentkit.syslayout import load_layout
 ALLOW, BLOCK = 0, 2
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read"}
+DESIGN_DIR = "design"  # agentkit.backlog.DESIGN_DIR; kept literal so the hook imports little
 DEPLOY_SUBCOMMANDS = {"check", "run", "smoke", "rollback"}
 SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n")
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._@:/=+-]+$")
@@ -200,6 +201,8 @@ def check_write(ctx: Context, raw: str) -> Verdict:
         return deny("writes must stay inside the task worktree")
     if _under(rel, "releases/approvals"):
         return deny("releases/approvals/ is written only by the human")
+    if _under(rel, DESIGN_DIR):
+        return deny(f"{DESIGN_DIR}/ is design material written only by the human; read it, don't change it")
     in_playbooks = _under(rel, ctx.playbook_dir)
     if ctx.role == "infra":
         return (

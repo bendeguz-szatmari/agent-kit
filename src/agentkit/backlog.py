@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from enum import StrEnum
 from pathlib import Path
 
@@ -20,6 +20,9 @@ MILESTONE_VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 MILESTONE_HEADING_RE = re.compile(r"^##\s+(.*?)\s*$")
 EXIT_CRITERIA_RE = re.compile(r"^\**\s*exit criteria\s*:?\s*\**\s*:?\s*$", re.IGNORECASE)
 BULLET_RE = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+?)\s*$")
+DESIGN_DIR = "design"
+# A file or folder under design/: plain segments (no hidden names, no `..`), an optional trailing slash.
+DESIGN_PATH_RE = re.compile(r"^design(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}/?$")
 
 
 class Status(StrEnum):
@@ -45,6 +48,7 @@ class Task(BaseModel):
     milestone: str | None = None
     depends_on: tuple[str, ...] = ()
     areas: tuple[str, ...] = ()
+    design: tuple[str, ...] = ()
     file: str = ""
     body: str = ""
 
@@ -54,6 +58,14 @@ class Task(BaseModel):
         if not TASK_ID_RE.match(value):
             raise ValueError("id must look like T-0012")
         return value
+
+    @field_validator("design")
+    @classmethod
+    def _design(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        bad = [path for path in value if not DESIGN_PATH_RE.match(path) or ".." in path.split("/")]
+        if bad:
+            raise ValueError(f"design entries must be paths under {DESIGN_DIR}/, e.g. design/T-0012/: {bad}")
+        return tuple(path.rstrip("/") for path in value)
 
     @field_validator("milestone", mode="before")
     @classmethod
@@ -151,6 +163,16 @@ def _dependency_problems(tasks: Mapping[str, Task]) -> list[str]:
     if cycle:
         problems.append(f"dependency cycle: {' -> '.join(cycle)}")
     return problems
+
+
+def design_problems(tasks: Mapping[str, Task], exists: Callable[[str], bool]) -> list[str]:
+    """Design paths that tasks list but that do not exist (`exists` checks a repository-relative path)."""
+    return [
+        f"{task.file}: design path {path} does not exist"
+        for task in sorted(tasks.values(), key=lambda t: t.id)
+        for path in task.design
+        if not exists(path)
+    ]
 
 
 def parse_milestones(text: str) -> tuple[Milestone, ...]:
@@ -287,7 +309,12 @@ def read_backlog_dir(directory: Path) -> dict[str, str]:
 
 
 def load_backlog(directory: Path) -> dict[str, Task]:
-    return parse_backlog(read_backlog_dir(directory))
+    """Parse the backlog folder; design paths are checked against the project root (its parent)."""
+    tasks = parse_backlog(read_backlog_dir(directory))
+    problems = design_problems(tasks, lambda path: (directory.parent / path).exists())
+    if problems:
+        raise BacklogError(problems)
+    return tasks
 
 
 def select_candidates(tasks: Mapping[str, Task], in_pipeline: Iterable[str]) -> list[Task]:

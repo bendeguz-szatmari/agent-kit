@@ -9,7 +9,8 @@ milestone done -> release-manager -> release MR/PR (you merge) -> tag (you) -> l
                -> production deploy (after your approval commit)
 ```
 
-- **Backlog:** Markdown files in `backlog/`. You write them and set their priority.
+- **Backlog:** Markdown files in `backlog/`. You write them and set their priority. Mockups and design
+  rules go in `design/`, which the agents read but never change.
 - **State:** SQLite at `.agents/state/pipeline.db`. You see it through `agentctl status`, Discord and the
   daily summary.
 - **Git host:** GitLab (GitLab.com or self-managed) or GitHub (github.com or Enterprise Server), named

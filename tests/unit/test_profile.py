@@ -10,7 +10,15 @@ import pytest
 import yaml
 
 from agentkit.paths import ProjectPaths
-from agentkit.profile import Forge, Offering, ProfileError, find_todos, parse_profile, validate_project
+from agentkit.profile import (
+    Forge,
+    Offering,
+    ProfileError,
+    design_size_warning,
+    find_todos,
+    parse_profile,
+    validate_project,
+)
 
 VALID_TASK = "---\nid: T-0001\ntitle: First\nstatus: todo\npriority: 1\n---\nBody\n"
 
@@ -135,6 +143,26 @@ def test_validate_project_reports_invalid_backlog(tmp_path: Path, profile_raw: d
 
     assert profile is None
     assert any(p.startswith("backlog: T-0001-first.md: status") for p in problems)
+
+
+def test_validate_project_reports_missing_design_path(tmp_path: Path, profile_raw: dict[str, Any]) -> None:
+    task = VALID_TASK.replace("status: todo", "status: todo\ndesign: [design/T-0001/, design/shared/form.html]")
+    paths = _write_project(tmp_path, profile_raw, "# Domain\n", {"T-0001-first.md": task})
+    (tmp_path / "design" / "T-0001").mkdir(parents=True)
+
+    profile, problems = validate_project(paths)
+
+    assert profile is None
+    assert problems == ["backlog: T-0001-first.md: design path design/shared/form.html does not exist"]
+
+
+def test_design_size_warning_only_above_the_limit(tmp_path: Path) -> None:
+    assert design_size_warning(tmp_path) == ""
+    (tmp_path / "design").mkdir()
+    (tmp_path / "design" / "big.png").write_bytes(b"x" * 2048)
+
+    assert design_size_warning(tmp_path, limit=4096) == ""
+    assert "design/ holds" in design_size_warning(tmp_path, limit=1024)
 
 
 def test_validate_project_reports_missing_profile(tmp_path: Path) -> None:
