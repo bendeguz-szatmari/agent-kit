@@ -25,7 +25,7 @@ a supported Linux distribution: Debian/Ubuntu (apt), RHEL/Rocky/AlmaLinux/CentOS
 | Claude Code (`claude`) | the agents. The runner user `agentkit-runner` runs it and logs in **as that user**: `sudo -u agentkit-runner -i claude` | only with `--install-claude` (official installer, run as `agentkit-runner`) |
 | your project's toolchain | e.g. JDK + Gradle/Maven, or Node + npm/pnpm. The gate and the build run your profile commands as-is | only what you list in `--extra-packages` |
 | `glab` / `gh` (optional) | a convenience for you only. The kit itself talks to GitLab or GitHub over the REST API | no |
-| `docker` (optional) | `agentkit-infra-check` runs the container idempotency test only if Docker is available | no |
+| Docker with its rootless extras, `uidmap`, `slirp4netns`, `dbus-user-session` | a rootless Docker daemon for `agentkit-runner`, so tests can start containers (Testcontainers, Compose services); `agentkit-infra-check` also uses it for its container idempotency test. See [Rootless Docker for the runner](#rootless-docker-for-the-runner) | yes, from Docker's own repository when `dockerd-rootless-setuptool.sh` is missing (skip with `--no-docker`) |
 
 ## System part (root, once per server)
 
@@ -41,6 +41,9 @@ sudo ./install.sh --system [options]
 | `--remote-url URL` | the git URL the deploy user mirrors from (it needs read access, see [Credentials](#credentials-after-the-system-part)) |
 | `--install-claude` | after the runner user exists, run the official Claude Code installer (`curl -fsSL https://claude.ai/install.sh \| bash`) **as `agentkit-runner`**, never as root. Skipped if `claude` already resolves for that user |
 | `--extra-packages "a b c"` | extra distro packages (your project's toolchain, e.g. `"openjdk-21-jdk maven"`), installed with the same package manager. Names must match `^[A-Za-z0-9.+:_-]+$` and may not start with `-` |
+| `--no-docker` | no rootless Docker for the runner (no Docker packages, no daemon) |
+| `--docker-data-dir DIR` | where the runner's Docker keeps images, containers and volumes (default: Docker's, `<runner-root>/.local/share/docker`). Use it to move them to a larger disk. Created owned by `agentkit-runner`, 0710; an existing non-empty directory of another user is refused |
+| `--runner-memory SIZE` | memory limit for everything the runner starts, containers included (systemd `MemoryMax` on its user slice): `75%` (default), `8G`, `infinity` |
 | `--yes`, `-y` | no confirmation prompt. Required when stdin is not a terminal (the script refuses otherwise) |
 | `--no-install-deps` | check only: fail with the list of what is missing, install nothing |
 | `--print-deps` | print the install plan and exit 0. No root needed, changes nothing (as non-root on apt, the distro's ansible-core version may be unknown; the install run checks again) |
@@ -60,7 +63,8 @@ you added by hand. To update an existing install, see [Updating](#updating).
 | layout | `<etc-dir>/layout.yaml` (`root:root 0644`) and the generated module `agentkit/_layout.py` inside the root-owned venv, see [Locations](#locations-layout-options) |
 | deploy user | system user `deploy` (home from `useradd`'s default home base, usually `/home/deploy`, or `--deploy-home`; 0700), created if missing |
 | runner user | system user `agentkit-runner` (home and runner root `/var/lib/agentkit-runner`, 0750, shell `/bin/bash` so `claude` can log in), created if missing. Must not be in the orchestrator's group or in sudo/wheel/adm/docker. ACL `u:<orchestrator>:--x` on its home so the orchestrator can reach the outbox |
-| `/etc/agentkit/runner.yaml` | `root:root 0644`: `runner_user`, `runner_root`, `exchange_root` (and an optional `env_file:` line you add, kept on re-runs). Its presence switches the orchestrator to the sudo transport |
+| rootless Docker | see [Rootless Docker for the runner](#rootless-docker-for-the-runner) (skipped with `--no-docker`, and with a warning on hosts without systemd) |
+| `/etc/agentkit/runner.yaml` | `root:root 0644`: `runner_user`, `runner_root`, `exchange_root` and `env_file:` (the runner's env file with `DOCKER_HOST`; an `env_file:` line you added is kept on re-runs). Its presence switches the orchestrator to the sudo transport |
 | `/var/lib/agentkit/exchange/` | owned by the orchestrator user, 0755: the git bundles it hands to the runner |
 | `/etc/agentkit/deploy.yaml` | `root:root 0644`, with `project_root: /srv/myapp`, `remote_url: <--remote-url>` and `state_dir: /var/lib/agentkit/myapp` (only with `--project`; `--remote-url` is then required) |
 | `/etc/sudoers.d/agentkit` | `root:root 0440`, checked with `visudo -cf` before it is installed (the rules are in [Security model](security.md#security-model)) |
@@ -68,6 +72,40 @@ you added by hand. To update an existing install, see [Updating](#updating).
 | `/var/lib/agentkit/myapp/` | the deploy state dir, owned by `deploy`, 0755: deploy records, deploy logs, the bare git mirror `mirror.git` and the staged artifact copies `artifacts/<version>/` |
 | read access for `deploy` | `setfacl -R -m u:deploy:rX` on the project (for `.agents/artifacts/` and `pipeline.db`), plus default ACLs on its directories so new files inherit the access. Parent directories get `u:deploy:--x` when needed. Without `setfacl`, the script prints the group-based alternative |
 | git | no `safe.directory`: the deploy user never runs git in the project. A stale entry from older versions is removed |
+
+### Rootless Docker for the runner
+
+Tests that start containers need Docker as the user that runs them: `agentkit-runner`, which runs the
+agents, the gate and the build. It gets its own **rootless** daemon. A daemon owned by root or by the
+orchestrator would be a way out of the sandbox: whoever reaches a Docker socket can do what its owner can.
+That is why neither user may be in the `docker` group. With a rootless daemon, a container reaches nothing
+beyond the runner's own files.
+
+| Step | Result |
+|---|---|
+| packages | if `dockerd-rootless-setuptool.sh` is missing: Docker's repository (apt: key checked against Docker's fingerprint, `/etc/apt/keyrings/docker.asc`; dnf: `/etc/yum.repos.d/docker-ce.repo`), then `docker-ce docker-ce-cli containerd.io docker-ce-rootless-extras`. The system daemon that these packages start is disabled again, because agent-kit does not use it. A daemon that was already there is left alone. A Docker not from Docker's repository, or a distribution without one (openSUSE, Arch), stops the install: install the rootless extras yourself, or pass `--no-docker` |
+| subuid/subgid | a range of 65536 ids for `agentkit-runner`, above every existing range in `/etc/subuid` and `/etc/subgid` (kept if it has one) |
+| memory | `/etc/systemd/system/user-<uid>.slice.d/agentkit.conf` with `MemoryMax=<--runner-memory>` |
+| user session | `loginctl enable-linger agentkit-runner`: its user services run without a login |
+| data | `--docker-data-dir` goes into `<runner-root>/.config/docker/daemon.json` as `data-root` (an existing file with another data-root is left alone, with a warning) |
+| daemon | `dockerd-rootless-setuptool.sh install` as the runner. The socket is `/run/user/<uid>/docker.sock` |
+| cleanup | user timer `agentkit-docker-prune.timer`, daily: stopped containers after 1 day, unused images and build cache after 7 days, unused anonymous volumes |
+| env file | `DOCKER_HOST=unix:///run/user/<uid>/docker.sock` in the runner's env file: the one `runner.yaml` names, else `<runner-root>/runner.env` (runner-owned, 0600), which `runner.yaml` then names |
+| check | `scripts/runner-docker-check.sh` (below); the install stops if it fails |
+
+Check it at any time, from the agent-kit checkout:
+
+```bash
+sudo scripts/runner-docker-check.sh      # --etc-dir DIR for a non-default layout
+```
+
+It runs as the runner with its env file and checks `DOCKER_HOST`, a rootless daemon, a mounted project
+folder, the socket passed into a container (what Testcontainers' Ryuk does) and a published port reached
+from the host. It pulls `alpine` and `nginx:alpine`.
+
+Before every gate and build, `agentkit-runner-exec` pings the daemon. If it does not answer, the task waits
+in the gate instead of going back to the developer, and a `runner_unavailable` alert goes out (see
+[Operations](operations.md#troubleshooting)).
 
 ### Server preparation done by `--system`
 
@@ -153,13 +191,19 @@ sudo -u agentkit-runner -i claude          # log in with your subscription, then
 ```
 
 `sudo` resets the environment (`env_reset`), so an `ANTHROPIC_API_KEY` in the orchestrator's environment
-never reaches the agents. API-key users put the key in a file that only the runner user can read and point
-`runner.yaml` at it:
+never reaches the agents. API-key users put the key in the runner's env file, which only the runner user can
+read. With rootless Docker, `runner.yaml` already names it (`/var/lib/agentkit-runner/runner.env`):
 
 ```bash
-sudo -u agentkit-runner install -m 0600 /dev/null /var/lib/agentkit-runner/.agentkit-env
-sudo -u agentkit-runner sh -c 'echo ANTHROPIC_API_KEY=sk-ant-... > /var/lib/agentkit-runner/.agentkit-env'
-echo 'env_file: /var/lib/agentkit-runner/.agentkit-env' | sudo tee -a /etc/agentkit/runner.yaml
+sudo -u agentkit-runner sh -c 'echo ANTHROPIC_API_KEY=sk-ant-... >> /var/lib/agentkit-runner/runner.env'
+```
+
+With `--no-docker` there is none yet: create it and point `runner.yaml` at it:
+
+```bash
+sudo -u agentkit-runner install -m 0600 /dev/null /var/lib/agentkit-runner/runner.env
+sudo -u agentkit-runner sh -c 'echo ANTHROPIC_API_KEY=sk-ant-... >> /var/lib/agentkit-runner/runner.env'
+echo 'env_file: /var/lib/agentkit-runner/runner.env' | sudo tee -a /etc/agentkit/runner.yaml
 ```
 
 `agentkit-runner-exec` refuses an `env_file` that is a symlink, not owned by the runner user, or not 0600.

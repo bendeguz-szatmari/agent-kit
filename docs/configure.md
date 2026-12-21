@@ -28,6 +28,12 @@ decides on its own.
 9. Offers to help write the first backlog tasks. For a larger product, use `/plan-backlog` instead (see
    [below](#from-product-description-to-backlog)).
 
+**Tests that start containers** (Testcontainers, Compose services) work in the gate and in the agents' runs
+with the runner's rootless Docker, which `install.sh --system` sets up (see
+[Rootless Docker for the runner](install.md#rootless-docker-for-the-runner)). `DOCKER_HOST` comes from the
+runner's env file, so the profile commands need no Docker settings. Put extra variables such as
+`TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` in that env file, not in the profile.
+
 The project's `settings.json` denies `agentctl`, `agentkit-*`, `git push` and `ansible*` to Claude, so
 the skill asks you to run those commands yourself with the `!` prefix.
 

@@ -159,6 +159,12 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   gate), via the orchestrator's token, to `feat/*`/`release/*`/`infra/*`; that is the product. Protect
   branches and tags, and review MRs, especially changes to `.agents/profile.yaml` (the gate, build and
   deploy commands come from the default-branch profile once merged).
+- **The runner's Docker is the runner's own.** Its daemon is rootless and owned by `agentkit-runner`, so
+  a container can do what the runner can, and no more. It can't get root, and it can't reach the
+  orchestrator or the deploy user. It still shares the runner's network access and memory limit
+  (`--runner-memory`), and images come from public registries chosen by the project's tests. Never add
+  the runner or the orchestrator to the `docker` group, and never give the runner a rootful socket:
+  `install.sh` refuses both groups.
 - **LocalRunnerTransport means no isolation.** Without `/etc/agentkit/runner.yaml` everything runs as the
   orchestrator's own user (dev and tests only; a warning is logged once per run). Children still get a
   from-scratch environment, but an agent can read the token from the orchestrator's process or env file.

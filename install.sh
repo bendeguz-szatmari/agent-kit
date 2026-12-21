@@ -671,8 +671,8 @@ system_install() {
     log "One-time: install Claude Code for $RUNNER_USER (--install-claude, system-wide, or in"
     log "$RUNNER_ROOT/.local/bin) and log in with your subscription:   sudo -u $RUNNER_USER -i claude"
   fi
-  log "API-key users: put ANTHROPIC_API_KEY=... in a file owned by $RUNNER_USER (mode 0600, e.g."
-  log "$RUNNER_ROOT/.agentkit-env) and add 'env_file: <path>' to $CONFIG_DIR/runner.yaml."
+  log "API-key users: add ANTHROPIC_API_KEY=... to the env file named in $CONFIG_DIR/runner.yaml"
+  log "(owner $RUNNER_USER, mode 0600; with --no-docker create one and add 'env_file: <path>' there)."
   log "The project's toolchain (JDK, Node, ...) must be usable by $RUNNER_USER: the gate, the build and"
   log "the agents run as it."
   log "Then as $DEPLOY_USER: put the SSH key in $(user_home "$DEPLOY_USER")/.ssh and the vault password file"
