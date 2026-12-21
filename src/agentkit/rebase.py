@@ -18,6 +18,7 @@ from agentkit.taskflow import (
     branch_changes,
     branch_file,
     branch_head,
+    notify_runner_unavailable,
     protected_problem,
     qa_role,
     run_role,
@@ -82,6 +83,10 @@ def rebase_one(ctx: Ctx, decision: Decision, row: db.TaskRow, task: Task | None,
         if gate.passed:
             _push(ctx, row, task, remote_sha, gate.summary)
             return
+        if gate.infra_error:
+            notify_runner_unavailable(ctx, row.id, gate)
+            _restore(ctx, row, remote_sha)
+            return
         problem = f"gate failed after rebase: {gate.summary}\n\n{gate.report_markdown()}"
     else:
         problem = f"rebase conflict:\n{outcome.output[-4000:]}"
@@ -123,6 +128,10 @@ def _resolve_with_agents(
     gate_summary = ""
     if ok:
         gate = ctx.gate().run(branch_head(ctx, row.branch), subject=row.id, ref=row.branch, report=False)
+        if gate.infra_error:
+            notify_runner_unavailable(ctx, row.id, gate)
+            _restore(ctx, row, remote_sha)
+            return
         ok, gate_summary = gate.passed, gate.summary
     if ok:
         _push(ctx, row, task, remote_sha, gate_summary)

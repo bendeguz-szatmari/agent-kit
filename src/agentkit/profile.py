@@ -289,6 +289,7 @@ DEFAULT_EVENTS: dict[str, Severity] = {
     "needs_human": Severity.NORMAL,
     "blocked": Severity.NORMAL,
     "gate_failed_after_qa_pass": Severity.NORMAL,
+    "runner_unavailable": Severity.HIGH,
     "mr_ready_for_review": Severity.LOW,
     "wip_limit_reached": Severity.LOW,
 }

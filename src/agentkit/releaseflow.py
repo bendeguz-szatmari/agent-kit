@@ -23,6 +23,7 @@ from agentkit.taskflow import (
     branch_changes,
     branch_head,
     build_config_paths,
+    notify_runner_unavailable,
     protected_problem,
     run_role,
 )
@@ -111,6 +112,9 @@ def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, tas
         return
     sha = branch_head(ctx, branch)
     gate = ctx.gate().run(sha, subject=f"release:{version}", ref=branch, report=False)
+    if gate.infra_error:
+        notify_runner_unavailable(ctx, f"release {version}", gate)
+        return
     if not gate.passed:
         log.warning("gate failed on release branch %s: %s", version, gate.summary)
         return

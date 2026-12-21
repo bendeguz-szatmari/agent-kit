@@ -24,7 +24,7 @@ from agentkit.branchpaths import (
 from agentkit.clock import iso
 from agentkit.context import Ctx
 from agentkit.forge import forge_info
-from agentkit.gate import status_text
+from agentkit.gate import GateResult, status_text
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.mrdesc import is_screenshot, task_mr_description
 from agentkit.notify import Message
@@ -384,6 +384,9 @@ def step_testing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> d
 def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
     sha = branch_head(ctx, row.branch)
     gate = ctx.gate().run(sha, subject=row.id, ref=row.branch, report=False)
+    if gate.infra_error:
+        notify_runner_unavailable(ctx, row.id, gate)
+        return row  # still gating: retried on the next run, no QA round spent
     if not gate.passed:
         ctx.git.commit_file(
             row.branch, f"specs/{row.id}/gate-report.md", gate.report_markdown(),
@@ -438,6 +441,23 @@ def protected_problem(changed: list[str]) -> str:
 
 def build_config_paths(ctx: Ctx, changed: list[str]) -> list[str]:
     return build_config_changes(changed, (deploy_requirements_path(ctx.profile.deploy.playbook_dir),))
+
+
+def notify_runner_unavailable(ctx: Ctx, subject: str, gate: GateResult) -> None:
+    """One alert per 6 hours however many tasks wait: the runner, not the code, is broken."""
+    reason = gate.steps[0].tail if gate.steps else gate.summary
+    log.warning("gate for %s could not run, will retry: %s", subject, reason)
+    ctx.notifier.notify(
+        Message(
+            "runner_unavailable",
+            "runner",
+            "Gate could not run: the runner is unavailable",
+            f"{subject} waits in the gate and is retried on every run. Runner said:\n{reason[-1500:]}\n"
+            "If Docker is down: sudo scripts/runner-docker-check.sh (in the agent-kit checkout).",
+            "",
+            "gating",
+        )
+    )
 
 
 def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str) -> db.TaskRow:
@@ -503,7 +523,10 @@ def advance(ctx: Ctx, d: Decision, row: db.TaskRow, tasks: dict[str, Task], qa_o
             log.info("qa_only mode: %s waits at designing", current.id)
             return current
         current = ensure_branch(ctx, current)
-        current = STEP_HANDLERS[current.step](ctx, d, current, task)
+        after = STEP_HANDLERS[current.step](ctx, d, current, task)
+        if after == current:
+            return after  # the step waits (e.g. the runner is unavailable): retried on the next run
+        current = after
     return current
 
 
