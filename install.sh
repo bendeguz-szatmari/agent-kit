@@ -646,6 +646,7 @@ system_install() {
   grant_orchestrator_traverse
   prepare_exchange
   write_runner_config
+  check_runner_docker
   write_sudoers
   if [[ -n "$PROJECT" ]]; then
     [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"

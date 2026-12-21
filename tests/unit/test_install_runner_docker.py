@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -81,3 +82,28 @@ def test_runner_docker_never_joins_the_docker_group() -> None:
 
     assert "readonly ADMIN_GROUPS_RE='sudo|wheel|adm|admin|docker'" in text
     assert "usermod -aG docker" not in RUNNER_DOCKER_SH.read_text(encoding="utf-8")
+
+
+CHECK_SH = KIT_DIR / "scripts" / "runner-docker-check.sh"
+
+
+def test_check_script_is_executable_and_documents_itself() -> None:
+    result = subprocess.run([str(CHECK_SH), "--help"], capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0, result.stderr
+    assert "sudo scripts/runner-docker-check.sh" in result.stdout
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="checks the non-root refusal")
+def test_check_script_needs_root() -> None:
+    result = subprocess.run([str(CHECK_SH)], capture_output=True, text=True, check=False)
+
+    assert result.returncode == 2
+    assert "run as root" in result.stderr
+
+
+def test_install_runs_the_check_after_writing_the_runner_config() -> None:
+    text = INSTALL_SH.read_text(encoding="utf-8")
+
+    assert text.index("  setup_runner_docker\n") < text.index("  write_runner_config\n")
+    assert text.index("  write_runner_config\n") < text.index("  check_runner_docker\n")

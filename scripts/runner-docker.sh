@@ -225,3 +225,11 @@ setup_runner_docker() {
   install_prune_timer
   set_runner_docker_host
 }
+
+# After write_runner_config: the same checks an admin runs by hand (scripts/runner-docker-check.sh).
+check_runner_docker() {
+  [[ "$RUNNER_DOCKER" -eq 1 ]] || return 0
+  log "checking the runner's Docker (scripts/runner-docker-check.sh):"
+  bash "$KIT_DIR/scripts/runner-docker-check.sh" --etc-dir "$CONFIG_DIR" \
+    || die "rootless Docker for $RUNNER_USER does not work (see above); fix it or re-run with --no-docker"
+}
