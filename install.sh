@@ -13,9 +13,9 @@
 #       The effective layout is written to <etc-dir>/layout.yaml and, as generated code, into the
 #       installed package (agentkit/_layout.py), which is where the installed tools read it from.
 #
-#       Missing prerequisites (git, jq, sudo, acl, curl, python3, ansible-core, ansible-lint, uv, ...) are
-#       installed first, after confirmation (scripts/deps.sh; --yes, --no-install-deps, --install-claude,
-#       --extra-packages).
+#       Missing prerequisites (git, jq, sudo, acl, curl, python3, ansible-core, ansible-lint, uv, Docker with
+#       its rootless extras, ...) are installed first, after confirmation (scripts/deps.sh; --yes,
+#       --no-install-deps, --install-claude, --extra-packages, --no-docker).
 #
 #   ./install.sh [layout options] --print-layout
 #       Print the effective layout and exit (no root needed, changes nothing).
@@ -64,6 +64,7 @@ PRINT_DEPS=0
 ASSUME_YES=0
 NO_INSTALL_DEPS=0
 INSTALL_CLAUDE=0
+RUNNER_DOCKER=1
 EXTRA_PACKAGES=()
 VENV_DIR="$DEFAULT_PREFIX"
 BIN_DIR="$DEFAULT_BIN_DIR"
@@ -104,6 +105,8 @@ Prerequisites (--system installs what is missing, after printing the plan):
   --print-deps         print what would be installed and exit (no root needed, changes nothing)
   --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
   --extra-packages "a b"  extra distro packages, e.g. the project's toolchain
+  --no-docker          no rootless Docker for agentkit-runner (by default Docker comes from Docker's
+                       repository when missing, with its rootless extras)
 
 Layout options (absolute paths without spaces or glob characters):
   --prefix DIR         root-owned venv                     (default /opt/agentkit)
@@ -137,6 +140,7 @@ parse_args() {
       -y | --yes) ASSUME_YES=1 ;;
       --no-install-deps) NO_INSTALL_DEPS=1 ;;
       --install-claude) INSTALL_CLAUDE=1 ;;
+      --no-docker) RUNNER_DOCKER=0 ;;
       --extra-packages) parse_extra_packages "${2?--extra-packages needs a value}"; shift ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
