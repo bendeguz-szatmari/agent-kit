@@ -292,3 +292,263 @@ create_backup() {
     "$new_commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | as_orchestrator tee "$BACKUP_DIR/kit.txt" >/dev/null
   log "backup: $BACKUP_DIR ($(du -sh "$BACKUP_DIR" | cut -f1))"
 }
+
+# --------------------------------------------------------------------------------------------------
+# install.sh --update: pause, back up, --system with the saved options, kit files, validate, resume
+# --------------------------------------------------------------------------------------------------
+
+readonly UPDATE_PAUSE_NOTE="paused by install.sh --update"
+# cron's `flock -n .agents/state/lock`, the orchestrator's own lock and the release/build/deploy lock.
+readonly PIPELINE_LOCKS=(lock orchestrator.lock release.lock)
+
+UPDATE_STAGE="plan"
+NEW_KIT_COMMIT="unknown"
+WAS_PAUSED=0
+PAUSED_BY_UPDATE=0
+BACKUP_DIR=""
+PROJECT_CHANGES=""
+VALIDATE_OK=0
+
+args_contain() {
+  local wanted="$1"
+  shift
+  while (($# > 0)); do
+    [[ "$1" != "$wanted" ]] || return 0
+    shift
+  done
+  return 1
+}
+
+# 90, 90s, 30m, 2h -> seconds.
+parse_duration() {
+  [[ "$1" =~ ^([0-9]+)([smh]?)$ ]] || return 1
+  case "${BASH_REMATCH[2]}" in
+    h) printf '%s' $((BASH_REMATCH[1] * 3600)) ;;
+    m) printf '%s' $((BASH_REMATCH[1] * 60)) ;;
+    *) printf '%s' "${BASH_REMATCH[1]}" ;;
+  esac
+}
+
+short_commit() {
+  local commit="$1"
+  [[ "$commit" != unknown ]] || { printf 'unknown'; return 0; }
+  if [[ "$commit" == *-dirty ]]; then
+    printf '%.12s-dirty' "$commit"
+  else
+    printf '%.12s' "$commit"
+  fi
+}
+
+check_kit_checkout() {
+  if [[ "$NEW_KIT_COMMIT" == unknown ]]; then
+    warn "$KIT_DIR is not a git checkout: the installed version cannot be recorded"
+  elif [[ "$NEW_KIT_COMMIT" == *-dirty ]]; then
+    [[ "$ALLOW_DIRTY" -eq 1 ]] \
+      || die "$KIT_DIR has uncommitted changes (git status): commit or stash them, or pass --allow-dirty"
+    warn "installing uncommitted changes from $KIT_DIR (--allow-dirty)"
+  fi
+}
+
+# The old commit, when the checkout still knows it.
+known_old_commit() {
+  local old="${SAVED_KIT_COMMIT%-dirty}"
+  [[ "$old" != unknown ]] && kit_git cat-file -e "$old^{commit}" 2>/dev/null && printf '%s' "$old"
+}
+
+print_update_plan() {
+  local key value old new="${NEW_KIT_COMMIT%-dirty}"
+  old="$(known_old_commit || true)"
+  log "agent-kit update"
+  log "  kit:      $KIT_DIR"
+  log "  version:  $(short_commit "$SAVED_KIT_COMMIT") -> $(short_commit "$NEW_KIT_COMMIT")"
+  if [[ -n "$old" && "$new" != unknown ]]; then
+    if [[ "$old" == "$new" ]]; then
+      log "  changes:  none since the last install (same commit)"
+    else
+      log "  changes:"
+      kit_git log --oneline --no-decorate -n 30 "$old..$new" | sed 's/^/    /'
+    fi
+  fi
+  log "  options:  (saved in $CONFIG_DIR/install.conf; options on the command line replace them)"
+  for key in "${SHOWN_OPTIONS[@]}"; do
+    value="$(option_value "$key")"
+    printf '    %-18s %-44s %s\n' "$key" "${value:-<none>}" "(${OPTION_SOURCE[$key]:-default})"
+  done
+  log "  project:  $PROJECT (files updated as $ORCH_USER)"
+  log "  backup:   $(user_home "$ORCH_USER")/agentkit-backups/$(basename "$PROJECT")-<UTC time>/"
+  log "  steps:"
+  log "    1. pause the pipeline and wait up to ${WAIT_SECONDS}s for a running orchestrator"
+  log "    2. back up .agents/state and the kit's project files"
+  log "    3. install.sh --system with the options above"
+  log "    4. replace the kit's own project files (agents, skills, .agents/kit), left uncommitted"
+  log "    5. agentkit-validate; resume the pipeline unless something needs your attention"
+  if [[ "$DERIVED_OPTIONS" -eq 1 ]]; then
+    warn "no $CONFIG_DIR/install.conf yet: the values marked 'derived' were read from the earlier install."
+    warn "  Check them; anything missing or wrong can be given as an option (it is saved for the next update)."
+  fi
+}
+
+confirm_update() {
+  local answer=""
+  [[ "$ASSUME_YES" -eq 0 ]] || return 0
+  [[ -t 0 ]] || die "stdin is not a terminal: re-run with --yes to update (--dry-run only shows the plan)"
+  read -r -p "Update now? [y/N] " answer
+  [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || die "aborted; nothing was changed"
+}
+
+pause_pipeline() {
+  local state="$PROJECT/.agents/state"
+  as_orchestrator mkdir -p "$state"
+  if [[ -e "$state/paused" ]]; then
+    if [[ "$(cat "$state/paused")" == "$UPDATE_PAUSE_NOTE" ]]; then
+      PAUSED_BY_UPDATE=1
+      log "pipeline: still paused by an earlier install.sh --update"
+    else
+      WAS_PAUSED=1
+      log "pipeline: already paused (it stays paused after the update)"
+    fi
+    return 0
+  fi
+  printf '%s\n' "$UPDATE_PAUSE_NOTE" | as_orchestrator tee "$state/paused" >/dev/null
+  PAUSED_BY_UPDATE=1
+  log "pipeline: paused ($state/paused)"
+}
+
+# Holds the pipeline's locks until install.sh exits, so no run starts during the update.
+wait_for_pipeline() {
+  local state="$PROJECT/.agents/state" name lock fd
+  for name in "${PIPELINE_LOCKS[@]}"; do
+    lock="$state/$name"
+    as_orchestrator touch "$lock"
+    exec {fd}<"$lock"
+    if ! flock -n "$fd"; then
+      log "waiting up to ${WAIT_SECONDS}s for the running orchestrator to finish ($lock)..."
+      flock -w "$WAIT_SECONDS" "$fd" \
+        || die "the pipeline is still busy after ${WAIT_SECONDS}s ($lock); re-run later or with a longer --wait"
+    fi
+  done
+  log "pipeline: idle"
+}
+
+# The project part runs as the orchestrator, which may not be able to read this checkout: stage a copy.
+update_project_files() {
+  local stage out
+  stage="$(mktemp -d)"
+  out="$(mktemp)"
+  cp -r "$KIT_DIR/agents" "$KIT_DIR/skills" "$KIT_DIR/settings" "$KIT_DIR/templates" "$KIT_DIR/scripts" "$stage/"
+  cp "$KIT_DIR/install.sh" "$stage/"
+  chmod -R u=rwX,go=rX "$stage"
+  log ""
+  log "== project files: $PROJECT"
+  if ! as_orchestrator bash "$stage/install.sh" --update-files "$PROJECT" | tee "$out"; then
+    rm -rf "$stage" "$out"
+    die "updating the project files failed"
+  fi
+  PROJECT_CHANGES="$(sed -n 's/^changed: \([0-9][0-9]*\) files$/\1/p' "$out" | tail -n 1)"
+  rm -rf "$stage" "$out"
+  [[ -n "$PROJECT_CHANGES" ]] || die "could not read the number of changed project files"
+}
+
+validate_after_update() {
+  local old
+  log ""
+  log "== validate"
+  if as_orchestrator agentkit-validate --project "$PROJECT"; then VALIDATE_OK=1; else VALIDATE_OK=0; fi
+  old="$(known_old_commit || true)"
+  if [[ -z "$old" ]] || ! kit_git diff --quiet "$old" -- templates/profile.yaml; then
+    log "The profile template changed (or the old version is unknown): look for new or renamed keys with"
+    log "  git diff --no-index .agents/profile.yaml .agents/kit/templates/profile.yaml"
+  fi
+}
+
+# Why the pipeline stays paused, one reason per line; nothing when it can run again.
+#   pause_reasons <was paused> <validate ok> <changed project files>
+pause_reasons() {
+  if [[ "$1" -eq 1 ]]; then printf '%s\n' "it was paused before the update"; fi
+  if [[ "$2" -ne 1 ]]; then printf '%s\n' "agentkit-validate failed"; fi
+  if [[ "$3" -ne 0 ]]; then printf '%s\n' "$3 project files changed: the runner only sees them once they are pushed"; fi
+  return 0
+}
+
+resume_pipeline() {
+  local paused="$PROJECT/.agents/state/paused"
+  if [[ -f "$paused" && "$(cat "$paused")" == "$UPDATE_PAUSE_NOTE" ]]; then
+    as_orchestrator rm -f "$paused"
+  fi
+  log "pipeline: running again"
+}
+
+finish_update() {
+  local reasons
+  reasons="$(pause_reasons "$WAS_PAUSED" "$VALIDATE_OK" "$PROJECT_CHANGES")"
+  log ""
+  if [[ -z "$reasons" ]]; then
+    resume_pipeline
+    log "Update done ($(short_commit "$NEW_KIT_COMMIT")). Backup: $BACKUP_DIR"
+    return 0
+  fi
+  log "Update done ($(short_commit "$NEW_KIT_COMMIT")); the pipeline stays paused:"
+  printf '%s\n' "$reasons" | sed 's/^/  - /'
+  log "Next, as $ORCH_USER in $PROJECT:"
+  if [[ "$PROJECT_CHANGES" -ne 0 ]]; then
+    log "  git status --short && git diff      # review the updated kit files"
+    log "  git add -A && git commit -m 'Update agent-kit to $(short_commit "$NEW_KIT_COMMIT")' && git push"
+  fi
+  if [[ "$VALIDATE_OK" -ne 1 ]]; then
+    log "  agentkit-validate                   # fix what it reports"
+  fi
+  log "  agentctl unpause"
+  log "Backup: $BACKUP_DIR"
+}
+
+update_exit() {
+  local status=$? old
+  [[ "$status" -ne 0 && "$UPDATE_STAGE" != done ]] || return 0
+  warn "the update stopped during: $UPDATE_STAGE"
+  if [[ "$PAUSED_BY_UPDATE" -eq 1 || "$WAS_PAUSED" -eq 1 ]]; then
+    warn "  The pipeline stays paused. Fix the problem and re-run install.sh --update"
+    warn "  (or, as $ORCH_USER in $PROJECT: agentctl unpause)."
+  fi
+  if [[ -n "$BACKUP_DIR" ]]; then
+    old="$(short_commit "$SAVED_KIT_COMMIT")"
+    warn "  Backup: $BACKUP_DIR. To roll back: check out the old kit commit ($old) in $KIT_DIR and"
+    warn "  re-run install.sh --update, then, as $ORCH_USER, restore its state/ into $PROJECT/.agents/state"
+    warn "  and unpack project-files.tar.gz into $PROJECT."
+  fi
+}
+
+run_update() {
+  [[ "$(id -u)" -eq 0 ]] || die "--update must run as root (sudo ./install.sh --update ...)"
+  [[ -n "$PROJECT" && -n "$REMOTE_URL" ]] \
+    || die "no project is known for this install: pass --project <path> --remote-url <git-url> (saved for the next update)"
+  [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
+  PROJECT="$(cd "$PROJECT" && pwd -P)"
+  id -u "$ORCH_USER" >/dev/null 2>&1 \
+    || die "orchestrator user $ORCH_USER does not exist; pass --orchestrator-user <user>"
+  NEW_KIT_COMMIT="$(current_kit_commit)"
+  check_kit_checkout
+  print_update_plan
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log ""
+    log "dry run: nothing was changed"
+    return 0
+  fi
+  confirm_update
+  trap update_exit EXIT
+  UPDATE_STAGE="pausing the pipeline"
+  log ""
+  pause_pipeline
+  wait_for_pipeline
+  UPDATE_STAGE="backup"
+  create_backup "$PROJECT" "$(user_home "$ORCH_USER")/agentkit-backups" "$NEW_KIT_COMMIT"
+  UPDATE_STAGE="system part"
+  log ""
+  log "== system part"
+  system_install
+  UPDATE_STAGE="project files"
+  update_project_files
+  UPDATE_STAGE="validation"
+  validate_after_update
+  UPDATE_STAGE="done"
+  finish_update
+}

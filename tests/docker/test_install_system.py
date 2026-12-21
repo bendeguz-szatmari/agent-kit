@@ -151,9 +151,47 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     print(f"{container}: first run {first_duration:.0f}s, second run {second_duration:.0f}s")
     without_docker = ok(container, INSTALL.replace("--system", "--system --no-docker"), timeout=INSTALL_TIMEOUT)
     assert "rootless Docker: skipped (--no-docker)" in without_docker
+    check_update(container)
 
     ok(container, ADMIN_USER)
     as_admin = INSTALL.replace("--system", "--system --orchestrator-user admin1")
     refused = sh(container, as_admin, timeout=INSTALL_TIMEOUT)
     assert refused.returncode != 0
     assert "is in an admin group" in refused.stderr
+
+
+UPDATE = "cd /opt/agent-kit && ./install.sh --update {} </dev/null"
+
+
+def check_update(container: str) -> None:
+    """--update after an install: saved options reused, one overridden, project files backed up and refreshed."""
+    ok(container, f"runuser -u orchestrator -- env PATH={SAFE_PATH} bash /opt/agent-kit/install.sh /srv/proj")
+    deploy_before = ok(container, "cat /etc/agentkit/deploy.yaml")
+
+    dry = ok(container, UPDATE.format("--dry-run"))
+    assert re.search(r"project\s+/srv/proj\s+\(saved\)", dry), dry
+    assert re.search(r"docker\s+0\s+\(saved\)", dry), dry
+    assert "dry run: nothing was changed" in dry
+    assert sh(container, "test -e /srv/proj/.agents/state/paused").returncode != 0
+
+    unconfirmed = sh(container, UPDATE.format(""))
+    assert unconfirmed.returncode != 0
+    assert "re-run with --yes" in unconfirmed.stderr
+
+    update = ok(container, UPDATE.format("--yes --runner-memory 50%"), timeout=INSTALL_TIMEOUT)
+    print(update)
+    assert re.search(r"runner_memory\s+50%\s+\(override\)", update), update
+    assert "rootless Docker: skipped (--no-docker)" in update
+    assert "changed: 0 files" in update.splitlines()
+    # The template profile is still full of TODOs: validation fails, so the pipeline stays paused.
+    assert "the pipeline stays paused" in update
+    assert "agentkit-validate failed" in update
+    assert ok(container, "cat /srv/proj/.agents/state/paused").strip() == "paused by install.sh --update"
+    conf = ok(container, "cat /etc/agentkit/install.conf")
+    for line in ("orchestrator_user=orchestrator", "project=/srv/proj", "docker=0", "runner_memory=50%"):
+        assert line in conf.splitlines(), conf
+    assert ok(container, "cat /etc/agentkit/deploy.yaml") == deploy_before
+    backup = ok(container, "ls -d ~orchestrator/agentkit-backups/proj-*").strip()
+    for name in ("state/pipeline.db", "project-files.tar.gz", "kit.txt", "install.conf"):
+        ok(container, f"runuser -u orchestrator -- test -s {backup}/{name}")
+    assert ok(container, f"stat -c '%U %a' {backup}").strip() == "orchestrator 700"

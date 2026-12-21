@@ -17,6 +17,11 @@
 #       its rootless extras, ...) are installed first, after confirmation (scripts/deps.sh; --yes,
 #       --no-install-deps, --install-claude, --extra-packages, --no-docker).
 #
+#   sudo ./install.sh --update [--dry-run] [--yes] [--allow-dirty] [--wait 30m] [any --system option]
+#       Update an existing install from this checkout with the options saved in <etc-dir>/install.conf
+#       (options given here replace them): pause the pipeline, back up its state and the kit's project
+#       files, run the system part, replace the kit's project files (uncommitted), validate, resume.
+#
 #   ./install.sh [layout options] --print-layout
 #       Print the effective layout and exit (no root needed, changes nothing).
 #
@@ -63,6 +68,10 @@ source "$KIT_DIR/scripts/runner-docker.sh"
 source "$KIT_DIR/scripts/update.sh"
 
 FORCE=0
+UPDATE=0
+DRY_RUN=0
+ALLOW_DIRTY=0
+WAIT_SECONDS=1800
 UPDATE_FILES=0
 CHANGED_FILES=0
 SYSTEM=0
@@ -101,6 +110,7 @@ usage() {
 Usage:
   sudo ./install.sh --system [--deploy-user deploy] [--deploy-home DIR] [--orchestrator-user <user>]
                     [--project <path> --remote-url <git-url>] [layout options]
+  sudo ./install.sh --update [--dry-run] [--yes] [--allow-dirty] [--wait 30m] [--system options]
   ./install.sh [--force | --update-files] <project-path>
   ./install.sh [layout options] --print-layout
   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
@@ -117,6 +127,12 @@ Prerequisites (--system installs what is missing, after printing the plan):
   --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
   --no-install-claude  the opposite (default; overrides a saved --install-claude with --update)
   --extra-packages "a b"  extra distro packages, e.g. the project's toolchain ("" for none)
+
+Update (--update; the options of the last --system run are saved in <etc-dir>/install.conf):
+  --dry-run            show the plan (options and where they come from, commits) and exit
+  --allow-dirty        install a kit checkout with uncommitted changes
+  --wait DURATION      how long to wait for a running orchestrator, build or deploy (default 30m)
+  Any --system option replaces its saved value; pass --etc-dir for a non-default etc dir.
 
 Rootless Docker for agentkit-runner (on by default; needs systemd):
   --no-docker          skip it (by default Docker comes from Docker's repository when missing)
@@ -141,6 +157,12 @@ parse_args() {
       --system) SYSTEM=1 ;;
       --force) FORCE=1 ;;
       --update-files) UPDATE_FILES=1 ;;
+      --update) UPDATE=1 ;;
+      --dry-run) DRY_RUN=1 ;;
+      --allow-dirty) ALLOW_DIRTY=1 ;;
+      --wait)
+        WAIT_SECONDS="$(parse_duration "${2:?--wait needs a value}")" || die "invalid --wait: '$2' (e.g. 90s, 30m, 2h)"
+        shift ;;
       --deploy-user) DEPLOY_USER="${2:?--deploy-user needs a value}"; shift ;;
       --orchestrator-user) ORCH_USER="${2:?--orchestrator-user needs a value}"; shift ;;
       --agent-user)
@@ -685,6 +707,7 @@ system_install() {
   fi
   check_system_tools
   write_install_conf
+  [[ "$UPDATE" -eq 0 ]] || return 0
   log ""
   log "System part done. Next (as $ORCH_USER): ./install.sh ${PROJECT:-<project-path>}"
   if [[ "$INSTALL_CLAUDE" -eq 1 ]]; then
@@ -881,6 +904,11 @@ project_install() {
 }
 
 main() {
+  if args_contain --update "$@"; then
+    [[ "$(id -u)" -eq 0 ]] || die "--update must run as root (sudo ./install.sh --update ...)"
+    load_saved_options "$(etc_dir_from_args "$@")"
+    snapshot_options
+  fi
   parse_args "$@"
   finalize_layout
   if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
@@ -891,7 +919,12 @@ main() {
     print_dependency_plan
     exit 0
   fi
-  if [[ "$SYSTEM" -eq 1 ]]; then
+  if [[ "$UPDATE" -eq 1 ]]; then
+    [[ "$SYSTEM" -eq 0 && "$UPDATE_FILES" -eq 0 && "$FORCE" -eq 0 && "$POSITIONAL_PROJECT" -eq 0 ]] \
+      || die "--update takes the --system options only (the project is --project <path>)"
+    mark_overrides
+    run_update
+  elif [[ "$SYSTEM" -eq 1 ]]; then
     [[ "$UPDATE_FILES" -eq 0 ]] || die "--update-files is for the project part (as the orchestrator user)"
     system_install
   else

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import re
 import shutil
@@ -359,3 +360,147 @@ printf 'dir=%s\\n' "$BACKUP_DIR"
     assert f"old_kit_commit={'a' * 40}" in kit
     assert f"new_kit_commit={'b' * 40}" in kit
     assert f"project={project}" in kit
+
+
+# --- install.sh --update ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("was_paused", "validate_ok", "changes", "expected"),
+    [
+        (0, 1, 0, []),
+        (1, 1, 0, ["it was paused before the update"]),
+        (0, 0, 0, ["agentkit-validate failed"]),
+        (0, 1, 3, ["3 project files changed: the runner only sees them once they are pushed"]),
+        (1, 0, 2, ["it was paused before the update", "agentkit-validate failed", "2 project files changed"]),
+    ],
+)
+def test_pause_reasons(was_paused: int, validate_ok: int, changes: int, expected: list[str]) -> None:
+    lines = ok(f"pause_reasons {was_paused} {validate_ok} {changes}").splitlines()
+
+    assert len(lines) == len(expected)
+    assert all(line.startswith(want) for line, want in zip(lines, expected, strict=True))
+
+
+@pytest.mark.parametrize(("text", "seconds"), [("90", "90"), ("90s", "90"), ("30m", "1800"), ("2h", "7200")])
+def test_parse_duration(text: str, seconds: str) -> None:
+    assert ok(f"parse_duration {text}") == seconds
+
+
+@pytest.mark.parametrize("text", ["", "1d", "-5", "5 m", "m"])
+def test_parse_duration_rejects(text: str) -> None:
+    assert bash(f'parse_duration "{text}"').returncode != 0
+
+
+def test_update_needs_root() -> None:
+    result = run_project("--update", "--dry-run")
+
+    assert result.returncode != 0
+    assert "--update must run as root" in result.stderr
+
+
+def test_pause_and_resume_leave_a_pause_by_someone_else_alone(project: Path) -> None:
+    paused = project / ".agents" / "state" / "paused"
+    out = ok(f"""
+ORCH_USER="$(id -un)" PROJECT="{project}"
+pause_pipeline
+printf 'paused_by_update=%s was_paused=%s\\n' "$PAUSED_BY_UPDATE" "$WAS_PAUSED"
+cat "{paused}"
+resume_pipeline
+""")
+    assert "paused_by_update=1 was_paused=0" in out
+    assert "paused by install.sh --update" in out
+    assert not paused.exists()
+
+    paused.write_text("paused by agentctl\n", encoding="utf-8")
+    out = ok(f"""
+ORCH_USER="$(id -un)" PROJECT="{project}"
+pause_pipeline
+printf 'paused_by_update=%s was_paused=%s\\n' "$PAUSED_BY_UPDATE" "$WAS_PAUSED"
+resume_pipeline
+""")
+    assert "paused_by_update=0 was_paused=1" in out
+    assert paused.read_text(encoding="utf-8") == "paused by agentctl\n"
+
+
+def test_an_earlier_failed_update_pause_is_taken_over(project: Path) -> None:
+    paused = project / ".agents" / "state" / "paused"
+    paused.write_text("paused by install.sh --update\n", encoding="utf-8")
+
+    out = ok(f"""
+ORCH_USER="$(id -un)" PROJECT="{project}"
+pause_pipeline
+printf 'paused_by_update=%s was_paused=%s\\n' "$PAUSED_BY_UPDATE" "$WAS_PAUSED"
+""")
+
+    assert "paused_by_update=1 was_paused=0" in out
+
+
+def test_wait_for_pipeline_gives_up_on_a_busy_lock(project: Path) -> None:
+    lock = project / ".agents" / "state" / "lock"
+    lock.touch()
+    with lock.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        result = bash(f'ORCH_USER="$(id -un)" PROJECT="{project}" WAIT_SECONDS=1\nwait_for_pipeline')
+
+    assert result.returncode != 0
+    assert "waiting up to 1s" in result.stdout
+    assert "the pipeline is still busy after 1s" in result.stderr
+
+
+def test_wait_for_pipeline_takes_every_lock(project: Path) -> None:
+    out = ok(f'ORCH_USER="$(id -un)" PROJECT="{project}" WAIT_SECONDS=1\nwait_for_pipeline')
+
+    assert "pipeline: idle" in out
+    for name in ("lock", "orchestrator.lock", "release.lock"):
+        assert (project / ".agents" / "state" / name).exists()
+
+
+def test_update_plan_lists_options_with_their_source(tmp_path: Path) -> None:
+    write_conf(tmp_path / "install.conf", orchestrator_user="orchi", runner_memory="8G", kit_commit="unknown")
+    out = ok(f"""
+user_home() {{ printf '/home/%s' "$1"; }}
+load_saved_options "{tmp_path}"
+snapshot_options
+parse_args --runner-memory 50%
+finalize_layout
+mark_overrides
+PROJECT=/home/orchi/projects/app NEW_KIT_COMMIT={"c" * 40}
+print_update_plan
+""")
+
+    assert "version:  unknown -> cccccccccccc" in out
+    assert re.search(r"orchestrator_user\s+orchi\s+\(saved\)", out)
+    assert re.search(r"runner_memory\s+50%\s+\(override\)", out)
+    assert re.search(r"docker\s+1\s+\(default\)", out)
+    assert re.search(r"docker_data_dir\s+<none>\s+\(default\)", out)
+    assert "backup:   /home/orchi/agentkit-backups/app-<UTC time>/" in out
+
+
+def test_update_plan_warns_about_derived_values(tmp_path: Path) -> None:
+    (tmp_path / "deploy.yaml").write_text("project_root: /srv/app\nremote_url: /srv/app.git\n", encoding="utf-8")
+    result = bash(f"""
+user_home() {{ printf '/home/%s' "$1"; }}
+load_saved_options "{tmp_path}"
+finalize_layout
+PROJECT=/srv/app
+print_update_plan
+""")
+
+    assert result.returncode == 0, result.stderr
+    assert re.search(r"project\s+/srv/app\s+\(derived\)", result.stdout)
+    assert "the values marked 'derived' were read from the earlier install" in result.stderr
+
+
+def test_failed_update_explains_the_state() -> None:
+    result = bash("""
+PROJECT=/srv/app ORCH_USER=orchi PAUSED_BY_UPDATE=1 BACKUP_DIR=/home/orchi/agentkit-backups/app-x
+SAVED_KIT_COMMIT=0123456789abcdef0123456789abcdef01234567 UPDATE_STAGE="system part"
+trap update_exit EXIT
+false
+""")
+
+    assert result.returncode != 0
+    assert "the update stopped during: system part" in result.stderr
+    assert "The pipeline stays paused" in result.stderr
+    assert "check out the old kit commit (0123456789ab)" in result.stderr
