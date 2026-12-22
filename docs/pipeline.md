@@ -31,6 +31,11 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 - The developer's final commit sets the task file to `status: done`, so merging the MR completes the
   task atomically.
 
+**Without deploy.** When the profile has no `build` and `deploy` sections, a task ends at the merged
+MR: there are no infra steps, no infra check in the gate, no releases and no deploys, and `type: infra`
+tasks are refused while they are open. Milestones still group tasks in `agentctl report`. See
+[Deploy is optional](configure.md#deploy-is-optional).
+
 **Release steps (`releases.step`)**: `release_mr_open -> awaiting_tag -> tagged -> building -> built ->
 deploying_staging -> on_staging -> awaiting_production -> deploying_production -> released`, or
 `build_failed` / `deploy_failed`. Each of those two stops automation for that release until

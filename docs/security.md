@@ -168,6 +168,8 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 - **LocalRunnerTransport means no isolation.** Without `/etc/agentkit/runner.yaml` everything runs as the
   orchestrator's own user (dev and tests only; a warning is logged once per run). Children still get a
   from-scratch environment, but an agent can read the token from the orchestrator's process or env file.
+- **Without deploy** (`--no-deploy`) there is no deploy user and no deploy sudo rule, so the runner has
+  no way to start anything as another user; the rest of this model is unchanged.
 - **The deploy user reads the whole project** via its ACL (as before), and the orchestrator keeps the
   GitLab or GitHub token. Keep the token's power small (Developer role on GitLab, Write role without Workflows on GitHub,
   protected branches and tags, an expiry date).

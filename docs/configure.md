@@ -68,6 +68,22 @@ tasks, you approve them, and you get one view of what is done and what to check 
    (new secrets, re-provisioning). The release MR and the `production_approval_needed` message include it.
 8. **Approve production** after checking: `agentctl approve-production <version>`.
 
+## Deploy is optional
+
+Remove both the `build:` and the `deploy:` section from `.agents/profile.yaml` (one without the other is
+rejected) to let every task end at the merged MR. Then:
+
+- no release MRs, tags, builds or deploys run, and milestones only group tasks in `agentctl report`;
+- the architect skips the deployment-impact step, there is no infra agent step, and the gate never adds
+  `agentkit-infra-check`;
+- `type: infra` tasks are refused while they are `idea` or `todo`;
+- `agentctl release`, `approve-production`, `provision`, `secrets`, `build`, `artifacts` and
+  `infra-bootstrap` stop with "deploy is off in the profile".
+
+On the server, install with `--no-deploy` (see [System part](install.md#system-part-root-once-per-server)):
+no deploy user, `deploy.yaml`, deploy state dir or deploy sudo rule. To turn deploy on later, add both
+sections and re-run the install with `--deploy`.
+
 ## Your repository's CLAUDE.md
 
 The agents run Claude Code in a checkout of your repository, so its `CLAUDE.md` files apply to them as
