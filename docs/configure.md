@@ -68,6 +68,22 @@ tasks, you approve them, and you get one view of what is done and what to check 
    (new secrets, re-provisioning). The release MR and the `production_approval_needed` message include it.
 8. **Approve production** after checking: `agentctl approve-production <version>`.
 
+## Your repository's CLAUDE.md
+
+The agents run Claude Code in a checkout of your repository, so its `CLAUDE.md` files apply to them as
+they apply to you: Claude Code loads the root one, and every agent is told to also read the one in each
+folder it reads or changes. Nothing needs configuring; agent-kit never passes options that would skip
+them (or your `.claude/settings.json`).
+
+When sources disagree, the agents follow this order: the task file, binding design material, `CLAUDE.md`,
+the profile's `stack.conventions`, then the patterns of the existing code. The agent-kit rules always win
+over `CLAUDE.md`: what a role may write, the spec files as the handoff, never pushing, the final STATUS
+line, and everything the guard hook blocks. An agent skips a `CLAUDE.md` instruction that conflicts with
+them and says so in its output.
+
+Keep project conventions in `CLAUDE.md` if you already have them there, and use `stack.conventions` in the
+profile for what only the agents need.
+
 ## Design material
 
 Mockups, screenshots and design rules go in `design/` at the repository root. You own it: agents read it
@@ -98,7 +114,8 @@ Illustration only: colours, sample data, the mockup's JavaScript.
   until it does, the backlog is invalid and the run stops. `agentkit-validate` warns when `design/` grows
   past 20 MB, because every task clone carries it.
 - Every agent prompt for the task names the paths and the precedence: the task file wins over `design/`,
-  and `design/` wins over existing code patterns for new and changed screens.
+  `design/` wins over the repository's `CLAUDE.md` files, and those win over existing code patterns for new
+  and changed screens.
 - The po copies what is binding into `story.md`, the architect turns it into acceptance criteria that can
   be tested without judging looks, and the developer rebuilds samples with the profile's stack instead of
   copying their code.

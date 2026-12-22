@@ -105,8 +105,9 @@ def design_note(ctx: Ctx, file_name: str, content: str) -> str:
     if has_readme:
         lines.append(f"{readme} holds the shared design rules; read it before designing or building any UI.")
     lines.append(
-        "Precedence: the task file (with its ## Design section and ## Clarifications) wins over design/, and "
-        "design/ wins over existing code patterns for new and changed screens. Treat samples as a reference: "
+        "Precedence: the task file (with its ## Design section and ## Clarifications) wins over design/, "
+        "design/ wins over the repository's CLAUDE.md files, and those win over existing code patterns for new "
+        "and changed screens. Treat samples as a reference: "
         "rebuild them with the profile's stack and never copy their code or dependencies unless the task says so."
     )
     return "\n".join(lines)

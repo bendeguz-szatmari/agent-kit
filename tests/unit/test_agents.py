@@ -174,3 +174,18 @@ def test_scrub_names_lists_profile_credential_envs(profile_raw: dict[str, Any]) 
     names = scrub_names(parse_profile(profile_raw), "EXISTING, MY_GL")
 
     assert names.split(",") == ["EXISTING", "MY_GL", "ALERTS", "DISCORD_WEBHOOK_LOG"]
+
+
+def test_build_command_keeps_the_repositorys_own_settings_and_claude_md() -> None:
+    """The target repo's CLAUDE.md and .claude/settings.json must keep loading: no flag may narrow the sources."""
+    argv = build_command(request())
+
+    assert not any(arg.startswith(("--setting-sources", "--bare", "--settings")) for arg in argv)
+
+
+def test_every_agent_follows_the_repositorys_claude_md() -> None:
+    agents = Path(__file__).resolve().parents[2] / "agents"
+    for path in sorted(agents.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        assert "**The repository's own conventions.**" in text, path.name
+        assert "then `CLAUDE.md`" in text, path.name
