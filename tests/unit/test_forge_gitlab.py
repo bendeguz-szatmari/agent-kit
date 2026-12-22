@@ -63,3 +63,24 @@ def test_gitlab_info_links_and_wording() -> None:
     assert info.branch_url("feat/T-0001") == "https://git.lan/group/sub/demo/-/tree/feat/T-0001"
     assert (info.mr_term, info.mr_ref(12), info.git_username) == ("MR", "!12", "oauth2")
     assert (info.token_env, info.human_reviewer) == ("GITLAB_TOKEN", "alice")
+
+
+def test_upload_returns_the_markdown_gitlab_gives() -> None:
+    import httpx
+
+    from agentkit.forge.gitlab import HttpGitLab
+
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"markdown": "![shot.png](/uploads/abc/shot.png)"})
+
+    client = httpx.Client(base_url="https://gitlab.example.com/api/v4", transport=httpx.MockTransport(handle))
+    forge = HttpGitLab(section=section(), token="t", _client=client)
+
+    assert forge.upload("shot.png", b"\x89PNG") == "![shot.png](/uploads/abc/shot.png)"
+    (request,) = seen
+    assert request.method == "POST"
+    assert request.url.path.endswith("/uploads")
+    assert b'filename="shot.png"' in request.content

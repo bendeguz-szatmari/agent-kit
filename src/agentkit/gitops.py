@@ -88,6 +88,17 @@ class Git:
         result = self._run("show", f"{ref}:{path}", check=False)
         return result.stdout if result.ok else None
 
+    def show_bytes(self, ref: str, path: str) -> bytes | None:
+        """A file's exact bytes at ref (binary-safe, unlike show_file), or None when it does not exist."""
+        with tempfile.TemporaryDirectory(prefix="agentkit-blob-") as tmp:
+            archive = Path(tmp) / "blob.tar"
+            if not self._run("archive", "--format=tar", f"--output={archive}", ref, "--", path, check=False).ok:
+                return None
+            with tarfile.open(archive) as tar:
+                member = next((m for m in tar.getmembers() if m.isfile() and m.name == path), None)
+                handle = tar.extractfile(member) if member is not None else None
+                return handle.read() if handle is not None else None
+
     def blob_sha(self, ref: str, path: str) -> str:
         result = self._run("rev-parse", "--verify", "--quiet", f"{ref}:{path}", check=False)
         return result.stdout.strip() if result.ok else ""

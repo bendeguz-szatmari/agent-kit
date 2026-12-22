@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import shlex
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from agentkit import db
 from agentkit.adminstore import SPEC_FILE_RE, spec_path
@@ -24,10 +24,10 @@ from agentkit.branchpaths import (
 )
 from agentkit.clock import iso
 from agentkit.context import Ctx
-from agentkit.forge import forge_info
+from agentkit.forge import ForgeError, forge_info
 from agentkit.gate import GateResult, status_text
 from agentkit.handoff import Handoff, action_for, hand_off
-from agentkit.mrdesc import is_screenshot, task_mr_description
+from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, task_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
@@ -538,7 +538,6 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
     ctx.forge.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate_summary), ref=row.branch)
     existing = ctx.forge.find_open_mr(row.branch)
     info = ctx.forge_info
-    backlog_url = info.file_url(ctx.profile.default_branch, f"backlog/{task.file}") if task else ""
     if existing is None:
         prefix = "[infra] " if row.type == TaskType.INFRA.value else ""
         title = f"{prefix}{row.id}: {task.title if task else row.title}"
@@ -546,11 +545,11 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
             lambda name: branch_file(ctx, row, name),
             row.id,
             gate_summary,
-            backlog_url,
+            backlog_link(ctx, task),
             info.human_reviewer,
             build_config_paths(ctx, changed),
-            design=[(p, info.file_url(ctx.profile.default_branch, p)) for p in (task.design if task else ())],
-            screenshots=[(p, info.file_url(row.branch, p)) for p in screenshot_paths(ctx, row)],
+            design=design_links(ctx, task),
+            screenshots=screenshot_links(ctx, row),
         )
         existing = ctx.forge.create_mr(
             row.branch, ctx.profile.default_branch, title, description, info.human_reviewer
@@ -569,6 +568,40 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
         )
     )
     return updated
+
+
+def backlog_link(ctx: Ctx, task: Task | None) -> str:
+    if task is None:
+        return ""
+    if ctx.profile.admin_mode:
+        return f"`backlog/{task.file}` in the admin repo"
+    return ctx.forge_info.file_url(ctx.profile.default_branch, f"backlog/{task.file}")
+
+
+def design_links(ctx: Ctx, task: Task | None) -> list[Link]:
+    paths = task.design if task else ()
+    if ctx.profile.admin_mode:
+        return [(p, "") for p in paths]  # the code forge cannot link into the admin repo
+    return [(p, ctx.forge_info.file_url(ctx.profile.default_branch, p)) for p in paths]
+
+
+def screenshot_links(ctx: Ctx, row: db.TaskRow) -> list[Link]:
+    """QA's screenshots: linked on the task branch in-repo; in admin repo mode uploaded to the forge when it
+    can take attachments (GitLab), else named by their admin repo path."""
+    paths = screenshot_paths(ctx, row)
+    if not ctx.profile.admin_mode:
+        return [(p, ctx.forge_info.file_url(row.branch, p)) for p in paths]
+    links: list[Link] = []
+    for index, path in enumerate(paths):
+        markdown = None
+        content = ctx.admin.git.show_bytes(ctx.admin.default_ref, path) if index < MAX_SCREENSHOTS else None
+        if content is not None:
+            try:
+                markdown = ctx.forge.upload(PurePosixPath(path).name, content)
+            except ForgeError as exc:
+                log.warning("could not upload %s: %s", path, exc)
+        links.append((path, markdown or ""))
+    return links
 
 
 STEP_HANDLERS = {

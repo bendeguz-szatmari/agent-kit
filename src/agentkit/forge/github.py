@@ -226,6 +226,9 @@ class HttpGitHub:
             json={"body": _truncate(description, RELEASE_BODY_MAX)},
         )
 
+    def upload(self, name: str, content: bytes) -> str | None:
+        return None  # GitHub has no upload API for issue or PR attachments
+
 
 def _pr(data: dict[str, Any]) -> MergeRequest:
     if data.get("merged") or data.get("merged_at"):

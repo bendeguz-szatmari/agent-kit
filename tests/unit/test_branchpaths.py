@@ -124,3 +124,22 @@ def test_task_description_puts_design_material_next_to_screenshots() -> None:
 
 def test_task_description_without_design_or_screenshots_has_no_design_section() -> None:
     assert "Design check" not in task_mr_description(lambda _name: None, "T-0001", "lint ✓", "url", "alice")
+
+
+def test_task_description_in_admin_mode_names_files_and_embeds_uploads() -> None:
+    text = task_mr_description(
+        lambda _name: None,
+        "T-0001",
+        "lint ✓",
+        "`backlog/T-0001-x.md` in the admin repo",
+        "alice",
+        design=[("design/T-0001/form.html", "")],
+        screenshots=[
+            ("specs/T-0001/screenshots/a.png", "![a.png](/uploads/1/a.png)"),
+            ("specs/T-0001/screenshots/b.png", ""),
+        ],
+    )
+
+    assert "- `design/T-0001/form.html` (in the admin repo)" in text
+    assert "- `specs/T-0001/screenshots/a.png`\n\n  ![a.png](/uploads/1/a.png)" in text
+    assert "- `specs/T-0001/screenshots/b.png` (in the admin repo)" in text

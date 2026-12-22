@@ -164,6 +164,7 @@ class FakeForge:
     closed: list[int] = field(default_factory=list)
     releases: list[tuple[str, str, str]] = field(default_factory=list)
     release_updates: list[tuple[str, str]] = field(default_factory=list)
+    uploads: list[tuple[str, bytes]] = field(default_factory=list)
 
     def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest:
         iid = len(self.mrs) + 1
@@ -197,6 +198,10 @@ class FakeForge:
 
     def update_release(self, tag: str, description: str) -> None:
         self.release_updates.append((tag, description))
+
+    def upload(self, name: str, content: bytes) -> str | None:
+        self.uploads.append((name, content))
+        return f"![{name}](/uploads/{len(self.uploads)}/{name})"
 
     # test controls
     def set_state(self, iid: int, state: str, merge_commit_sha: str = "") -> None:

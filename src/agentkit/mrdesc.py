@@ -41,7 +41,15 @@ def build_config_section(paths: Sequence[str]) -> list[str]:
     ]
 
 
-Link = tuple[str, str]  # (repository path, URL)
+Link = tuple[str, str]  # (repository path, URL); URL "" = only in the admin repo, "![...](...)" = uploaded
+
+
+def _link_line(path: str, url: str) -> str:
+    if not url:
+        return f"- `{path}` (in the admin repo)"
+    if url.startswith("!["):
+        return f"- `{path}`\n\n  {url}"
+    return f"- [{path}]({url})"
 
 
 def design_section(design: Sequence[Link], screenshots: Sequence[Link]) -> list[str]:
@@ -56,11 +64,11 @@ def design_section(design: Sequence[Link], screenshots: Sequence[Link]) -> list[
         "",
     ]
     if design:
-        lines += ["Design material:", "", *(f"- [{path}]({url})" for path, url in design), ""]
+        lines += ["Design material:", "", *(_link_line(path, url) for path, url in design), ""]
     if screenshots:
         shown = screenshots[:MAX_SCREENSHOTS]
         more = [f"- …and {len(screenshots) - MAX_SCREENSHOTS} more"] if len(screenshots) > MAX_SCREENSHOTS else []
-        lines += ["Screenshots from QA:", "", *(f"- [{path}]({url})" for path, url in shown), *more, ""]
+        lines += ["Screenshots from QA:", "", *(_link_line(path, url) for path, url in shown), *more, ""]
     return lines
 
 

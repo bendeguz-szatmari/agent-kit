@@ -43,6 +43,10 @@ class ForgeApi(Protocol):
     ) -> None: ...
     def create_release(self, tag: str, name: str, description: str) -> None: ...
     def update_release(self, tag: str, description: str) -> None: ...
+    def upload(self, name: str, content: bytes) -> str | None:
+        """Attach a file to the project for use in an MR description: its Markdown, or None when the forge
+        has no such API (GitHub)."""
+        ...
 
 
 class ForgeInfo(Protocol):
@@ -105,3 +109,7 @@ class DryRunForge:
 
     def update_release(self, tag: str, description: str) -> None:
         self._note(f"update release {tag}")
+
+    def upload(self, name: str, content: bytes) -> str | None:
+        self._note(f"upload {name} ({len(content)} bytes)")
+        return None
