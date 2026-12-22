@@ -247,12 +247,22 @@ By default agent-kit's files (the kit, the profile, the backlog, design material
 live in the project's own repository. In admin repo mode they live in a separate **admin repo**, and the
 project's repository (the **code repo**) only ever gets code: the agents' branches and MRs hold nothing of
 agent-kit. Use it when the code repo is shared with people who don't use agent-kit, or when you don't want
-its history to carry the backlog. Deploy is off in this mode for now.
+its history to carry the backlog.
 
 ```bash
 cd /opt/src/agent-kit
 ./install.sh --admin-repo --code-url git@gitlab.com:me/app.git ~/projects/app-admin    # as the orchestrator
 sudo ./install.sh --system --yes --no-deploy --project /home/orchestrator/projects/app-admin
+```
+
+With deploy, the system part names both repositories: the deploy user mirrors the code repo (tags,
+playbooks, vault files) and the admin repo (the profile and the production approvals). A local hub is a path;
+`install.sh` gives the deploy user read access to it. For a remote admin repo, give the deploy user a
+read-only key or token for it, as for the code repo.
+
+```bash
+sudo ./install.sh --system --yes --project /home/orchestrator/projects/app-admin \
+  --remote-url git@gitlab.com:me/app.git --admin-remote-url /home/orchestrator/projects/app-admin.git
 ```
 
 | Path | What it is |
@@ -277,6 +287,14 @@ its default branch. When an MR is merged, the orchestrator sets the task's `stat
 The MR names the backlog file and the design material by their admin repo paths; QA's screenshots are
 uploaded to it on GitLab and named on GitHub.
 
+**Releases and deploy.** The release notes and the deploy reports are written into the admin repo's
+snapshot too. Tags, the playbooks and the vault files stay in the code repo (`agentctl release tag` and
+`agentctl secrets` work on the code clone). `agentctl approve-production` commits the approval to the admin
+repo, and agentkit-deploy reads the profile and the approvals only from its mirror of the admin repo. Because
+the agents commit specs to the admin repo, agentkit-deploy uses its profile only if every commit that ever
+touched `.agents/profile.yaml` is a human's on the default branch's first-parent chain: change the profile
+with direct commits on the default branch, or squash merges.
+
 **Editing the backlog.** Clone the hub (`git clone ~orchestrator/projects/app-admin.git`, or the remote), edit,
 commit and push, exactly as you would in the code repo; or use `agentctl new/promote/drop` as the
 orchestrator. Run `/configure-project` and `/plan-backlog` in a clone of the hub (they read the code from
@@ -284,8 +302,8 @@ orchestrator. Run `/configure-project` and `/plan-backlog` in a clone of the hub
 
 **A local hub can be lost.** With no remote, the hub on this machine is the only copy of the backlog and the
 specs. `install.sh --update` puts a bundle of it into its backup (`admin-hub.bundle`); for more, push it to a
-remote of your own (`git -C ~/projects/app-admin remote set-url origin <url>` after pushing the hub there), or
-back it up with the server.
+remote of your own (`git -C ~/projects/app-admin remote set-url origin <url>` after pushing the hub there, and
+with deploy `sudo ./install.sh --update --admin-remote-url <url>`), or back it up with the server.
 
 ## Updating
 

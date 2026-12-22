@@ -90,7 +90,7 @@ sections and re-run the install with `--deploy`.
 specs) into their own repository, so the project's repository only ever gets code. The agents then find
 those files under `.agentkit/` next to the code, and the backlog's `status: done` is set by the orchestrator
 when an MR is merged. Set it up with `install.sh --admin-repo`: see [Admin repo mode](install.md#admin-repo-mode).
-Deploy is off in this mode for now (no `build` or `deploy` sections).
+Deploy works as in the in-repo mode; the system part then also needs `--admin-remote-url`.
 
 ## Your repository's CLAUDE.md
 
