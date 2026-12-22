@@ -87,8 +87,8 @@ Each step depends on the one before; the details are in the linked docs.
    `agentctl status <id>`, `agentctl logs <id>` and `agentctl report` to follow along, and `agentctl pause` to
    stop at any time.
 
-To update later, follow [Updating](docs/install.md#updating): pulling the kit checkout alone changes nothing,
-and `install.sh --force` on a project also overwrites its profile.
+To update later, pull the kit checkout and run `sudo ./install.sh --update`: it reuses the install's options,
+backs up the pipeline state and the agent files, and refreshes both parts (see [Updating](docs/install.md#updating)).
 
 ## Documentation
 
