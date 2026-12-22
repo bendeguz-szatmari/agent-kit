@@ -63,6 +63,10 @@ class AgentRequest:
     timeout_s: float
     max_turns: int | None = None
     env: tuple[tuple[str, str], ...] = ()
+    # Admin repo mode: the kit's agents and settings come from these files instead of the code repo's .claude/
+    # (the code repo's own settings and CLAUDE.md still load).
+    agents_file: Path | None = None
+    settings_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -98,7 +102,40 @@ def build_command(request: AgentRequest) -> list[str]:
     ]
     if request.max_turns:
         argv += ["--max-turns", str(request.max_turns)]
+    if request.agents_file is not None:
+        argv += ["--agents", str(request.agents_file)]
+    if request.settings_file is not None:
+        argv += ["--settings", str(request.settings_file)]
     return [*argv, request.prompt]
+
+
+FRONT_MATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
+
+
+def agents_definition(agents_dir: Path) -> dict[str, dict[str, object]]:
+    """`claude --agents` JSON from agent files (`*.md` with YAML front matter: name, description, tools,
+    model). Files without a name or description are skipped."""
+    import yaml  # the guard hook imports this module's neighbours; keep yaml off its import path
+
+    agents: dict[str, dict[str, object]] = {}
+    for path in sorted(agents_dir.glob("*.md")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        match = FRONT_MATTER_RE.match(path.read_text(encoding="utf-8"))
+        if match is None:
+            continue
+        meta = yaml.safe_load(match.group(1)) or {}
+        name, description = meta.get("name"), meta.get("description")
+        if not isinstance(name, str) or not isinstance(description, str):
+            continue
+        agent: dict[str, object] = {"description": description, "prompt": match.group(2).strip()}
+        tools = meta.get("tools")
+        if isinstance(tools, str):
+            agent["tools"] = [t.strip() for t in tools.split(",") if t.strip()]
+        if isinstance(meta.get("model"), str):
+            agent["model"] = meta["model"]
+        agents[name] = agent
+    return agents
 
 
 @dataclass(frozen=True)

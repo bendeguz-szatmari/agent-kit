@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agentkit import db
-from agentkit.adminstore import spec_path
+from agentkit.adminstore import SPEC_FILE_RE, spec_path
 from agentkit.agents import AgentResult
 from agentkit.backlog import DESIGN_DIR, TASK_ID_RE, BacklogError, Status, Task, TaskType, parse_task
 from agentkit.branchpaths import (
@@ -32,7 +32,7 @@ from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
 from agentkit.runnerclient import AgentRun, RunnerError, git_identity
-from agentkit.runnerproto import AgentCall, StepSpec
+from agentkit.runnerproto import ADMIN_DIR, AgentCall, StepSpec
 from agentkit.specparse import read_verdict
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,16 @@ def current_task_file(ctx: Ctx, task_id: str) -> tuple[str, str] | None:
     return (name, content) if content is not None else None
 
 
+ADMIN_MODE_NOTE = (
+    f"Admin repo mode: this repository holds only the code. agent-kit's files are a read-only snapshot under "
+    f"{ADMIN_DIR}/ in your working directory: every path to .agents/, backlog/, design/, specs/ or releases/ "
+    f"in your instructions and in this prompt is relative to {ADMIN_DIR}/ (e.g. {ADMIN_DIR}/specs/<ID>/story.md). "
+    f"Write only under {ADMIN_DIR}/specs/<ID>/: those files are saved to the admin repo for you. Git ignores "
+    f"{ADMIN_DIR}/, so never commit it, and never change the backlog: the orchestrator sets status: done when "
+    "the merge request is merged."
+)
+
+
 def _spec_location(task_id: str) -> str:
     if TASK_ID_RE.match(task_id):
         return f"Spec files for this task live in specs/{task_id}/."
@@ -79,6 +89,8 @@ def base_prompt(ctx: Ctx, role: str, task_id: str, worktree: Path) -> str:
         f".agents/profile.yaml and the domain notes are .agents/domain.md, both relative to this worktree. "
         f"{_spec_location(task_id)} Follow your agent instructions exactly and end with the single STATUS line."
     )
+    if ctx.profile.admin_mode:
+        prompt = f"{prompt}\n\n{ADMIN_MODE_NOTE}"
     current = current_task_file(ctx, task_id) if TASK_ID_RE.match(task_id) else None
     if current is None:
         return prompt
@@ -148,6 +160,13 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
     model = decision.model_for(spec.role)
     client = ctx.client
     prompt = base_prompt(ctx, spec.role, spec.task_id, client.layout.clone(spec.workspace))
+    admin_bundle = admin_ref = None
+    remove = spec.remove
+    if ctx.profile.admin_mode:
+        _remove_specs(ctx, spec)
+        remove = ()
+        admin_ref = f"refs/remotes/{ctx.admin.default_ref}"
+        admin_bundle = client.bundle(f"{spec.workspace}-{spec.role}-admin", (admin_ref,), git=ctx.admin.git)
     call = AgentCall(
         project=client.project,
         workspace=spec.workspace,
@@ -163,11 +182,15 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
         else None,
         identity=git_identity(ctx.identity),
         commit_message=spec.commit_message,
-        remove_paths=spec.remove,
+        remove_paths=remove,
+        admin_bundle=admin_bundle,
+        admin_ref=admin_ref,
     )
     log.info("running %s for %s (model %s)", spec.role, spec.task_id, model)
     run = client.agent(call, log_path)
     _after_run(ctx, run)
+    if run.specs:
+        _commit_specs(ctx, spec, run)
     result = run.result
     db.add_run(
         ctx.conn,
@@ -184,6 +207,34 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
         ),
     )
     return run
+
+
+def _remove_specs(ctx: Ctx, spec: RoleSpec) -> None:
+    """Admin repo mode: the files a role must write afresh (e.g. the QA report) are deleted in the admin
+    repo before the run, so the snapshot the agent sees no longer has them."""
+    deletions: dict[str, dict[str, bytes | None]] = {}
+    for rel in spec.remove:
+        match = SPEC_FILE_RE.match(rel)
+        if match:
+            deletions.setdefault(match.group(1), {})[match.group(2)] = None
+    for task_id, files in deletions.items():
+        ctx.admin.write_specs(task_id, files, f"chore({task_id}): clear {', '.join(files)}", ctx.identity)
+
+
+def _commit_specs(ctx: Ctx, spec: RoleSpec, run: AgentRun) -> None:
+    """Admin repo mode: commit the agent's spec changes to the admin repo. Only specs/<task>/ of the run's
+    own task is taken (the po, before selection, may write any task's folder)."""
+    by_task: dict[str, dict[str, bytes | None]] = {}
+    for rel, content in run.specs:
+        match = SPEC_FILE_RE.match(rel)
+        task_id = match.group(1) if match else ""
+        allowed = TASK_ID_RE.match(task_id) is not None if spec.task_id == "selection" else task_id == spec.task_id
+        if match is None or not allowed:
+            log.warning("%s for %s wrote %s, outside its spec folder; ignored", spec.role, spec.task_id, rel)
+            continue
+        by_task.setdefault(task_id, {})[match.group(2)] = content
+    for task_id, files in by_task.items():
+        ctx.admin.write_specs(task_id, files, spec.commit_message, ctx.identity)
 
 
 def _after_run(ctx: Ctx, run: AgentRun) -> None:
@@ -362,7 +413,7 @@ def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -
     for name in ("qa-report.md", "gate-report.md"):
         if branch_file(ctx, row, name) is not None:
             hints.append(f"Read specs/{row.id}/{name} from the previous round and fix every failure.")
-    if task is not None:
+    if task is not None and not ctx.profile.admin_mode:
         hints.append(f"Your backlog file is backlog/{task.file}; set `status: done` in your final commit.")
     spec = task_role(row, "developer", f"feat({row.id}): implementation", "\n".join(hints))
     result = run_role(ctx, d, spec).result

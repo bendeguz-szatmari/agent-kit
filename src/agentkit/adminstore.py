@@ -8,6 +8,7 @@ repository can take their place without touching the flows.
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from agentkit.procs import CommandError, Runner
 log = logging.getLogger(__name__)
 
 SPECS_DIR = "specs"
+SPEC_FILE_RE = re.compile(r"^specs/(T-\d{4,})/([^/].*)$")
 PUSH_ATTEMPTS = 3
 
 
@@ -59,6 +61,12 @@ class AdminStore(Protocol):
 
     def commit_human(self, files: Mapping[str, str], message: str, *, agent_email: str, dry_run: bool) -> str:
         """One commit on the default branch as the human (own identity and credentials), pushed."""
+        ...
+
+    def write_specs(
+        self, task_id: str, files: Mapping[str, bytes | None], message: str, identity: Identity
+    ) -> str | None:
+        """Admin repo mode: commit an agent's spec changes (None deletes) to the admin default branch."""
         ...
 
     def mark_done(self, task_id: str, task_file: str, identity: Identity) -> None:
@@ -141,6 +149,11 @@ class InRepoStore:
         return commit_on_default(
             human, self.default_branch, files, message, agent_email=agent_email, dry_run=dry_run
         )
+
+    def write_specs(
+        self, task_id: str, files: Mapping[str, bytes | None], message: str, identity: Identity
+    ) -> str | None:
+        raise AdminStoreError("in-repo, spec files are committed on the task branch by the agent")
 
     def mark_done(self, task_id: str, task_file: str, identity: Identity) -> None:
         return None  # the developer's last commit set status: done on the task branch

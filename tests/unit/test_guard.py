@@ -277,3 +277,44 @@ def test_without_deploy_there_is_no_playbook_rule(project: Path) -> None:
     assert bash(developer, "ruff check src")
     assert not write(infra, worktree / "src" / "app.py")
     assert write(infra, worktree / "specs" / "T-0001" / "infra-notes.md")
+
+
+def admin_ctx(project: Path, role: str) -> Context:
+    worktree = project / ".agents" / "work" / "T-0001"
+    worktree.mkdir(parents=True, exist_ok=True)
+    return Context(role=role, worktree=worktree, project=project, playbook_dir="", admin_prefix=".agentkit")
+
+
+@pytest.mark.parametrize("role", ["po", "architect", "qa", "developer"])
+def test_admin_mode_specs_are_under_the_admin_dir(project: Path, role: str) -> None:
+    ctx = admin_ctx(project, role)
+
+    assert write(ctx, ctx.worktree / ".agentkit" / "specs" / "T-0001" / "story.md")
+    assert not write(ctx, ctx.worktree / ".agentkit" / "backlog" / "T-0001-x.md")
+    assert not write(ctx, ctx.worktree / ".agentkit" / ".agents" / "profile.yaml")
+    assert not write(ctx, ctx.worktree / ".agentkit" / ".claude" / "settings.json")
+    assert not write(ctx, ctx.worktree / ".agentkit" / "design" / "form.html")
+
+
+def test_admin_mode_code_paths_follow_the_role_rules(project: Path) -> None:
+    po, developer = admin_ctx(project, "po"), admin_ctx(project, "developer")
+
+    assert not write(po, po.worktree / "specs" / "T-0001" / "story.md")  # code repo: not the spec folder
+    assert write(developer, developer.worktree / "design" / "tokens.css")  # the code repo's own design/ is code
+    assert write(developer, developer.worktree / "src" / "app.py")
+    assert not bash(developer, "echo x > .agentkit/backlog/T-0001-x.md")
+
+
+def test_admin_mode_reads_the_profile_from_the_admin_dir(project: Path) -> None:
+    worktree = project / ".agents" / "work" / "T-0001"
+    (worktree / ".agentkit" / ".agents").mkdir(parents=True)
+    (worktree / ".agentkit" / ".agents" / "profile.yaml").write_text(
+        yaml.safe_dump({"stack": {"commands": {"lint": "ruff check"}}}), encoding="utf-8"
+    )
+
+    ctx = guard.load_context("developer", worktree, worktree, ".agentkit")
+
+    assert ctx.admin_prefix == ".agentkit"
+    assert "ruff" in ctx.command_heads
+    with pytest.raises(ValueError, match="invalid admin dir"):
+        guard.load_context("developer", worktree, worktree, "../elsewhere")

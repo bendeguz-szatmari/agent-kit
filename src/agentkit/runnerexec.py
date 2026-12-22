@@ -24,10 +24,11 @@ from pathlib import Path
 from typing import Protocol
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK
-from agentkit.agents import AgentRequest, AgentRunner, build_command
-from agentkit.artifactstore import ArtifactError
+from agentkit.agents import AgentRequest, AgentRunner, agents_definition, build_command
+from agentkit.artifactstore import ArtifactError, copy_file_nofollow
 from agentkit.runnerconfig import RunnerConfigError, child_env, load_runner_config, read_env_file
 from agentkit.runnerproto import (
+    ADMIN_DIR,
     MAX_REQUEST_BYTES,
     SUBCOMMANDS,
     AgentCall,
@@ -162,6 +163,41 @@ def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
         "AGENTKIT_WORKTREE": str(clone),
         "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR": "1",
     }
+    agents_file = settings_file = None
+    if call.admin_bundle is not None and call.admin_ref is not None:
+        admin = ws.materialize_admin(clone, call.workspace, call.admin_bundle, call.admin_ref)
+        agents_file, settings_file = admin_claude_files(ws, call.workspace, admin)
+        env["AGENTKIT_ADMIN_DIR"] = ADMIN_DIR
+    try:
+        return _run_agent(rt, ws, call, clone, env, emit, agents_file, settings_file)
+    finally:
+        ws.remove_admin(clone)  # never left for a commit, a bundle or the next run
+
+
+def admin_claude_files(ws: Workspace, workspace: str, admin: Path) -> tuple[Path, Path | None]:
+    """The kit's agents (as `claude --agents` JSON) and settings from the admin snapshot, copied next to the
+    clone so the agent cannot change them during its run."""
+    agents_file = ws.admin_file(workspace, "agents.json")
+    agents_file.write_text(json.dumps(agents_definition(admin / ".claude" / "agents")), encoding="utf-8")
+    source = admin / ".claude" / "settings.json"
+    if source.is_symlink() or not source.is_file():
+        return agents_file, None
+    settings_file = ws.admin_file(workspace, "settings.json")
+    settings_file.unlink(missing_ok=True)
+    copy_file_nofollow(source, settings_file)
+    return agents_file, settings_file
+
+
+def _run_agent(
+    rt: Runtime,
+    ws: Workspace,
+    call: AgentCall,
+    clone: Path,
+    env: dict[str, str],
+    emit: Emit,
+    agents_file: Path | None,
+    settings_file: Path | None,
+) -> AgentReply:
     request = AgentRequest(
         role=call.role,
         task=call.task,
@@ -172,14 +208,21 @@ def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
         timeout_s=call.timeout_s,
         max_turns=call.max_turns,
         env=tuple(env.items()),
+        agents_file=agents_file,
+        settings_file=settings_file,
     )
     timed_out = rt.backend.run(request, emit)
     reports = collect_reports(clone)
+    specs_outbox, specs_changed, specs_deleted = (
+        ws.export_specs(clone, call.workspace) if call.admin_bundle is not None else (None, (), ())
+    )
+    specs = {"specs_outbox": specs_outbox, "specs_changed": specs_changed, "specs_deleted": specs_deleted}
     if ws.rebase_in_progress(clone):
-        return AgentReply(bundle=None, rebase_in_progress=True, timed_out=timed_out, reports=reports)
+        return AgentReply(bundle=None, rebase_in_progress=True, timed_out=timed_out, reports=reports, **specs)
+    ws.remove_admin(clone)
     ws.commit_leftovers(clone, call.identity, call.commit_message)
     bundle = ws.write_bundle(clone, call.branch, f"{call.workspace}-{call.role}.bundle")
-    return AgentReply(bundle=bundle, rebase_in_progress=False, timed_out=timed_out, reports=reports)
+    return AgentReply(bundle=bundle, rebase_in_progress=False, timed_out=timed_out, reports=reports, **specs)
 
 
 def docker_problem(env: Mapping[str, str], timeout_s: float = DOCKER_PING_TIMEOUT_S) -> str:
