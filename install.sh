@@ -57,7 +57,7 @@ readonly ENTRY_POINTS=(
 )
 readonly GITIGNORE_ENTRIES=(
   .agents/logs/ .agents/state/ .agents/work/ .agents/reports/ .agents/artifacts/ .agents/deploy-results/
-  .agents/exchange/ .agents/runner/
+  .agents/exchange/ .agents/runner/ .agents/code/
 )
 readonly RUNTIME_DIRS=(logs state work reports artifacts)
 # shellcheck source=scripts/deps.sh
@@ -82,6 +82,10 @@ NO_INSTALL_DEPS=0
 INSTALL_CLAUDE=0
 RUNNER_DOCKER=1
 DEPLOY=1
+ADMIN_REPO=0
+CODE_URL=""
+ADMIN_URL=""
+ADMIN_BRANCH="main"
 DOCKER_DATA_DIR=""
 RUNNER_MEMORY="75%"
 EXTRA_PACKAGES=()
@@ -113,6 +117,7 @@ Usage:
                     [--project <path> --remote-url <git-url>] [layout options]
   sudo ./install.sh --update [--dry-run] [--yes] [--allow-dirty] [--wait 30m] [--system options]
   ./install.sh [--force | --update-files] <project-path>
+  ./install.sh --admin-repo --code-url <git-url> [--admin-url <git-url>] <admin-dir>
   ./install.sh [layout options] --print-layout
   ./install.sh [layout options] [--install-claude] [--extra-packages "..."] --print-deps
 
@@ -128,6 +133,12 @@ Prerequisites (--system installs what is missing, after printing the plan):
   --install-claude     install Claude Code for agentkit-runner (official installer, run as that user)
   --no-install-claude  the opposite (default; overrides a saved --install-claude with --update)
   --extra-packages "a b"  extra distro packages, e.g. the project's toolchain ("" for none)
+
+Admin repo mode (project part; agent-kit's files in a separate repo, the code repo gets only code):
+  --admin-repo         create <admin-dir> as a checkout of a new local hub <admin-dir>.git (or of
+                       --admin-url) holding the kit, profile, backlog, design and specs; deploy is off
+  --code-url URL       the code repository the agents work on (cloned into <admin-dir>/.agents/code)
+  --admin-url URL      use this (empty or existing) remote as the admin hub instead of a local one
 
 Update (--update; the options of the last --system run are saved in <etc-dir>/install.conf):
   --dry-run            show the plan (options and where they come from, commits) and exit
@@ -195,6 +206,9 @@ parse_args() {
       --runner-memory) RUNNER_MEMORY="${2:?--runner-memory needs a value}"; shift ;;
       --extra-packages) parse_extra_packages "${2?--extra-packages needs a value}"; shift ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
+      --admin-repo) ADMIN_REPO=1 ;;
+      --code-url) CODE_URL="${2:?--code-url needs a value}"; shift ;;
+      --admin-url) ADMIN_URL="${2:?--admin-url needs a value}"; shift ;;
       -h | --help) usage; exit 0 ;;
       -*) usage >&2; die "unknown option: $1" ;;
       *)
@@ -891,6 +905,72 @@ init_database() {
   fi
 }
 
+# Admin repo mode: make $PROJECT a checkout of the admin hub before the kit files go in.
+prepare_admin_repo() {
+  [[ -n "$CODE_URL" ]] || die "--admin-repo needs --code-url <git URL of the code repository>"
+  valid_remote_url "$CODE_URL" || die "invalid --code-url: $CODE_URL"
+  [[ -z "$ADMIN_URL" ]] || valid_remote_url "$ADMIN_URL" || die "invalid --admin-url: $ADMIN_URL"
+  [[ "$UPDATE_FILES" -eq 0 ]] || die "--admin-repo creates an admin repo; update one with --update-files <admin-dir>"
+  local dir="${PROJECT%/}"
+  if [[ -d "$dir/.git" ]]; then
+    log "admin repo: $dir exists, keeping it"
+  else
+    [[ ! -e "$dir" ]] || [[ -z "$(ls -A "$dir")" ]] || die "$dir exists and is not empty (and not a git checkout)"
+    if [[ -n "$ADMIN_URL" ]]; then
+      git clone -q -- "$ADMIN_URL" "$dir" || die "cannot clone the admin repo from $ADMIN_URL"
+      log "admin repo: cloned $ADMIN_URL into $dir"
+    else
+      [[ ! -e "$dir.git" ]] || die "$dir.git already exists; pass --admin-url $dir.git to use it"
+      git init -q --bare -b "$ADMIN_BRANCH" "$dir.git"
+      git clone -q -- "$dir.git" "$dir" 2>/dev/null
+      log "admin repo: new local hub $dir.git, checkout $dir (no remote: back the hub up yourself)"
+    fi
+  fi
+  ADMIN_BRANCH="$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || printf '%s' "$ADMIN_BRANCH")"
+}
+
+# Admin repo mode: the profile gets admin_repo and loses build/deploy (deploy is off with an admin repo).
+configure_admin_profile() {
+  local profile="$PROJECT/.agents/profile.yaml"
+  if grep -q '^admin_repo:' "$profile"; then return 0; fi
+  python3 - "$profile" "$CODE_URL" "$ADMIN_BRANCH" <<'PY'
+import re, sys
+path, url, branch = sys.argv[1:4]
+out, skip = [], False
+for line in open(path, encoding="utf-8").read().splitlines(keepends=True):
+    if re.match(r"^# (Deploy is optional|\(no release builds)", line):
+        continue
+    if re.match(r"^(build|deploy):", line):
+        skip = True
+        continue
+    if skip and re.match(r"^[A-Za-z_]", line):
+        skip = False
+    if not skip:
+        out.append(line)
+text = "".join(out).rstrip("\n") + "\n"
+text += (
+    "\n# agent-kit's files live in this separate admin repo; the agents work on the code repo below.\n"
+    f"admin_repo:\n  code_remote_url: {url}\n  default_branch: {branch}\n"
+)
+open(path, "w", encoding="utf-8").write(text)
+PY
+  log "  set     .agents/profile.yaml: admin_repo (code: $CODE_URL); build and deploy removed"
+}
+
+# Admin repo mode: the first commit of a new admin repo, pushed to the hub.
+commit_admin_repo() {
+  if git -C "$PROJECT" rev-parse --verify -q HEAD >/dev/null; then
+    log "admin repo: has commits already; review and commit the changes yourself (git -C $PROJECT status)"
+    return 0
+  fi
+  git -C "$PROJECT" config user.email >/dev/null \
+    || die "set your git identity first (git config --global user.name/user.email), then re-run"
+  git -C "$PROJECT" add -A
+  git -C "$PROJECT" commit -q -m "agent-kit admin repo"
+  git -C "$PROJECT" push -q -u origin "HEAD:refs/heads/$ADMIN_BRANCH"
+  log "admin repo: initial commit pushed to $(git -C "$PROJECT" remote get-url origin) ($ADMIN_BRANCH)"
+}
+
 check_project_tools() {
   local tool
   for tool in git jq; do
@@ -900,10 +980,11 @@ check_project_tools() {
 
 project_install() {
   [[ -n "$PROJECT" ]] || { usage >&2; die "project path missing"; }
-  [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
   [[ "$(id -u)" -ne 0 ]] || die "run the project part as the orchestrator OS user, not as root"
   [[ "$FORCE" -eq 0 || "$UPDATE_FILES" -eq 0 ]] || die "--force and --update-files exclude each other"
   check_project_tools
+  [[ "$ADMIN_REPO" -eq 0 ]] || prepare_admin_repo
+  [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
   PROJECT="$(cd "$PROJECT" && pwd -P)"
   git -C "$PROJECT" rev-parse --git-dir >/dev/null 2>&1 || warn "$PROJECT is not a git repository yet"
   local mode=""
@@ -933,13 +1014,19 @@ project_install() {
   for dir in "${RUNTIME_DIRS[@]}"; do mkdir -p "$PROJECT/.agents/$dir"; done
   merge_settings
   update_gitignore
+  [[ "$ADMIN_REPO" -eq 0 ]] || configure_admin_profile
   init_database
+  [[ "$ADMIN_REPO" -eq 0 ]] || commit_admin_repo
   if [[ "$UPDATE_FILES" -eq 1 ]]; then
     # Parsed by install.sh --update: keep the format.
     log "changed: $CHANGED_FILES files"
     return 0
   fi
   log ""
+  if [[ "$ADMIN_REPO" -eq 1 ]]; then
+    log "Done. The orchestrator clones the code repo into $PROJECT/.agents/code on its first run."
+    log "System part (root): sudo ./install.sh --system --no-deploy --project $PROJECT"
+  fi
   log "Done. Next step: Run \`claude\`, then \`/configure-project\`"
   log "Then put your product description into .agents/product.md and run \`/plan-backlog\`"
 }

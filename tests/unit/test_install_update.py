@@ -504,3 +504,43 @@ false
     assert "the update stopped during: system part" in result.stderr
     assert "The pipeline stays paused" in result.stderr
     assert "check out the old kit commit (0123456789ab)" in result.stderr
+
+
+def test_backup_bundles_a_local_admin_hub(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is needed")
+    hub = tmp_path / "admin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(hub)], check=True)
+    checkout = tmp_path / "admin"
+    subprocess.run(["git", "clone", "-q", str(hub), str(checkout)], check=True, capture_output=True)
+    env = "GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b"
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"cd {checkout} && echo x > f && git add f && {env} git commit -qm x && git push -q origin HEAD",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    ok(f'ORCH_USER="$(id -un)"\nbackup_admin_hub "{checkout}" "{tmp_path}/hub.bundle"')
+
+    listing = subprocess.run(
+        ["git", "bundle", "list-heads", str(tmp_path / "hub.bundle")], capture_output=True, text=True, check=False
+    )
+    assert listing.returncode == 0 and "refs/heads/" in listing.stdout
+
+
+def test_backup_skips_a_project_with_a_network_remote(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is needed")
+    checkout = tmp_path / "proj"
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "remote", "add", "origin", "git@example.com:me/app.git"], check=True
+    )
+
+    ok(f'ORCH_USER="$(id -un)"\nbackup_admin_hub "{checkout}" "{tmp_path}/hub.bundle"')
+
+    assert not (tmp_path / "hub.bundle").exists()
