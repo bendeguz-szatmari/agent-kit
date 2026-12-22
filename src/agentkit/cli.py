@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
+from agentkit.adminstore import AdminStoreError
 from agentkit.approvals import approval_path
 from agentkit.backlog import (
     FILE_RE,
@@ -102,28 +103,11 @@ def human_commit_on_default(ctx: Ctx, rel_path: str, content: str, message: str)
 
 
 def human_commit_files_on_default(ctx: Ctx, files: Mapping[str, str], message: str) -> str:
-    """One commit on the default branch as the human (own identity and credentials), pushed."""
-    git = human_git(ctx)
-    git.fetch()
-    with tempfile.TemporaryDirectory(prefix="agentctl-") as tmp:
-        wt = Path(tmp) / "wt"
-        git.worktree_add_detached(wt, ctx.default_ref)
-        try:
-            for rel_path, content in files.items():
-                target = wt / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-            ident = git.out("config", "user.email", cwd=wt)
-            if ident.lower() == ctx.profile.git.agent_email.lower():
-                raise CliError("your git user.email equals the agent identity; refusing to commit as the agent")
-            git._run("add", "--", *files, cwd=wt)
-            git._run("commit", "-m", message, cwd=wt)
-            sha = git.head(wt)
-            if not ctx.dry_run:
-                git._run("push", git.remote, f"HEAD:refs/heads/{ctx.profile.default_branch}", cwd=wt)
-        finally:
-            git.worktree_remove(wt)
-    return sha
+    """One commit on the admin default branch as the human (own identity and credentials), pushed."""
+    try:
+        return ctx.admin.commit_human(files, message, agent_email=ctx.profile.git.agent_email, dry_run=ctx.dry_run)
+    except AdminStoreError as exc:
+        raise CliError(str(exc)) from exc
 
 
 # --- commands ---------------------------------------------------------------------------------------------
@@ -209,7 +193,7 @@ def cmd_retry(args: argparse.Namespace) -> int:
 
 def cmd_drop(args: argparse.Namespace) -> int:
     ctx = ctx_from(args, need_forge=False)
-    files = ctx.git.read_dir(ctx.default_ref, "backlog")
+    files = ctx.admin.git.read_dir(ctx.admin.default_ref, "backlog")
     name = next((n for n in files if n.startswith(args.id + "-")), None)
     if name is None:
         raise CliError(f"no backlog file for {args.id} on {ctx.default_ref}")
@@ -223,7 +207,7 @@ def cmd_drop(args: argparse.Namespace) -> int:
 def cmd_promote(args: argparse.Namespace) -> int:
     ctx = ctx_from(args, need_forge=False)
     human_git(ctx).fetch()
-    files = ctx.git.read_dir(ctx.default_ref, "backlog")
+    files = ctx.admin.git.read_dir(ctx.admin.default_ref, "backlog")
     try:
         tasks = parse_backlog(files)
     except BacklogError as exc:

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
+from agentkit.adminstore import InRepoStore
 from agentkit.backlog import BacklogError, Status, Task, select_candidates
 from agentkit.clock import Clock, SystemClock, iso
 from agentkit.context import Ctx
@@ -67,6 +68,7 @@ def make_ctx(
         conn,
         clock,
     )
+    admin = InRepoStore(git, runner, profile.default_branch)
     return Ctx(
         profile=profile,
         paths=paths,
@@ -76,6 +78,7 @@ def make_ctx(
         runner=runner,
         clock=clock,
         notifier=notifier,
+        admin=admin,
         transport=transport or select_transport(paths.root),
         dry_run=dry_run,
         infra_check_bin=infra_check_bin,
@@ -137,11 +140,12 @@ def resume_blocked(ctx: Ctx, tasks: dict[str, Task]) -> None:
         if not ctx.profile.workflow.auto_resume_on_backlog_edit or task is None or not row.blocked_at:
             continue
         path = f"backlog/{task.file}"
-        current = ctx.git.blob_sha(ctx.default_ref, path)
+        git, ref = ctx.admin.git, ctx.admin.default_ref
+        current = git.blob_sha(ref, path)
         commits = (
-            ctx.git.commits_touching_after_blob(ctx.default_ref, path, row.blocked_file_sha)
+            git.commits_touching_after_blob(ref, path, row.blocked_file_sha)
             if row.blocked_file_sha
-            else ctx.git.commits_touching_since(ctx.default_ref, path, row.blocked_at)
+            else git.commits_touching_since(ref, path, row.blocked_at)
         )
         if should_resume(row.blocked_file_sha, current, commits, ctx.profile.git.agent_email):
             log.info("resuming %s after a human edit of %s", row.id, path)

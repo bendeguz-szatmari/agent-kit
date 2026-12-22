@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agentkit import db
+from agentkit.adminstore import spec_path
 from agentkit.agents import AgentResult
 from agentkit.backlog import DESIGN_DIR, TASK_ID_RE, BacklogError, Status, Task, TaskType, parse_task
 from agentkit.branchpaths import (
@@ -52,10 +53,11 @@ class StepOutcome:
 
 def current_task_file(ctx: Ctx, task_id: str) -> tuple[str, str] | None:
     """(file name, content) of the task's backlog file on the default branch, the human-owned truth."""
-    name = next((n for n in ctx.git.list_dir(ctx.default_ref, "backlog") if n.startswith(f"{task_id}-")), None)
+    git, ref = ctx.admin.git, ctx.admin.default_ref
+    name = next((n for n in git.list_dir(ref, "backlog") if n.startswith(f"{task_id}-")), None)
     if name is None:
         return None
-    content = ctx.git.show_file(ctx.default_ref, f"backlog/{name}")
+    content = git.show_file(ref, f"backlog/{name}")
     return (name, content) if content is not None else None
 
 
@@ -96,7 +98,7 @@ def design_note(ctx: Ctx, file_name: str, content: str) -> str:
     except BacklogError:
         design = ()
     readme = f"{DESIGN_DIR}/README.md"
-    has_readme = bool(ctx.git.blob_sha(ctx.default_ref, readme))
+    has_readme = bool(ctx.admin.git.blob_sha(ctx.admin.default_ref, readme))
     if not design and not has_readme:
         return ""
     lines = []
@@ -202,8 +204,8 @@ def task_role(
 
 
 def branch_file(ctx: Ctx, row: db.TaskRow, name: str) -> str | None:
-    """specs/<id>/<name> on the task branch in the orchestrator's own repository."""
-    return ctx.git.show_file(f"refs/heads/{row.branch}", f"specs/{row.id}/{name}")
+    """specs/<id>/<name> of the task (on its branch in-repo)."""
+    return ctx.admin.spec(row.id, name, row.branch)
 
 
 def branch_head(ctx: Ctx, branch: str) -> str:
@@ -248,7 +250,7 @@ def candidate_prompt(candidates: list[Task], open_rows: list[db.TaskRow], ctx: C
     if open_rows:
         lines.append("\nOpen agent merge requests (prefer tasks unlikely to touch the same areas):")
         for row in open_rows:
-            story = ctx.git.show_file(f"refs/heads/{row.branch}", f"specs/{row.id}/story.md") or ""
+            story = ctx.admin.spec(row.id, "story.md", row.branch) or ""
             areas = next((line for line in story.splitlines() if line.startswith("areas:")), "areas: unknown")
             lines.append(f"- {row.id} {row.title}: {areas}")
     lines.append("\nPick exactly one, write specs/<id>/story.md, print `SELECTED: <id>` and then the STATUS line.")
@@ -271,7 +273,7 @@ def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskR
         log.info("po selected nothing workable: %s %s", result.status, result.reason)
         return None
     task = by_id[result.selected]
-    if ctx.git.show_file(f"refs/heads/{selection}", f"specs/{task.id}/story.md") is None:
+    if ctx.admin.spec(task.id, "story.md", selection) is None:
         ctx.git.delete_branch(selection)
         log.warning("po selected %s but wrote no specs/%s/story.md; not starting it", task.id, task.id)
         return None
@@ -399,10 +401,14 @@ def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db
         notify_runner_unavailable(ctx, row.id, gate)
         return row  # still gating: retried on the next run, no QA round spent
     if not gate.passed:
-        ctx.git.commit_file(
-            row.branch, f"specs/{row.id}/gate-report.md", gate.report_markdown(),
-            f"test({row.id}): gate report", ctx.identity,
-        )  # fmt: skip
+        ctx.admin.write_spec(
+            row.id,
+            row.branch,
+            "gate-report.md",
+            gate.report_markdown(),
+            f"test({row.id}): gate report",
+            ctx.identity,
+        )
         ctx.notifier.notify(
             Message(
                 "gate_failed_after_qa_pass",
@@ -438,10 +444,8 @@ def branch_changes(ctx: Ctx, branch: str) -> list[str]:
 
 def screenshot_paths(ctx: Ctx, row: db.TaskRow) -> list[str]:
     """Image files QA saved under specs/<id>/screenshots/ on the task branch."""
-    directory = f"specs/{row.id}/screenshots"
-    return [
-        f"{directory}/{n}" for n in ctx.git.list_dir(f"refs/heads/{row.branch}", directory) if is_screenshot(n)
-    ]
+    names = ctx.admin.spec_names(row.id, "screenshots", row.branch)
+    return [spec_path(row.id, f"screenshots/{n}") for n in names if is_screenshot(n)]
 
 
 def protected_problem(changed: list[str]) -> str:

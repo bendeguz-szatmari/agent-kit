@@ -40,7 +40,7 @@ def action_for(task_id: str, backlog_file: str, step: str, reason: str) -> str:
 def hand_off(ctx: Ctx, row: db.TaskRow, task: Task | None, handoff: Handoff) -> db.TaskRow:
     """Move the task to needs_human/blocked, record the backlog blob, notify and comment on the MR."""
     backlog_file = task.file if task else ""
-    file_sha = ctx.git.blob_sha(ctx.default_ref, f"backlog/{backlog_file}") if backlog_file else ""
+    file_sha = ctx.admin.git.blob_sha(ctx.admin.default_ref, f"backlog/{backlog_file}") if backlog_file else ""
     updated = db.update_task(
         ctx.conn,
         row,
