@@ -195,3 +195,10 @@ def check_update(container: str) -> None:
     for name in ("state/pipeline.db", "project-files.tar.gz", "kit.txt", "install.conf"):
         ok(container, f"runuser -u orchestrator -- test -s {backup}/{name}")
     assert ok(container, f"stat -c '%U %a' {backup}").strip() == "orchestrator 700"
+    # --no-deploy on a server that had deploy: no deploy rule any more, leftovers named, nothing deleted.
+    no_deploy = sh(container, UPDATE.format("--yes --no-deploy"), timeout=INSTALL_TIMEOUT)
+    assert no_deploy.returncode == 0, f"{no_deploy.stdout}\n{no_deploy.stderr}"
+    assert "deploy is off (--no-deploy), but these are left from an earlier install" in no_deploy.stderr
+    assert "agentkit-deploy" not in ok(container, "cat /etc/sudoers.d/agentkit")
+    assert "deploy=0" in ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    ok(container, "id deploy && test -f /etc/agentkit/deploy.yaml")
