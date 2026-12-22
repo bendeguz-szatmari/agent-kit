@@ -219,6 +219,11 @@ class HttpGitLab:
     def update_release(self, tag: str, description: str) -> None:
         self._request("PUT", f"{self._project}/releases/{quote(tag, safe='')}", json={"description": description})
 
+    def upload(self, name: str, content: bytes) -> str | None:
+        data = self._request("POST", f"{self._project}/uploads", files={"file": (name, content)})
+        markdown = data.get("markdown") if isinstance(data, dict) else None
+        return str(markdown) if markdown else None
+
 
 def _mr(data: dict[str, Any]) -> MergeRequest:
     return MergeRequest(

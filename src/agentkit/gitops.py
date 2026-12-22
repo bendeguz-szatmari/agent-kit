@@ -7,6 +7,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,6 +87,17 @@ class Git:
     def show_file(self, ref: str, path: str) -> str | None:
         result = self._run("show", f"{ref}:{path}", check=False)
         return result.stdout if result.ok else None
+
+    def show_bytes(self, ref: str, path: str) -> bytes | None:
+        """A file's exact bytes at ref (binary-safe, unlike show_file), or None when it does not exist."""
+        with tempfile.TemporaryDirectory(prefix="agentkit-blob-") as tmp:
+            archive = Path(tmp) / "blob.tar"
+            if not self._run("archive", "--format=tar", f"--output={archive}", ref, "--", path, check=False).ok:
+                return None
+            with tarfile.open(archive) as tar:
+                member = next((m for m in tar.getmembers() if m.isfile() and m.name == path), None)
+                handle = tar.extractfile(member) if member is not None else None
+                return handle.read() if handle is not None else None
 
     def blob_sha(self, ref: str, path: str) -> str:
         result = self._run("rev-parse", "--verify", "--quiet", f"{ref}:{path}", check=False)
@@ -191,6 +203,27 @@ class Git:
         sha = self._run("commit-tree", tree, "-p", parent, "-m", message, env=identity.env()).stdout.strip()
         self._run("update-ref", f"refs/heads/{branch}", sha, parent)
         return sha
+
+    def commit_tree_with(
+        self, parent: str, files: Mapping[str, str | bytes | None], message: str, identity: Identity
+    ) -> str | None:
+        """A commit of `parent` with `files` written (None: deleted), without a checkout or moving any ref.
+        None when the tree would not change."""
+        with tempfile.TemporaryDirectory(prefix="agentkit-index-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            self._run("read-tree", parent, env=env)
+            for path, content in files.items():
+                if content is None:
+                    self._run("update-index", "--force-remove", "--", path, env=env)
+                    continue
+                blob_file = Path(tmp) / "blob"
+                blob_file.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+                blob = self.out("hash-object", "-w", "--", str(blob_file))
+                self._run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+            tree = self._run("write-tree", env=env).stdout.strip()
+        if tree == self.out("rev-parse", f"{parent}^{{tree}}"):
+            return None
+        return self._run("commit-tree", tree, "-p", parent, "-m", message, env=identity.env()).stdout.strip()
 
     def push_branch(self, branch: str, force_with_lease_sha: str | None = None) -> None:
         args = ["push", self.remote, f"refs/heads/{branch}:refs/heads/{branch}"]

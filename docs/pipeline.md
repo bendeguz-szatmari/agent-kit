@@ -36,6 +36,10 @@ MR: there are no infra steps, no infra check in the gate, no releases and no dep
 tasks are refused while they are open. Milestones still group tasks in `agentctl report`. See
 [Deploy is optional](configure.md#deploy-is-optional).
 
+**With a separate admin repo** ([Admin repo mode](install.md#admin-repo-mode)) the steps are the same, but
+the spec files go to the admin repo's default branch instead of the task branch, the branch and the MR hold
+only code, and the orchestrator sets `status: done` in the admin repo once the MR is merged.
+
 **Release steps (`releases.step`)**: `release_mr_open -> awaiting_tag -> tagged -> building -> built ->
 deploying_staging -> on_staging -> awaiting_production -> deploying_production -> released`, or
 `build_failed` / `deploy_failed`. Each of those two stops automation for that release until

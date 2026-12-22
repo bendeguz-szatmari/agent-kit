@@ -20,6 +20,9 @@ MAX_REQUEST_BYTES = 1_000_000
 MAX_PROMPT_CHARS = 300_000
 MAX_OUTPUT_CHARS = 200_000
 MAX_REPORT_BYTES = 64_000
+MAX_SPEC_FILES = 200
+MAX_SPEC_FILE_BYTES = 10 * 1024 * 1024
+ADMIN_DIR = ".agentkit"
 DEFAULT_MAX_BUNDLE_BYTES = 2 * 1024**3  # largest outbox bundle O copies back (runner.yaml: max_bundle_bytes)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
@@ -138,6 +141,10 @@ class AgentCall(Base):
     identity: GitIdentity
     commit_message: Annotated[str, Field(min_length=1, max_length=500)]
     remove_paths: tuple[RelPath, ...] = ()
+    # Admin repo mode: a snapshot of the admin default branch, checked out next to the code as .agentkit/
+    # (never committed); the agent's changes under .agentkit/specs/ come back through the outbox.
+    admin_bundle: BundleName | None = None
+    admin_ref: Ref | None = None
 
 
 class StepSpec(Strict):
@@ -204,6 +211,9 @@ class AgentReply(Strict):
     reports: dict[ReportName, Annotated[str, Field(max_length=MAX_REPORT_BYTES)]] = Field(
         default_factory=dict, max_length=20
     )
+    specs_outbox: Name | None = None  # outbox dir holding the changed files, at their specs/... paths
+    specs_changed: tuple[RelPath, ...] = Field(default=(), max_length=MAX_SPEC_FILES)
+    specs_deleted: tuple[RelPath, ...] = Field(default=(), max_length=MAX_SPEC_FILES)
 
 
 class StepReply(Strict):

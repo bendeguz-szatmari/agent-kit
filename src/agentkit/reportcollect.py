@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from agentkit import db
+from agentkit.adminstore import spec_path
 from agentkit.backlog import MILESTONES_FILE, Milestone, Task, milestone_key, parse_milestones
 from agentkit.context import Ctx
 from agentkit.releaseflow import approved
@@ -42,7 +43,7 @@ class Snapshot:
 
 
 def load_milestones(ctx: Ctx) -> tuple[Milestone, ...]:
-    text = ctx.git.show_file(ctx.default_ref, f"backlog/{MILESTONES_FILE}")
+    text = ctx.admin.git.show_file(ctx.admin.default_ref, f"backlog/{MILESTONES_FILE}")
     return parse_milestones(text) if text else ()
 
 
@@ -56,10 +57,8 @@ def snapshot(ctx: Ctx) -> Snapshot:
 
 def _spec_ref(ctx: Ctx, label: str, row: db.TaskRow | None) -> str | None:
     if label == "done":
-        return ctx.default_ref
-    if row is not None and row.branch and ctx.git.ref_exists(f"refs/heads/{row.branch}"):
-        return f"refs/heads/{row.branch}"
-    return None
+        return ctx.admin.default_ref
+    return ctx.admin.spec_ref(row.branch if row is not None else None)
 
 
 def task_entry(ctx: Ctx, task: Task, row: db.TaskRow | None) -> TaskEntry:
@@ -67,7 +66,7 @@ def task_entry(ctx: Ctx, task: Task, row: db.TaskRow | None) -> TaskEntry:
     ref = _spec_ref(ctx, state.label, row) if state.label in SPEC_STATES else None
 
     def read(name: str) -> str | None:
-        return ctx.git.show_file(ref, f"specs/{task.id}/{name}") if ref else None
+        return ctx.admin.git.show_file(ref, spec_path(task.id, name)) if ref else None
 
     criteria = qa_results(parse_acceptance(read("acceptance.md")), read("qa-report.md")) if ref else ()
     return TaskEntry(

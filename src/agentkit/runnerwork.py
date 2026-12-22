@@ -26,8 +26,11 @@ from pathlib import Path
 
 from agentkit.artifactstore import ArtifactError, copy_file_nofollow, copy_tree_nofollow
 from agentkit.runnerproto import (
+    ADMIN_DIR,
     MAX_OUTPUT_CHARS,
     MAX_REPORT_BYTES,
+    MAX_SPEC_FILE_BYTES,
+    MAX_SPEC_FILES,
     REPORT_RE,
     ArtifactGlob,
     GitIdentity,
@@ -42,6 +45,8 @@ KILL_GRACE_SECONDS = 5
 DIR_MODES = {"root": 0o711, "work": 0o700, "outbox": 0o755}
 MAX_REPORTS = 20
 INCOMING_REF = "refs/agentkit/incoming"
+ADMIN_REF = "refs/agentkit/admin"
+SPECS_PREFIX = "specs/"
 SYSTEM_PATH = "/usr/bin:/bin"
 WRAPPER_GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": SYSTEM_PATH}
 WRAPPER_GIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
@@ -194,10 +199,92 @@ class Workspace:
         target.chmod(0o644)
         return name
 
+    # --- admin repo mode -----------------------------------------------------------------------------
+
+    def admin_git_dir(self, workspace: str) -> Path:
+        return self.layout.work / f"{workspace}.admin.git"
+
+    def admin_file(self, workspace: str, name: str) -> Path:
+        """Per-workspace files next to (never inside) the clone: the agents and settings for claude."""
+        return self.layout.work / f"{workspace}.{name}"
+
+    def _admin_git(self, workspace: str, clone: Path, *args: str, check: bool = True) -> Completed:
+        git_dir = self.admin_git_dir(workspace)
+        work_tree = clone / ADMIN_DIR
+        return self.git(
+            clone, "-c", "core.bare=false", f"--git-dir={git_dir}", f"--work-tree={work_tree}", *args, check=check
+        )
+
+    def materialize_admin(self, clone: Path, workspace: str, bundle: str, ref: str) -> Path:
+        """Check the admin snapshot out into <clone>/.agentkit (its git dir lives outside the clone) and keep
+        that folder out of the clone's git status."""
+        source = self.bundle_path(bundle)
+        git_dir = self.admin_git_dir(workspace)
+        remove_tree(git_dir)
+        self.git(self.layout.work, "init", "-q", "--bare", str(git_dir))
+        self.git(git_dir, "fetch", "-q", "--no-tags", str(source), f"+{ref}:{ADMIN_REF}")
+        self.git(git_dir, "symbolic-ref", "HEAD", ADMIN_REF)
+        target = clone / ADMIN_DIR
+        remove_tree(target)
+        target.mkdir(mode=0o700)
+        self._admin_git(workspace, clone, "read-tree", ADMIN_REF)
+        self._admin_git(workspace, clone, "checkout-index", "-a", "-f")
+        exclude = clone / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        entry = f"/{ADMIN_DIR}/"
+        if entry not in text.splitlines():
+            exclude.write_text(f"{text}{'' if not text or text.endswith(chr(10)) else chr(10)}{entry}\n")
+        return target
+
+    def export_specs(self, clone: Path, workspace: str) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
+        """What the agent changed under .agentkit/specs/: changed regular files are copied to the outbox dir
+        <workspace>-specs/ (at their specs/... paths); returns (outbox name, changed, deleted). Anything else
+        under .agentkit/ is ignored, as are symlinks, special files and files over the size cap."""
+        status = self._admin_git(
+            workspace, clone, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--", "specs"
+        ).output
+        name = f"{workspace}-specs"
+        outbox = self.layout.outbox / name
+        remove_tree(outbox)
+        source_root = clone / ADMIN_DIR
+        changed: list[str] = []
+        deleted: list[str] = []
+        for entry in status.split("\0"):
+            if len(entry) < 4 or len(changed) + len(deleted) >= MAX_SPEC_FILES:
+                continue
+            code, rel = entry[:2], entry[3:]
+            if not rel.startswith(SPECS_PREFIX) or ".." in Path(rel).parts:
+                continue
+            if code[1] == "D":
+                deleted.append(rel)
+                continue
+            source = source_root / rel
+            info = source.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_size > MAX_SPEC_FILE_BYTES
+                or not inside(source, source_root)
+            ):
+                continue
+            target = outbox / rel
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            copy_file_nofollow(source, target)
+            changed.append(rel)
+        if not changed:
+            remove_tree(outbox)
+        return (name if changed else None), tuple(changed), tuple(deleted)
+
+    def remove_admin(self, clone: Path) -> None:
+        remove_tree(clone / ADMIN_DIR)
+
     def cleanup(self, workspace: str) -> bool:
         clone = self.layout.clone(workspace)
         existed = clone.exists()
         remove_tree(clone)
+        remove_tree(self.admin_git_dir(workspace))
+        for name in ("agents.json", "settings.json"):
+            self.admin_file(workspace, name).unlink(missing_ok=True)
         for entry in self.layout.outbox.glob(f"{workspace}-*"):
             remove_tree(entry)
         return existed

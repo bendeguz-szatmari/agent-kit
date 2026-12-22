@@ -119,6 +119,13 @@ class Context:
     deploy_os_user: str = "deploy"
     vault_password_file: str = ""
     command_heads: frozenset[str] = field(default_factory=frozenset)
+    # Admin repo mode: agent-kit's files (specs, design, backlog, profile) are under this folder of the clone,
+    # a snapshot that is never committed; only its specs/ may be written. "" in-repo.
+    admin_prefix: str = ""
+
+    def kit(self, rel: str) -> str:
+        """An agent-kit path (specs, design, ...) relative to the clone."""
+        return f"{self.admin_prefix}/{rel}" if self.admin_prefix else rel
 
 
 @dataclass(frozen=True)
@@ -199,23 +206,23 @@ def check_write(ctx: Context, raw: str) -> Verdict:
     rel = _rel(ctx.worktree, path)
     if rel is None:
         return deny("writes must stay inside the task worktree")
-    if _under(rel, "releases/approvals"):
+    specs = ctx.kit("specs")
+    in_specs = _under(rel, specs)
+    if ctx.admin_prefix and _under(rel, ctx.admin_prefix) and not in_specs:
+        return deny(f"{ctx.admin_prefix}/ is a read-only snapshot of the admin repo; write only {specs}/")
+    if _under(rel, ctx.kit("releases/approvals")):
         return deny("releases/approvals/ is written only by the human")
-    if _under(rel, DESIGN_DIR):
+    if _under(rel, ctx.kit(DESIGN_DIR)):
         return deny(f"{DESIGN_DIR}/ is design material written only by the human; read it, don't change it")
     in_playbooks = bool(ctx.playbook_dir) and _under(rel, ctx.playbook_dir)
     if ctx.role == "infra":
-        return (
-            OK
-            if in_playbooks or _under(rel, "specs")
-            else deny(f"infra writes only {ctx.playbook_dir}/ and specs/")
-        )
+        return OK if in_playbooks or in_specs else deny(f"infra writes only {ctx.playbook_dir}/ and {specs}/")
     if in_playbooks:
         return deny(f"only the infra agent may change {ctx.playbook_dir}/")
     if ctx.role in ("po", "architect"):
-        return OK if _under(rel, "specs") else deny(f"{ctx.role} writes only under specs/")
+        return OK if in_specs else deny(f"{ctx.role} writes only under {specs}/")
     if ctx.role == "qa":
-        return OK if _under(rel, "specs") or is_test_path(rel) else deny("qa writes only tests and specs/")
+        return OK if in_specs or is_test_path(rel) else deny(f"qa writes only tests and {specs}/")
     return OK  # developer, release_manager: anywhere else in the worktree
 
 
@@ -407,8 +414,12 @@ def evaluate(ctx: Context, tool: str, tool_input: dict[str, Any]) -> Verdict:
     return OK
 
 
-def load_context(role: str, project: Path, worktree: Path) -> Context:
-    raw = yaml.safe_load((project / ".agents" / "profile.yaml").read_text(encoding="utf-8")) or {}
+def load_context(role: str, project: Path, worktree: Path, admin_prefix: str = "") -> Context:
+    admin_prefix = admin_prefix.strip("/")
+    if admin_prefix and (PurePosixPath(admin_prefix).is_absolute() or ".." in PurePosixPath(admin_prefix).parts):
+        raise ValueError(f"invalid admin dir {admin_prefix!r}")
+    profile = (project / admin_prefix if admin_prefix else project) / ".agents" / "profile.yaml"
+    raw = yaml.safe_load(profile.read_text(encoding="utf-8")) or {}
     deploy = raw.get("deploy") or {}
     commands = ((raw.get("stack") or {}).get("commands")) or {}
     heads: set[str] = set()
@@ -424,6 +435,7 @@ def load_context(role: str, project: Path, worktree: Path) -> Context:
         deploy_os_user=str(deploy.get("deploy_os_user", "deploy")),
         vault_password_file=str(deploy.get("vault_password_file", "")),
         command_heads=frozenset(h for h in heads if h and h != "TODO"),
+        admin_prefix=admin_prefix,
     )
 
 
@@ -435,7 +447,7 @@ def main() -> int:
         event = json.load(sys.stdin)
         project = Path(os.environ["AGENTKIT_PROJECT"])
         worktree = Path(os.environ.get("AGENTKIT_WORKTREE") or event.get("cwd") or str(Path.cwd()))
-        ctx = load_context(role.replace("-", "_"), project, worktree)
+        ctx = load_context(role.replace("-", "_"), project, worktree, os.environ.get("AGENTKIT_ADMIN_DIR", ""))
         verdict = evaluate(ctx, str(event.get("tool_name", "")), event.get("tool_input") or {})
     except Exception as exc:  # fail closed for agent runs
         print(f"agentkit-guard: policy error, blocking: {type(exc).__name__}: {exc}", file=sys.stderr)

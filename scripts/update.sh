@@ -281,6 +281,18 @@ backup_project_files() {
   fi
 }
 
+# Admin repo mode with a local hub (the checkout's origin is a bare repo on this machine): a bundle of all of
+# it, since nothing else holds a copy of the backlog and specs.
+backup_admin_hub() {
+  local project="$1" dest="$2" origin
+  origin="$(as_orchestrator git -C "$project" config --get remote.origin.url 2>/dev/null || true)"
+  origin="${origin#file://}"
+  [[ "$origin" == /* && -d "$origin" ]] || return 0
+  [[ "$(as_orchestrator git -C "$origin" rev-parse --is-bare-repository 2>/dev/null)" == "true" ]] || return 0
+  as_orchestrator git -C "$origin" bundle create -q "$dest" --all
+  log "backup: admin hub $origin -> $(basename "$dest")"
+}
+
 # Creates <backup root>/<project>-<UTC time>/ (orchestrator-owned, 0700) and sets BACKUP_DIR.
 #   create_backup <project> <backup root> <new kit commit>
 create_backup() {
@@ -291,6 +303,7 @@ create_backup() {
   as_orchestrator mkdir -m 0700 "$BACKUP_DIR"
   backup_state "$project/.agents/state" "$BACKUP_DIR/state"
   backup_project_files "$project" "$BACKUP_DIR/project-files.tar.gz"
+  backup_admin_hub "$project" "$BACKUP_DIR/admin-hub.bundle"
   if [[ -f "$CONFIG_DIR/install.conf" ]]; then
     as_orchestrator tee "$BACKUP_DIR/install.conf" <"$CONFIG_DIR/install.conf" >/dev/null
   fi

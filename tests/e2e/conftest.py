@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harness import HUMAN_EMAIL, HUMAN_NAME, Project, create_project
+from harness import HUMAN_EMAIL, HUMAN_NAME, Project, create_admin_project, create_project
 
 from agentkit import cli
 
@@ -51,7 +51,8 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..
     """Factory for a temp project; also routes `agentctl` (cli.main) through the project's fakes."""
 
     def factory(backlog: dict[str, str], **kwargs: Any) -> Project:
-        project = create_project(tmp_path, backlog, **kwargs)
+        admin = kwargs.pop("admin", False)
+        project = create_admin_project(tmp_path, backlog) if admin else create_project(tmp_path, backlog, **kwargs)
         real_make_ctx = cli.make_ctx
 
         def make_ctx(paths: Any, profile: Any, **kw: Any) -> Any:

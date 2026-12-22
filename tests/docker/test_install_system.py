@@ -152,6 +152,7 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     without_docker = ok(container, INSTALL.replace("--system", "--system --no-docker"), timeout=INSTALL_TIMEOUT)
     assert "rootless Docker: skipped (--no-docker)" in without_docker
     check_update(container)
+    check_admin_repo(container)
 
     ok(container, ADMIN_USER)
     as_admin = INSTALL.replace("--system", "--system --orchestrator-user admin1")
@@ -202,3 +203,32 @@ def check_update(container: str) -> None:
     assert "agentkit-deploy" not in ok(container, "cat /etc/sudoers.d/agentkit")
     assert "deploy=0" in ok(container, "cat /etc/agentkit/install.conf").splitlines()
     ok(container, "id deploy && test -f /etc/agentkit/deploy.yaml")
+
+
+ORCH = f"runuser -u orchestrator -- env PATH={SAFE_PATH} HOME=/home/orchestrator"
+
+
+def check_admin_repo(container: str) -> None:
+    """Admin repo mode: a local hub next to the checkout, the system part without deploy, the hub backed up."""
+    ok(
+        container,
+        f"{ORCH} git config --global user.name Alice && {ORCH} git config --global user.email a@example.com",
+    )
+    admin = "/home/orchestrator/projects/app-admin"
+    created = ok(
+        container, f"{ORCH} bash /opt/agent-kit/install.sh --admin-repo --code-url /srv/origin.git {admin}"
+    )
+    assert "admin repo: new local hub" in created, created
+    assert ok(container, f"{ORCH} git -C {admin}.git rev-list --count main").strip() == "1"
+    assert "code_remote_url: /srv/origin.git" in ok(container, f"cat {admin}/.agents/profile.yaml")
+
+    system = ok(
+        container,
+        f"cd /opt/agent-kit && ./install.sh --system --yes --no-docker --no-deploy --project {admin}",
+        timeout=INSTALL_TIMEOUT,
+    )
+    assert "deploy is off" in system or "no deploy rule" in system, system
+    update = ok(container, UPDATE.format("--yes"), timeout=INSTALL_TIMEOUT)
+    assert "backup: admin hub" in update, update
+    backup = ok(container, "ls -d ~orchestrator/agentkit-backups/app-admin-*").strip()
+    ok(container, f"runuser -u orchestrator -- git bundle list-heads {backup}/admin-hub.bundle")

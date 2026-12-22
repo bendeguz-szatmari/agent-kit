@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -54,6 +55,8 @@ class AgentRun:
     result: AgentResult
     rebase_in_progress: bool = False
     reports: tuple[tuple[str, str], ...] = ()
+    # Admin repo mode: the agent's spec changes (specs/... path, content; None = deleted).
+    specs: tuple[tuple[str, bytes | None], ...] = ()
 
 
 def git_identity(identity: Identity) -> GitIdentity:
@@ -83,13 +86,14 @@ class RunnerClient:
         directory.chmod(EXCHANGE_DIR_MODE)
         return directory
 
-    def bundle(self, label: str, refs: Sequence[str]) -> str:
+    def bundle(self, label: str, refs: Sequence[str], git: Git | None = None) -> str:
+        """A bundle of `refs` (from the code repository, or `git`) in the exchange dir for the runner."""
         name = f"{label}.bundle"
         if not BUNDLE_RE.match(name):
             raise RunnerError(f"invalid bundle label: {label!r}")
         path = self._exchange() / name
         path.unlink(missing_ok=True)
-        self.git.bundle_create(path, tuple(refs))
+        (git or self.git).bundle_create(path, tuple(refs))
         path.chmod(EXCHANGE_FILE_MODE)
         return name
 
@@ -170,8 +174,9 @@ class RunnerClient:
                 log.warning("runner agent %s/%s failed: %s", call.task, call.role, exc)
                 return AgentRun(AgentResult("FAIL", f"runner failed: {str(exc)[:400]}"))
             finally:
-                if call.bundle:
-                    self._drop(call.bundle)
+                for bundle in (call.bundle, call.admin_bundle):
+                    if bundle:
+                        self._drop(bundle)
         result = interpret(summarize_stream(lines), time.monotonic() - started, self.clock.now())
         if reply.timed_out:
             result = AgentResult("FAIL", f"timed out after {call.timeout_s:.0f}s", cost_usd=result.cost_usd)
@@ -180,7 +185,25 @@ class RunnerClient:
                 self.fetch(reply.bundle, f"refs/heads/{call.branch}", f"refs/heads/{call.branch}")
             except RunnerError as exc:
                 return AgentRun(AgentResult("FAIL", f"could not fetch the agent's branch: {exc}"))
-        return AgentRun(result, reply.rebase_in_progress, tuple(sorted(reply.reports.items())))
+        try:
+            specs = self._import_specs(reply)
+        except (ArtifactError, RunnerError) as exc:
+            return AgentRun(AgentResult("FAIL", f"could not import the agent's spec files: {exc}"))
+        return AgentRun(result, reply.rebase_in_progress, tuple(sorted(reply.reports.items())), specs)
+
+    def _import_specs(self, reply: AgentReply) -> tuple[tuple[str, bytes | None], ...]:
+        deleted: list[tuple[str, bytes | None]] = [(rel, None) for rel in reply.specs_deleted]
+        if reply.specs_outbox is None:
+            return tuple(deleted)
+        with tempfile.TemporaryDirectory(prefix="agentkit-specs-") as tmp:
+            dest = Path(tmp) / "specs-in"
+            self.import_dir(reply.specs_outbox, dest)
+            changed: list[tuple[str, bytes | None]] = []
+            for rel in reply.specs_changed:
+                path = dest / rel
+                if path.is_file() and not path.is_symlink():
+                    changed.append((rel, path.read_bytes()))
+        return tuple(changed + deleted)
 
     def exec(
         self,

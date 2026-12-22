@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
+from agentkit.adminstore import AdminRepoStore, AdminStore, AdminStoreError, InRepoStore
 from agentkit.backlog import BacklogError, Status, Task, select_candidates
 from agentkit.clock import Clock, SystemClock, iso
 from agentkit.context import Ctx
@@ -39,6 +40,27 @@ from agentkit.taskflow import (
 
 log = logging.getLogger("agentkit.orchestrator")
 
+GIT_CLONE_TIMEOUT = 1800
+
+
+def ensure_code_clone(
+    paths: ProjectPaths, runner: Runner, url: str, push_env: tuple[tuple[str, str], ...]
+) -> None:
+    """Admin repo mode: clone the code repository into .agents/code on first use, and keep that folder out
+    of the admin checkout's git status even without a .gitignore entry."""
+    clone = paths.code_clone
+    if (clone / ".git").is_dir():
+        return
+    log.info("cloning the code repository %s into %s", url, clone)
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    env = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **dict(push_env)}
+    runner.run(["git", "clone", "-q", "--", url, str(clone)], cwd=paths.root, env=env, timeout=GIT_CLONE_TIMEOUT)
+    exclude = paths.root / ".git" / "info" / "exclude"
+    if exclude.parent.is_dir():
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if "/.agents/code/" not in text.splitlines():
+            exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + "/.agents/code/\n")
+
 
 def make_ctx(
     paths: ProjectPaths,
@@ -57,7 +79,13 @@ def make_ctx(
     conn = db.open_db(paths.db if (not dry_run or paths.db.exists()) else Path(":memory:"))
     info = forge_info(profile)
     push_env = tuple(askpass_env(info.token_env, info.git_username).items())
-    git = Git(runner, paths.root, push_env=push_env)
+    if profile.admin_repo is not None:
+        ensure_code_clone(paths, runner, profile.admin_repo.code_remote_url, push_env)
+        git = Git(runner, paths.code_clone, push_env=push_env)
+        admin: AdminStore = AdminRepoStore(Git(runner, paths.root), runner, profile.admin_default_branch)
+    else:
+        git = Git(runner, paths.root, push_env=push_env)
+        admin = InRepoStore(git, runner, profile.default_branch)
     if forge is None:
         forge = dry_run_forge(profile) if dry_run else http_forge(profile)
     notifier = Notifier(
@@ -76,6 +104,7 @@ def make_ctx(
         runner=runner,
         clock=clock,
         notifier=notifier,
+        admin=admin,
         transport=transport or select_transport(paths.root),
         dry_run=dry_run,
         infra_check_bin=infra_check_bin,
@@ -109,6 +138,12 @@ def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
             log.warning("%s lookup failed: %s", ctx.forge_info.mr_ref(row.mr_iid), exc)
             continue
         if mr.state == "merged":
+            if task is not None:
+                try:
+                    ctx.admin.mark_done(row.id, task.file, ctx.identity)
+                except AdminStoreError as exc:  # stays in review: retried on the next run
+                    log.warning("%s merged, but status: done could not be set: %s", row.id, exc)
+                    continue
             forget_workspace(ctx, row)
             db.update_task(ctx.conn, row, ctx.now(), step="merged", worktree="")
             log.info("%s merged", row.id)
@@ -137,11 +172,12 @@ def resume_blocked(ctx: Ctx, tasks: dict[str, Task]) -> None:
         if not ctx.profile.workflow.auto_resume_on_backlog_edit or task is None or not row.blocked_at:
             continue
         path = f"backlog/{task.file}"
-        current = ctx.git.blob_sha(ctx.default_ref, path)
+        git, ref = ctx.admin.git, ctx.admin.default_ref
+        current = git.blob_sha(ref, path)
         commits = (
-            ctx.git.commits_touching_after_blob(ctx.default_ref, path, row.blocked_file_sha)
+            git.commits_touching_after_blob(ref, path, row.blocked_file_sha)
             if row.blocked_file_sha
-            else ctx.git.commits_touching_since(ctx.default_ref, path, row.blocked_at)
+            else git.commits_touching_since(ref, path, row.blocked_at)
         )
         if should_resume(row.blocked_file_sha, current, commits, ctx.profile.git.agent_email):
             log.info("resuming %s after a human edit of %s", row.id, path)
@@ -192,6 +228,8 @@ def run_once(ctx: Ctx) -> int:
         log.info("paused (%s exists)", paths.paused)
         return EXIT_OK
     ctx.git.fetch()
+    if ctx.admin.git is not ctx.git:
+        ctx.admin.git.fetch()
     decision = pm_decision(ctx)
     log.info("pm: mode=%s (%s)", decision.mode.value, decision.reason)
     if decision.mode is Mode.STOP:
@@ -203,6 +241,8 @@ def run_once(ctx: Ctx) -> int:
         return EXIT_CONFIG
     cleanup_stale_selections(ctx)
     sync_reviews(ctx, tasks)
+    if ctx.profile.admin_mode:
+        tasks = ctx.backlog()  # merged tasks were just set to done in the admin repo
     resume_blocked(ctx, tasks)
     rebase_all(ctx, decision, tasks, allow_agents=True)
     if ctx.profile.deploy_enabled:

@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentkit.adminstore import AdminStore
 from agentkit.backlog import BacklogError, Task, design_problems, infra_task_problems, parse_backlog
 from agentkit.clock import Clock, iso
 from agentkit.forge import ForgeApi, ForgeInfo, forge_info
@@ -30,6 +31,7 @@ class Ctx:
     clock: Clock
     notifier: Notifier
     transport: RunnerTransport
+    admin: AdminStore
     dry_run: bool = False
     infra_check_bin: str = "agentkit-infra-check"
 
@@ -66,11 +68,12 @@ class Ctx:
         )
 
     def backlog(self, ref: str | None = None) -> dict[str, Task]:
-        """Backlog as it is on the default branch (the human-owned source of truth), with every task's
+        """Backlog as it is on the admin default branch (the human-owned source of truth), with every task's
         design paths present on the same ref."""
-        ref = ref or self.default_ref
-        tasks = parse_backlog(self.git.read_dir(ref, "backlog"))
-        problems = design_problems(tasks, lambda path: bool(self.git.blob_sha(ref, path)))
+        git = self.admin.git
+        ref = ref or self.admin.default_ref
+        tasks = parse_backlog(git.read_dir(ref, "backlog"))
+        problems = design_problems(tasks, lambda path: bool(git.blob_sha(ref, path)))
         if not self.profile.deploy_enabled:
             problems += infra_task_problems(tasks)
         if problems:
