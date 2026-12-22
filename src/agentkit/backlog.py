@@ -175,6 +175,15 @@ def design_problems(tasks: Mapping[str, Task], exists: Callable[[str], bool]) ->
     ]
 
 
+def infra_task_problems(tasks: Mapping[str, Task]) -> list[str]:
+    """Open `type: infra` tasks when deploy is off: there is no deployment code for them to change."""
+    return [
+        f"{task.file}: type infra needs deploy (the profile has no deploy section); drop it or make it a feature"
+        for task in sorted(tasks.values(), key=lambda t: t.id)
+        if task.type is TaskType.INFRA and task.status in (Status.IDEA, Status.TODO)
+    ]
+
+
 def parse_milestones(text: str) -> tuple[Milestone, ...]:
     """Every `## <version>: <goal>` section in file order (duplicates kept; see milestone_problems).
 

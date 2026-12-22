@@ -205,12 +205,13 @@ def run_once(ctx: Ctx) -> int:
     sync_reviews(ctx, tasks)
     resume_blocked(ctx, tasks)
     rebase_all(ctx, decision, tasks, allow_agents=True)
-    try:
-        with exclusive(paths.release_lock):
-            start_releases(ctx, decision, tasks)
-            advance_all(ctx, decision)
-    except LockBusyError:
-        log.info("release lock busy; skipping release steps")
+    if ctx.profile.deploy_enabled:
+        try:
+            with exclusive(paths.release_lock):
+                start_releases(ctx, decision, tasks)
+                advance_all(ctx, decision)
+        except LockBusyError:
+            log.info("release lock busy; skipping release steps")
     continue_tasks(ctx, decision, tasks)
     if decision.mode is Mode.NORMAL:
         start_new(ctx, decision, tasks)
@@ -234,6 +235,8 @@ def dry_run_report(ctx: Ctx) -> int:
             if row.step in db.ACTIVE_TASK_STEPS
             else f"dry-run: task {row.id} at {row.step}"
         )
+    if not ctx.profile.deploy_enabled:
+        print("dry-run: deploy is off: tasks end at the merged MR, no releases")
     for rel in db.list_releases(ctx.conn):
         print(f"dry-run: release {rel.version} at {rel.step}")
     in_pipeline = [r.id for r in db.list_tasks(ctx.conn) if r.step != "merged"]

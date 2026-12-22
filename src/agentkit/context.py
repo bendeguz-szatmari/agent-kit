@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.backlog import BacklogError, Task, design_problems, parse_backlog
+from agentkit.backlog import BacklogError, Task, design_problems, infra_task_problems, parse_backlog
 from agentkit.clock import Clock, iso
 from agentkit.forge import ForgeApi, ForgeInfo, forge_info
 from agentkit.gate import Gate
@@ -71,6 +71,8 @@ class Ctx:
         ref = ref or self.default_ref
         tasks = parse_backlog(self.git.read_dir(ref, "backlog"))
         problems = design_problems(tasks, lambda path: bool(self.git.blob_sha(ref, path)))
+        if not self.profile.deploy_enabled:
+            problems += infra_task_problems(tasks)
         if problems:
             raise BacklogError(problems)
         return tasks

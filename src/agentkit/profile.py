@@ -13,7 +13,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentkit import EXIT_CONFIG, EXIT_OK
-from agentkit.backlog import BacklogError, load_backlog
+from agentkit.backlog import BacklogError, infra_task_problems, load_backlog
 from agentkit.paths import ProjectPaths, find_project_root
 
 TODO = "TODO"
@@ -316,8 +316,9 @@ class Profile(Frozen):
     git: GitSection
     stack: StackSection
     gate: GateSection
-    build: BuildSection
-    deploy: DeploySection
+    # Both or neither: without them the pipeline ends at the merged MR (no builds, releases or deploys).
+    build: BuildSection | None = None
+    deploy: DeploySection | None = None
     models: ModelsSection = ModelsSection()
     budget: BudgetSection = BudgetSection()
     workflow: WorkflowSection = WorkflowSection()
@@ -334,6 +335,14 @@ class Profile(Frozen):
         return self
 
     @model_validator(mode="after")
+    def _build_and_deploy(self) -> Profile:
+        if (self.build is None) != (self.deploy is None):
+            raise ValueError(
+                "build and deploy go together: keep both sections, or remove both to end at the merged MR"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _gate_steps(self) -> Profile:
         unknown = [s for s in self.gate.steps if s not in self.stack.commands]
         if unknown:
@@ -344,8 +353,35 @@ class Profile(Frozen):
     def default_branch(self) -> str:
         return self.project.repo_default_branch
 
+    @property
+    def deploy_enabled(self) -> bool:
+        return self.deploy is not None
+
+    @property
+    def playbook_dir(self) -> str | None:
+        """The deployment code's folder, or None when deploy is off."""
+        return self.deploy.playbook_dir if self.deploy is not None else None
+
+    def require_deploy(self) -> tuple[BuildSection, DeploySection]:
+        """The build and deploy sections; raises when deploy is off (callers that only run with deploy)."""
+        if self.build is None or self.deploy is None:
+            raise DeployDisabledError("deploy is off in the profile (no build and deploy sections)")
+        return self.build, self.deploy
+
+    @property
+    def build_section(self) -> BuildSection:
+        return self.require_deploy()[0]
+
+    @property
+    def deploy_section(self) -> DeploySection:
+        return self.require_deploy()[1]
+
     def command(self, name: str) -> str:
         return self.stack.commands[name]
+
+
+class DeployDisabledError(RuntimeError):
+    pass
 
 
 class ProfileError(Exception):
@@ -436,9 +472,12 @@ def validate_project(paths: ProjectPaths) -> tuple[Profile | None, list[str]]:
         problems.extend(f"profile: {p}" for p in exc.problems)
     problems.extend(f"domain: {p}" for p in domain_problems(paths.domain))
     try:
-        load_backlog(paths.backlog)
+        tasks = load_backlog(paths.backlog)
     except BacklogError as exc:
         problems.extend(f"backlog: {p}" for p in exc.problems)
+    else:
+        if profile is not None and not profile.deploy_enabled:
+            problems.extend(f"backlog: {p}" for p in infra_task_problems(tasks))
     return (profile if not problems else None), problems
 
 

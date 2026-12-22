@@ -91,7 +91,7 @@ def release_status(ctx: Ctx, version: str, snap: Snapshot) -> ReleaseStatus:
             needs_approval=env.approval == "human",
             approved=env.approval == "human" and approved(ctx, version, name),
         )
-        for name, env in ctx.profile.deploy.environments.items()
+        for name, env in ctx.profile.deploy_section.environments.items()
     )
     return ReleaseStatus(version, rel.step, rel.mr_url, rel.failed_reason, envs)
 
@@ -129,7 +129,7 @@ def _milestone_report(
         key=lambda t: t.id,
     )
     entries = tuple(task_entry(ctx, t, snap.rows.get(t.id)) for t in members)
-    release = release_status(ctx, key, snap) if key else None
+    release = release_status(ctx, key, snap) if key and ctx.profile.deploy_enabled else None
     return MilestoneReport(milestone, entries, release, listed or not key)
 
 

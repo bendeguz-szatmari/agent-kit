@@ -482,10 +482,13 @@ def create_project(
     max_open_mrs: int = 3,
     vault_index_envs: tuple[str, ...] = ("staging", "production"),
     forge: str = "gitlab",
+    deploy: bool = True,
 ) -> Project:
     vault_password = tmp / "vault-password"
     vault_password.write_text("dummy-vault-password\n", encoding="utf-8")
     raw = profile_dict(vault_password, max_open_mrs=max_open_mrs, forge=forge)
+    if not deploy:
+        del raw["build"], raw["deploy"]
     profile = Profile.model_validate(raw)
 
     origin = tmp / "origin.git"
@@ -498,12 +501,13 @@ def create_project(
     _write(seed / "app.txt", "base\n")
     for name, text in backlog.items():
         _write(seed / "backlog" / name, text)
-    ansible = seed / "deploy" / "ansible"
-    shutil.copytree(KIT_ROOT / "templates" / "ansible", ansible)
-    (ansible / "requirements.yml").unlink()  # the dummy playbooks need no collections (no network in tests)
-    pin_dummy_target(ansible, Path(os.environ["AGENTKIT_DUMMY_TARGET_DIR"]))
-    for env in vault_index_envs:
-        _write(ansible / "group_vars" / env / "vault.index", "# names only\nvault_db_password\n")
+    if deploy:
+        ansible = seed / "deploy" / "ansible"
+        shutil.copytree(KIT_ROOT / "templates" / "ansible", ansible)
+        (ansible / "requirements.yml").unlink()  # the dummy playbooks need no collections (no network in tests)
+        pin_dummy_target(ansible, Path(os.environ["AGENTKIT_DUMMY_TARGET_DIR"]))
+        for env in vault_index_envs:
+            _write(ansible / "group_vars" / env / "vault.index", "# names only\nvault_db_password\n")
     git("add", "-A", cwd=seed)
     git("commit", "-q", "-m", "initial", cwd=seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
     git("push", "-q", str(origin), "main", cwd=seed)

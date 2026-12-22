@@ -97,18 +97,18 @@ class Builder:
     def _build(self, sha: str, version: str, log_path: Path, outbox: str, dest: Path) -> ExecReply:
         """Build sha as the runner user and copy the declared artifacts (no symlinks) into dest."""
         steps = [
-            StepSpec(name=BUILD_STEP, command=self.profile.build.command.replace("{version}", version)),
+            StepSpec(name=BUILD_STEP, command=self.profile.build_section.command.replace("{version}", version)),
             *probe_steps(self.profile),
         ]
-        artifacts = [ArtifactGlob(path=a.path, name=a.name) for a in self.profile.build.artifacts]
+        artifacts = [ArtifactGlob(path=a.path, name=a.name) for a in self.profile.build_section.artifacts]
         try:
             reply = self.client.exec(
                 "build",
                 sha,
                 steps,
-                self.profile.build.timeout_minutes * 60,
+                self.profile.build_section.timeout_minutes * 60,
                 log_path,
-                env={**self.profile.build.env, "AGENTKIT_VERSION": version},
+                env={**self.profile.build_section.env, "AGENTKIT_VERSION": version},
                 artifacts=artifacts,
                 outbox_name=outbox,
             )
@@ -169,7 +169,7 @@ class Builder:
     def protected_versions(self) -> set[str]:
         """Versions currently deployed anywhere plus each environment's rollback target."""
         protected: set[str] = set()
-        for env in self.profile.deploy.environments:
+        for env in self.profile.deploy_section.environments:
             successes = [d.version for d in db.deployments(self.conn, env) if d.result == "success"]
             distinct = list(dict.fromkeys(reversed(successes)))
             protected.update(distinct[:2])
@@ -183,7 +183,7 @@ class Builder:
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        keep = {p.name for p in versions[: self.profile.build.keep_last]} | self.protected_versions()
+        keep = {p.name for p in versions[: self.profile.build_section.keep_last]} | self.protected_versions()
         removed: list[str] = []
         for path in versions:
             if path.name not in keep:

@@ -115,7 +115,7 @@ class Context:
     role: str
     worktree: Path
     project: Path
-    playbook_dir: str = "deploy/ansible"
+    playbook_dir: str = "deploy/ansible"  # "" when deploy is off
     deploy_os_user: str = "deploy"
     vault_password_file: str = ""
     command_heads: frozenset[str] = field(default_factory=frozenset)
@@ -203,7 +203,7 @@ def check_write(ctx: Context, raw: str) -> Verdict:
         return deny("releases/approvals/ is written only by the human")
     if _under(rel, DESIGN_DIR):
         return deny(f"{DESIGN_DIR}/ is design material written only by the human; read it, don't change it")
-    in_playbooks = _under(rel, ctx.playbook_dir)
+    in_playbooks = bool(ctx.playbook_dir) and _under(rel, ctx.playbook_dir)
     if ctx.role == "infra":
         return (
             OK
@@ -335,6 +335,7 @@ def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912
         return _check_git(tokens)
     if (
         ctx.role != "infra"
+        and ctx.playbook_dir
         and any(ctx.playbook_dir in t for t in tokens[1:])
         and name not in ("cat", "ls", "grep", "rg", "head", "tail", "find", "diff", "wc")
     ):
@@ -419,7 +420,7 @@ def load_context(role: str, project: Path, worktree: Path) -> Context:
         role=role,
         worktree=worktree.resolve(),
         project=project.resolve(),
-        playbook_dir=str(deploy.get("playbook_dir", "deploy/ansible")).strip("/"),
+        playbook_dir=str(deploy.get("playbook_dir", "deploy/ansible")).strip("/") if raw.get("deploy") else "",
         deploy_os_user=str(deploy.get("deploy_os_user", "deploy")),
         vault_password_file=str(deploy.get("vault_password_file", "")),
         command_heads=frozenset(h for h in heads if h and h != "TODO"),

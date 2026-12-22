@@ -122,9 +122,12 @@ class Deployer:
         if text is None:
             raise DeployError(f"{PROFILE_PATH} not found at {ref}", EXIT_CONFIG)
         try:
-            return parse_profile(yaml.safe_load(text))
+            profile = parse_profile(yaml.safe_load(text))
         except ProfileError as exc:
             raise DeployError(f"profile at {ref} is invalid: {exc}", EXIT_CONFIG) from exc
+        if not profile.deploy_enabled:
+            raise DeployError(f"deploy is off in the profile at {ref} (no build and deploy sections)", EXIT_CONFIG)
+        return profile
 
     def default_ref(self) -> str:
         head = self.git.head_branch() or FALLBACK_BRANCH
@@ -188,13 +191,13 @@ class Deployer:
     # --- checks ---------------------------------------------------------------------------------------
 
     def validate_env(self, profile: Profile, environment: str) -> None:
-        if not ENV_RE.match(environment) or environment not in profile.deploy.environments:
+        if not ENV_RE.match(environment) or environment not in profile.deploy_section.environments:
             raise DeployError(f"unknown environment: {environment}", EXIT_CONFIG)
 
     def require_not_older(self, profile: Profile, environment: str, version: str) -> None:
         """`run` on a human-approved environment never goes back to an older version (replay of an old
         approval); `rollback` is the only way back."""
-        if profile.deploy.environments[environment].approval != "human":
+        if profile.deploy_section.environments[environment].approval != "human":
             return
         current = self.current_version(environment)
         if current is None:
@@ -226,7 +229,7 @@ class Deployer:
         return staged
 
     def _stage(self, profile: Profile, environment: str, version: str, store: ArtifactStore) -> StagedArtifact:
-        if profile.deploy.environments[environment].approval != "auto":
+        if profile.deploy_section.environments[environment].approval != "auto":
             raise DeployError(
                 f"{environment} deploys only the artifact copy staged by an earlier successful deploy to an "
                 f"auto-approved environment; {version} has none"
@@ -266,7 +269,7 @@ class Deployer:
         return str(row[0])
 
     def require_approval(self, profile: Profile, environment: str, version: str) -> None:
-        environments = profile.deploy.environments
+        environments = profile.deploy_section.environments
         if environments[environment].approval != "human":
             return
         ref = self.default_ref()
@@ -297,7 +300,7 @@ class Deployer:
         the human's path), which also adds --diff to check mode."""
         tree = Path(tempfile.mkdtemp(prefix="tree-", dir=self.workdir))
         try:
-            playbook_root = self.git.export_dir(ref, profile.deploy.playbook_dir, tree)
+            playbook_root = self.git.export_dir(ref, profile.deploy_section.playbook_dir, tree)
             self._overlay_vaults(profile, playbook_root)
             env = self._ansible_env(playbook_root, tree, environment)
             argv = ansible_argv(profile, playbook_root, playbook, environment, extra, check, diff=full_output)
@@ -341,9 +344,9 @@ class Deployer:
     def _overlay_vaults(self, profile: Profile, playbook_root: Path) -> None:
         """Playbooks come from the tag, but encrypted vault files (human-written environment state) come
         from the default branch, so secrets set after tagging reach the deploy."""
-        base = profile.deploy.playbook_dir.strip("/")
+        base = profile.deploy_section.playbook_dir.strip("/")
         ref = self.default_ref()
-        for env in profile.deploy.environments:
+        for env in profile.deploy_section.environments:
             for name in ("vault.yml", "vault.index"):
                 content = self.git.show_file(ref, f"{base}/group_vars/{env}/{name}")
                 if content is None:
@@ -381,7 +384,7 @@ class Deployer:
             self.require_not_older(profile, environment, version)
         staged = self.staged_artifact(profile, environment, version)
         extra = {"app_version": version, "artifact_dir": str(staged.path.resolve())}
-        playbook = profile.deploy.playbooks.deploy
+        playbook = profile.deploy_section.playbooks.deploy
         if check or self.dry_run:
             ok = self.ansible(profile, sha, playbook, environment, extra, check)
         else:
@@ -405,7 +408,7 @@ class Deployer:
     def smoke(self, environment: str) -> int:
         profile = self.profile_at(self.default_ref())
         self.validate_env(profile, environment)
-        check = profile.deploy.environments[environment].smoke_check
+        check = profile.deploy_section.environments[environment].smoke_check
         ok = run_smoke(self.runner, check, self.dry_run)
         print(f"smoke {environment}: {'OK' if ok else 'FAILED'} ({check})")
         return EXIT_OK if ok else EXIT_FAILURE
@@ -426,7 +429,7 @@ class Deployer:
         self.require_approval(profile, environment, previous)
         staged = self.staged_artifact(profile, environment, previous)
         extra = {"app_version": previous, "artifact_dir": str(staged.path.resolve())}
-        playbook = profile.deploy.playbooks.rollback
+        playbook = profile.deploy_section.playbooks.rollback
         if self.dry_run:
             ok = self.ansible(profile, sha, playbook, environment, extra, check=False)
         else:
@@ -446,7 +449,7 @@ class Deployer:
         profile = self.profile_at(sha)
         self.validate_env(profile, environment)
         ok = self.ansible(
-            profile, sha, profile.deploy.playbooks.provision, environment, {}, check, full_output=True
+            profile, sha, profile.deploy_section.playbooks.provision, environment, {}, check, full_output=True
         )
         return EXIT_OK if ok else EXIT_FAILURE
 
@@ -475,10 +478,10 @@ def ansible_argv(
     argv = [
         "ansible-playbook",
         "-i",
-        str(playbook_root / profile.deploy.environments[environment].inventory),
+        str(playbook_root / profile.deploy_section.environments[environment].inventory),
         str(playbook_root / playbook),
         "--vault-password-file",
-        profile.deploy.vault_password_file,
+        profile.deploy_section.vault_password_file,
     ]
     for key, value in extra.items():
         argv += ["--extra-vars", f"{key}={value}"]
