@@ -232,7 +232,7 @@ cd /opt/src/agent-kit
 | `templates/` (without `ansible/`) | `.agents/kit/templates/` (spec templates the agents read) |
 | `templates/ansible/` | `.agents/kit/ansible/` (reference roles for the infra agent) |
 | — | `specs/`, `.agents/{logs,state,work,reports,artifacts}/` |
-| — | `.gitignore` gets `.agents/logs/ .agents/state/ .agents/work/ .agents/reports/ .agents/artifacts/ .agents/deploy-results/ .agents/exchange/ .agents/runner/` (the last two are used only without `runner.yaml`) |
+| — | `.gitignore` gets `.agents/logs/ .agents/state/ .agents/work/ .agents/reports/ .agents/artifacts/ .agents/deploy-results/ .agents/exchange/ .agents/runner/ .agents/code/` (`exchange/` and `runner/` are used only without `runner.yaml`, `code/` only in [admin repo mode](#admin-repo-mode)) |
 | — | `agentctl db init` (SQLite schema) |
 
 Existing files are never overwritten unless you pass `--force` (everything) or `--update-files` (only the
@@ -240,6 +240,52 @@ kit's own files, see [Updating](#updating)), and re-running the script changes n
 `.agents/kit/`, `backlog/`, `design/` and `specs/`. The agents read `.agents/kit/` from their clones, so it must be in git.
 
 Next step: **run `claude`, then `/configure-project`.**
+
+## Admin repo mode
+
+By default agent-kit's files (the kit, the profile, the backlog, design material and every task's spec files)
+live in the project's own repository. In admin repo mode they live in a separate **admin repo**, and the
+project's repository (the **code repo**) only ever gets code: the agents' branches and MRs hold nothing of
+agent-kit. Use it when the code repo is shared with people who don't use agent-kit, or when you don't want
+its history to carry the backlog. Deploy is off in this mode for now.
+
+```bash
+cd /opt/src/agent-kit
+./install.sh --admin-repo --code-url git@gitlab.com:me/app.git ~/projects/app-admin    # as the orchestrator
+sudo ./install.sh --system --yes --no-deploy --project /home/orchestrator/projects/app-admin
+```
+
+| Path | What it is |
+|---|---|
+| `~/projects/app-admin.git` | the **hub**: a bare repo on this machine, the shared copy of the admin repo (with `--admin-url <git URL>` an existing remote takes its place) |
+| `~/projects/app-admin/` | the orchestrator's checkout of the hub: the project root (`agentctl --project`, cron) |
+| `~/projects/app-admin/.agents/code/` | the orchestrator's clone of the code repo (gitignored), cloned on its first run; branches, the gate and MRs work on it |
+
+The profile names the code repo; `forge:` describes the code repo too (MRs, statuses, the token):
+
+```yaml
+admin_repo:
+  code_remote_url: git@gitlab.com:me/app.git
+  default_branch: main      # the admin repo's; project.repo_default_branch is the code repo's
+```
+
+**How it works.** Every agent works in a clone of the code repo, with a read-only snapshot of the admin repo
+next to the code as `.agentkit/` (never committed; git ignores it there). The kit's agents and settings come
+from that snapshot, and the code repo's own `CLAUDE.md` and `.claude/settings.json` still apply. What an
+agent writes under `.agentkit/specs/<task>/` is committed to the admin repo by the orchestrator, straight to
+its default branch. When an MR is merged, the orchestrator sets the task's `status: done` in the admin repo.
+The MR names the backlog file and the design material by their admin repo paths; QA's screenshots are
+uploaded to it on GitLab and named on GitHub.
+
+**Editing the backlog.** Clone the hub (`git clone ~orchestrator/projects/app-admin.git`, or the remote), edit,
+commit and push, exactly as you would in the code repo; or use `agentctl new/promote/drop` as the
+orchestrator. Run `/configure-project` and `/plan-backlog` in a clone of the hub (they read the code from
+`.agents/code/`, or from a checkout you point them to).
+
+**A local hub can be lost.** With no remote, the hub on this machine is the only copy of the backlog and the
+specs. `install.sh --update` puts a bundle of it into its backup (`admin-hub.bundle`); for more, push it to a
+remote of your own (`git -C ~/projects/app-admin remote set-url origin <url>` after pushing the hub there), or
+back it up with the server.
 
 ## Updating
 
@@ -259,7 +305,7 @@ the commits since the last install, and asks for confirmation (`--yes` skips it)
 | Step | What happens |
 |---|---|
 | pause | `.agents/state/paused` is created (by the orchestrator user), and the update waits for a running orchestrator, build or deploy to finish: up to 30 minutes, `--wait 2h` for longer. It holds the pipeline's locks until it ends |
-| backup | `~<orchestrator>/agentkit-backups/<project>-<UTC time>/` (orchestrator-owned, 0700): `state/` (the database copied with SQLite's backup API), `project-files.tar.gz` (`.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.agents/kit`), the old `install.conf` and `kit.txt` with the old and new kit commits. Old backups are not removed: delete them yourself |
+| backup | `~<orchestrator>/agentkit-backups/<project>-<UTC time>/` (orchestrator-owned, 0700): `state/` (the database copied with SQLite's backup API), `project-files.tar.gz` (`.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.agents/kit`), in [admin repo mode](#admin-repo-mode) with a local hub `admin-hub.bundle` (all of it), the old `install.conf` and `kit.txt` with the old and new kit commits. Old backups are not removed: delete them yourself |
 | system part | `install.sh --system` with the saved options (see below) |
 | project files | `install.sh --update-files <project>` as the orchestrator user: the kit's own files (agents, skills, `.agents/kit/`) are replaced, missing files are added, `settings.json` is merged keeping your values. Your profile, domain, product, backlog and design notes are never touched. Files the kit no longer ships are reported, not deleted. Nothing is committed |
 | validate | `agentkit-validate`; if the profile template changed, a hint to compare your profile with it |

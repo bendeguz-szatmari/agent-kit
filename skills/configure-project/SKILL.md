@@ -71,6 +71,8 @@ Go through these groups, one at a time:
    e.g. "no new dependencies without architect approval").
 5. **Gate:** `gate.steps` (names from `stack.commands`, in order; default `[lint, test_unit, test_e2e]`),
    `gate.timeout_minutes`.
+   *Admin repo mode* (the profile has `admin_repo:`): the code is in `.agents/code/` (the orchestrator's clone)
+   or wherever the human points you; read it there. Skip groups 6 and 7 and Step 3a: deploy is off.
 6. **Release build:** `build.command` (use `{version}` where the version should be injected), `build.env`,
    `build.artifacts` (path globs + stable names). Propose what fits the stack, for example:
    - Spring Boot with Gradle: `./gradlew clean bootJar -Pversion={version}` -> `build/libs/*.jar` as `app.jar`;

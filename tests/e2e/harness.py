@@ -262,6 +262,12 @@ class StubAgents:
         if git("status", "--porcelain", cwd=request.cwd):
             git("commit", "-q", "-m", message, cwd=request.cwd, env=env)
 
+    @staticmethod
+    def _kit(request: AgentRequest) -> Path:
+        """Where agent-kit's files are: the clone in-repo, its .agentkit/ snapshot in admin repo mode."""
+        admin = dict(request.env).get("AGENTKIT_ADMIN_DIR", "")
+        return request.cwd / admin if admin else request.cwd
+
     def _po(self, request: AgentRequest) -> AgentResult:
         match = CANDIDATE_RE.search(request.prompt)
         if match is None:
@@ -269,13 +275,13 @@ class StubAgents:
         task_id = match.group(1)
         spec_dir = request.task if (self.po.popleft() if self.po else "ok") == "wrong_path" else task_id
         _write(
-            request.cwd / "specs" / spec_dir / "story.md",
+            self._kit(request) / "specs" / spec_dir / "story.md",
             f"# Story {task_id}\n\nareas: core\n\nselection run {len(self.calls)}\n",
         )
         return AgentResult("DONE", "story written", selected=task_id)
 
     def _architect(self, request: AgentRequest) -> AgentResult:
-        spec = request.cwd / "specs" / request.task
+        spec = self._kit(request) / "specs" / request.task
         mode = self.architect.popleft() if self.architect else "ok"
         if mode == "blocked":
             _write(spec / "open-questions.md", "# Open questions\n\n1. Which colour should the button be?\n")
@@ -333,12 +339,12 @@ class StubAgents:
     def _qa(self, request: AgentRequest) -> AgentResult:
         verdict = self.qa.popleft() if self.qa else "PASS"
         _write(
-            request.cwd / "specs" / request.task / "qa-report.md",
+            self._kit(request) / "specs" / request.task / "qa-report.md",
             f"{verdict}\n# QA report\n\n## Results per criterion\n| Criterion | Result | Test(s) | Evidence |\n"
             f"|---|---|---|---|\n| AC-1 | {verdict.lower()} | e2e | stub |\n",
         )
         if "Design material for this task" in request.prompt:
-            _write(request.cwd / "specs" / request.task / "screenshots" / "AC-1-form.png", "fake png\n")
+            _write(self._kit(request) / "specs" / request.task / "screenshots" / "AC-1-form.png", "fake png\n")
         return AgentResult("DONE", f"qa {verdict}")
 
     def _release_manager(self, request: AgentRequest) -> AgentResult:
@@ -399,6 +405,7 @@ class Project:
     agents: StubAgents = field(default_factory=StubAgents)
     channel: RecordingChannel = field(default_factory=RecordingChannel)
     runner: SubprocessRunner = field(default_factory=SubprocessRunner)
+    admin_hub: Path | None = None  # admin repo mode: the hub the project root (the admin checkout) clones
 
     @property
     def paths(self) -> ProjectPaths:
@@ -470,6 +477,10 @@ class Project:
     def read_main(self, rel: str) -> str:
         return git("show", f"main:{rel}", cwd=self.origin)
 
+    def read_admin(self, rel: str) -> str | None:
+        assert self.admin_hub is not None
+        return git("show", f"main:{rel}", cwd=self.admin_hub, check=False) or None
+
     def merge_into_main(self, branch: str) -> str:
         """Simulate the human merging an MR in GitLab: a merge commit on main in origin."""
         git("fetch", "-q", "origin", cwd=self.human)
@@ -530,3 +541,45 @@ def create_project(
 
 def agentctl(project: Project, *args: str) -> int:
     return cli.main(["--project", str(project.root), *args])
+
+
+def create_admin_project(tmp: Path, backlog: dict[str, str]) -> Project:
+    """Admin repo mode: the code repo (origin.git) holds only code; the admin hub (admin.git) holds the
+    profile, domain and backlog, and the project root is the orchestrator's checkout of it."""
+    raw = profile_dict(tmp / "unused-vault-password")
+    del raw["build"], raw["deploy"]
+    origin = tmp / "origin.git"
+    raw["admin_repo"] = {"code_remote_url": str(origin), "default_branch": "main"}
+    profile = Profile.model_validate(raw)
+
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp)
+    code_seed = tmp / "code-seed"
+    git("init", "-q", "-b", "main", str(code_seed), cwd=tmp)
+    _write(code_seed / "app.txt", "base\n")
+    _write(code_seed / "CLAUDE.md", "# Conventions\n\nKeep app.txt to one line.\n")
+    git("add", "-A", cwd=code_seed)
+    git("commit", "-q", "-m", "initial code", cwd=code_seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
+    git("push", "-q", str(origin), "main", cwd=code_seed)
+
+    hub = tmp / "admin.git"
+    git("init", "-q", "--bare", "-b", "main", str(hub), cwd=tmp)
+    admin_seed = tmp / "admin-seed"
+    git("init", "-q", "-b", "main", str(admin_seed), cwd=tmp)
+    _write(admin_seed / ".agents" / "profile.yaml", yaml.safe_dump(raw, sort_keys=False))
+    _write(admin_seed / ".agents" / "domain.md", DOMAIN)
+    _write(admin_seed / ".gitignore", GITIGNORE + ".agents/code/\n")
+    for name, text in backlog.items():
+        _write(admin_seed / "backlog" / name, text)
+    git("add", "-A", cwd=admin_seed)
+    git("commit", "-q", "-m", "admin repo", cwd=admin_seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
+    git("push", "-q", str(hub), "main", cwd=admin_seed)
+
+    root = tmp / "project"
+    git("clone", "-q", str(hub), str(root), cwd=tmp)
+    human = tmp / "human"
+    git("clone", "-q", str(origin), str(human), cwd=tmp)
+    project = Project(tmp=tmp, root=root, origin=origin, human=human, profile=profile, admin_hub=hub)
+    project.paths.ensure_runtime_dirs()
+    validated, problems = validate_project(project.paths)
+    assert validated is not None, problems
+    return project

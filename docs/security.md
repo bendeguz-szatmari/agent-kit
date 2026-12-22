@@ -168,6 +168,13 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 - **LocalRunnerTransport means no isolation.** Without `/etc/agentkit/runner.yaml` everything runs as the
   orchestrator's own user (dev and tests only; a warning is logged once per run). Children still get a
   from-scratch environment, but an agent can read the token from the orchestrator's process or env file.
+- **Admin repo mode** gives the runner a snapshot of the admin repo's default branch for every agent run
+  (the profile, backlog, design material and specs: what it saw in the code repo before). Only files the
+  agent wrote under `.agentkit/specs/<task>/` come back, checked by the orchestrator (regular files, size
+  limits, the run's own task folder) before it commits them to the admin repo as the agent. The kit's agents
+  and settings come from the admin repo's default branch, copied outside the clone for the run. The guard
+  hook is not a sandbox here either: protect the admin repo's default branch like the code repo's, and keep
+  the hub where only the orchestrator and you can write.
 - **Without deploy** (`--no-deploy`) there is no deploy user and no deploy sudo rule, so the runner has
   no way to start anything as another user; the rest of this model is unchanged.
 - **The deploy user reads the whole project** via its ACL (as before), and the orchestrator keeps the

@@ -241,6 +241,8 @@ def run_once(ctx: Ctx) -> int:
         return EXIT_CONFIG
     cleanup_stale_selections(ctx)
     sync_reviews(ctx, tasks)
+    if ctx.profile.admin_mode:
+        tasks = ctx.backlog()  # merged tasks were just set to done in the admin repo
     resume_blocked(ctx, tasks)
     rebase_all(ctx, decision, tasks, allow_agents=True)
     if ctx.profile.deploy_enabled:
