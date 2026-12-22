@@ -130,7 +130,7 @@ def open_release(ctx: Ctx, decision: Decision, milestone: str, version: str, tas
         return
     ctx.git.push_branch(branch)
     ctx.forge.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate.summary), ref=branch)
-    notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/release-notes.md")
+    notes = ctx.admin.spec(workspace, "release-notes.md", branch)
     description = release_mr_description(
         notes, version, task_ids, build_config_paths(ctx, changed), _checklist_markdown(ctx, milestone)
     )
@@ -348,12 +348,13 @@ def on_deploying_staging(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.Releas
 
 def approved(ctx: Ctx, version: str, environment: str) -> bool:
     path = approval_path(version, environment)
-    exists = ctx.git.show_file(ctx.default_ref, path) is not None
+    git, ref = ctx.admin.git, ctx.admin.default_ref  # the admin repo in admin repo mode
+    exists = git.show_file(ref, path) is not None
     return check_approval(
         exists,
-        ctx.git.path_identities(ctx.default_ref, path),
+        git.path_identities(ref, path),
         ctx.profile.git.agent_email,
-        ctx.git.first_parent_shas(ctx.default_ref),
+        git.first_parent_shas(ref),
     ).approved
 
 

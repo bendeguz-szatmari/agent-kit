@@ -22,7 +22,8 @@ from agentkit.procs import CommandError, Runner
 log = logging.getLogger(__name__)
 
 SPECS_DIR = "specs"
-SPEC_FILE_RE = re.compile(r"^specs/(T-\d{4,})/([^/].*)$")
+# specs/<folder>/<file>: a task ID, or a run's own folder (release-1.2.0, infra-bootstrap, ...).
+SPEC_FILE_RE = re.compile(r"^specs/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([^/].*)$")
 PUSH_ATTEMPTS = 3
 
 

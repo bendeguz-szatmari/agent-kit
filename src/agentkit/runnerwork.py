@@ -304,7 +304,7 @@ def remove_paths(clone: Path, paths: Sequence[str]) -> None:
             target.unlink()
 
 
-def collect_reports(clone: Path) -> dict[str, str]:
+def collect_reports(clone: Path) -> dict[str, str]:  # clone: or its .agentkit/ in admin repo mode
     """Small regular `.agents/reports/*.md` files written by the agent (the deployer's report), removed
     after reading so a later run does not resend them."""
     directory = clone / ".agents" / "reports"

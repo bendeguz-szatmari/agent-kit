@@ -8,7 +8,6 @@ in its own repository, fed back from bundles, and reads spec files from it with 
 from __future__ import annotations
 
 import logging
-import shlex
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -25,7 +24,7 @@ from agentkit.branchpaths import (
 from agentkit.clock import iso
 from agentkit.context import Ctx
 from agentkit.forge import ForgeError, forge_info
-from agentkit.gate import GateResult, status_text
+from agentkit.gate import GateResult, infra_check_command, status_text
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, task_mr_description
 from agentkit.notify import Message
@@ -378,8 +377,7 @@ def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) ->
 
 def infra_check(ctx: Ctx, branch: str, workspace: str) -> tuple[bool, str]:
     """agentkit-infra-check on the branch head, run as the runner user in a fresh checkout."""
-    _, deploy = ctx.profile.require_deploy()
-    command = f"{shlex.quote(ctx.infra_check_bin)} --dir {shlex.quote(deploy.playbook_dir)}"
+    command = infra_check_command(ctx.infra_check_bin, ctx.profile)
     sha = branch_head(ctx, branch)
     log_path = ctx.paths.logs / f"infra-check-{workspace}-{sha[:12]}.log"
     try:

@@ -18,6 +18,16 @@ from agentkit.runnerclient import RunnerClient, RunnerError
 from agentkit.runnerproto import StepReply, StepSpec
 
 INFRA_STEP = "infra_check"
+
+
+def infra_check_command(binary: str, profile: Profile) -> str:
+    """agentkit-infra-check with the playbook dir and download allowlist from the orchestrator's profile (the
+    checkout has no profile in admin repo mode, and one from the branch is the agent's)."""
+    _, deploy = profile.require_deploy()
+    hosts = "".join(f" --allow-host {shlex.quote(host)}" for host in deploy.download_allowlist)
+    return f"{shlex.quote(binary)} --dir {shlex.quote(deploy.playbook_dir)}{hosts}"
+
+
 RUNNER_STEP = "runner"  # pseudo step: the runner could not run the steps at all (not a code failure)
 FAILED_TEST_PATTERNS = (
     re.compile(r"^FAILED\s+(\S+::\S+)", re.MULTILINE),  # pytest
@@ -154,8 +164,7 @@ class Gate:
 
     def command_for(self, step: str) -> str:
         if step == INFRA_STEP:
-            _, deploy = self.profile.require_deploy()
-            return f"{shlex.quote(self.infra_check_bin)} --dir {shlex.quote(deploy.playbook_dir)}"
+            return infra_check_command(self.infra_check_bin, self.profile)
         return self.profile.command(step)
 
     def _run_steps(self, sha: str, log_path: Path) -> tuple[StepResult, ...]:
