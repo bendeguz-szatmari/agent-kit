@@ -43,11 +43,11 @@ def builder(ctx: Ctx) -> Builder:
 
 
 def auto_envs(ctx: Ctx) -> list[str]:
-    return [n for n, e in ctx.profile.deploy.environments.items() if e.approval == "auto"]
+    return [n for n, e in ctx.profile.deploy_section.environments.items() if e.approval == "auto"]
 
 
 def human_envs(ctx: Ctx) -> list[str]:
-    return [n for n, e in ctx.profile.deploy.environments.items() if e.approval == "human"]
+    return [n for n, e in ctx.profile.deploy_section.environments.items() if e.approval == "human"]
 
 
 def ingest_deploy_results(ctx: Ctx) -> None:
@@ -260,7 +260,7 @@ def preflight_problems(ctx: Ctx, rel: db.ReleaseRow, environment: str) -> list[s
 
 def deploy_command_prefix(ctx: Ctx) -> str:
     """The only command form the deployer may run (the guard enforces the same prefix)."""
-    return f"sudo -n -u {ctx.profile.deploy.deploy_os_user} {load_layout().deploy_bin}"
+    return f"sudo -n -u {ctx.profile.deploy_section.deploy_os_user} {load_layout().deploy_bin}"
 
 
 def _deploy(ctx: Ctx, d: Decision, rel: db.ReleaseRow, environment: str) -> bool:

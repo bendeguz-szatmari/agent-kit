@@ -104,8 +104,10 @@ class Gate:
 
     def steps_for(self, sha: str) -> list[str]:
         steps = list(self.profile.gate.steps)
+        if self.profile.playbook_dir is None:
+            return steps
         default = self.git.remote_ref(self.profile.default_branch)
-        playbook_dir = self.profile.deploy.playbook_dir.strip("/") + "/"
+        playbook_dir = self.profile.playbook_dir.strip("/") + "/"
         try:
             changed = self.git.changed_paths(default, sha) if self.git.ref_exists(default) else []
         except Exception:
@@ -152,7 +154,8 @@ class Gate:
 
     def command_for(self, step: str) -> str:
         if step == INFRA_STEP:
-            return f"{shlex.quote(self.infra_check_bin)} --dir {shlex.quote(self.profile.deploy.playbook_dir)}"
+            _, deploy = self.profile.require_deploy()
+            return f"{shlex.quote(self.infra_check_bin)} --dir {shlex.quote(deploy.playbook_dir)}"
         return self.profile.command(step)
 
     def _run_steps(self, sha: str, log_path: Path) -> tuple[StepResult, ...]:

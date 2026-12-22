@@ -55,7 +55,7 @@ def missing_secrets(
     """Secrets required by the schema at `ref` (the release tag) that are absent from the vault index at
     `values_ref` (default: same ref). Vault values are environment state, so releases check them on the
     default branch: `agentctl secrets set` after tagging unblocks a held release."""
-    base = profile.deploy.playbook_dir.strip("/")
+    base = profile.deploy_section.playbook_dir.strip("/")
     specs = parse_schema(git.show_file(ref, f"{base}/secrets.schema.yml"))
     index_ref = values_ref or ref
     present = parse_index(git.show_file(index_ref, f"{base}/group_vars/{environment}/{INDEX_NAME}"))
@@ -64,14 +64,14 @@ def missing_secrets(
 
 def provision_fingerprint(git: Git, profile: Profile, ref: str) -> str:
     """Hash of everything provisioning depends on (provision playbook, roles, inventories, group_vars)."""
-    base = profile.deploy.playbook_dir.strip("/")
-    parts = [f"{base}/{profile.deploy.playbooks.provision}", f"{base}/roles", f"{base}/inventories"]
+    base = profile.deploy_section.playbook_dir.strip("/")
+    parts = [f"{base}/{profile.deploy_section.playbooks.provision}", f"{base}/roles", f"{base}/inventories"]
     listing = git.out("ls-tree", "-r", ref, "--", *parts)
     return hashlib.sha256(listing.encode()).hexdigest()
 
 
 def _as_deploy_user(profile: Profile, argv: list[str]) -> list[str]:
-    user = profile.deploy.deploy_os_user
+    user = profile.deploy_section.deploy_os_user
     if pwd.getpwuid(os.getuid()).pw_name == user:
         return argv
     return ["sudo", "-u", user, *argv]
@@ -84,7 +84,7 @@ class SecretStore:
     worktree: Path  # the human's checkout of the default branch
 
     def vault_file(self, environment: str) -> Path:
-        return self.worktree / self.profile.deploy.playbook_dir / "group_vars" / environment / VAULT_NAME
+        return self.worktree / self.profile.deploy_section.playbook_dir / "group_vars" / environment / VAULT_NAME
 
     def index_file(self, environment: str) -> Path:
         return self.vault_file(environment).with_name(INDEX_NAME)
@@ -99,7 +99,7 @@ class SecretStore:
                 "ansible-vault",
                 "view",
                 "--vault-password-file",
-                self.profile.deploy.vault_password_file,
+                self.profile.deploy_section.vault_password_file,
                 "-",
             ],
         )
@@ -116,7 +116,7 @@ class SecretStore:
                 "ansible-vault",
                 "encrypt",
                 "--vault-password-file",
-                self.profile.deploy.vault_password_file,
+                self.profile.deploy_section.vault_password_file,
                 "--output",
                 "-",
                 "-",

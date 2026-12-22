@@ -5,7 +5,7 @@
 # valid_remote_url, valid_memory_limit, valid_package_name, layout_value). Defines functions only.
 
 readonly INSTALL_CONF_KEYS=(
-  orchestrator_user deploy_user deploy_home project remote_url
+  orchestrator_user deploy_user deploy_home project remote_url deploy
   docker docker_data_dir runner_memory install_claude extra_packages kit_commit
 )
 
@@ -33,6 +33,7 @@ option_value() {
     deploy_home) printf '%s' "$DEPLOY_HOME" ;;
     project) printf '%s' "$PROJECT" ;;
     remote_url) printf '%s' "$REMOTE_URL" ;;
+    deploy) printf '%s' "$DEPLOY" ;;
     docker) printf '%s' "$RUNNER_DOCKER" ;;
     docker_data_dir) printf '%s' "$DOCKER_DATA_DIR" ;;
     runner_memory) printf '%s' "$RUNNER_MEMORY" ;;
@@ -57,6 +58,7 @@ set_option() {
     deploy_home) [[ -z "$value" ]] || valid_layout_path "$value" || return 1; DEPLOY_HOME="$value" ;;
     project) [[ -z "$value" ]] || valid_project_path "$value" || return 1; PROJECT="$value" ;;
     remote_url) [[ -z "$value" ]] || valid_remote_url "$value" || return 1; REMOTE_URL="$value" ;;
+    deploy) valid_flag "$value" || return 1; DEPLOY="$value" ;;
     docker) valid_flag "$value" || return 1; RUNNER_DOCKER="$value" ;;
     docker_data_dir) [[ -z "$value" ]] || valid_layout_path "$value" || return 1; DOCKER_DATA_DIR="$value" ;;
     runner_memory) valid_memory_limit "$value" || return 1; RUNNER_MEMORY="$value" ;;
@@ -147,7 +149,11 @@ derive_install_options() {
     value="$(sed -n "s/^\([a-z_][a-z0-9_-]*\) ALL=($RUNNER_USER) NOPASSWD: .*/\1/p" "$sudoers" | head -n 1)"
     [[ -z "$value" ]] || apply_saved_option "$sudoers" 0 orchestrator_user "$value" derived
     value="$(sed -n "s/^$RUNNER_USER ALL=(\([a-z_][a-z0-9_-]*\)) NOPASSWD: .*/\1/p" "$sudoers" | head -n 1)"
-    [[ -z "$value" ]] || apply_saved_option "$sudoers" 0 deploy_user "$value" derived
+    if [[ -n "$value" ]]; then
+      apply_saved_option "$sudoers" 0 deploy_user "$value" derived
+    elif grep -q "ALL=($RUNNER_USER)" "$sudoers"; then
+      apply_saved_option "$sudoers" 0 deploy 0 derived # an install without the deploy rule
+    fi
   fi
   if [[ -r "$daemon_json" ]]; then
     value="$(sed -n 's/.*"data-root"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$daemon_json" | head -n 1)"
@@ -192,7 +198,7 @@ load_saved_options() {
 }
 
 readonly SHOWN_OPTIONS=(
-  orchestrator_user deploy_user deploy_home project remote_url docker docker_data_dir runner_memory
+  orchestrator_user deploy_user deploy_home project remote_url deploy docker docker_data_dir runner_memory
   install_claude extra_packages prefix bin_dir etc_dir state_dir runner_root
 )
 
@@ -519,8 +525,10 @@ update_exit() {
 
 run_update() {
   [[ "$(id -u)" -eq 0 ]] || die "--update must run as root (sudo ./install.sh --update ...)"
-  [[ -n "$PROJECT" && -n "$REMOTE_URL" ]] \
+  [[ -n "$PROJECT" ]] \
     || die "no project is known for this install: pass --project <path> --remote-url <git-url> (saved for the next update)"
+  [[ -n "$REMOTE_URL" || "$DEPLOY" -eq 0 ]] \
+    || die "no remote URL is known for the deploy user: pass --remote-url <git-url> (or --no-deploy)"
   [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
   PROJECT="$(cd "$PROJECT" && pwd -P)"
   id -u "$ORCH_USER" >/dev/null 2>&1 \

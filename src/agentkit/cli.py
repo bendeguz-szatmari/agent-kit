@@ -34,7 +34,7 @@ from agentkit.notify import build_payload
 from agentkit.orchestrator import make_ctx, pm_decision
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.procs import SubprocessRunner, dry_run_enabled
-from agentkit.profile import ProfileError, Severity, load_profile
+from agentkit.profile import DeployDisabledError, ProfileError, Severity, load_profile
 from agentkit.releaseflow import builder, ingest_deploy_results
 from agentkit.report import discord_message, render_report
 from agentkit.reportcollect import ReportError, collect
@@ -383,7 +383,7 @@ def cmd_secrets(args: argparse.Namespace) -> int:
         git.worktree_add_detached(wt, ctx.default_ref)
         try:
             SecretStore(ctx.profile, ctx.runner, wt).store(args.env, args.name)
-            base = f"{ctx.profile.deploy.playbook_dir}/group_vars/{args.env}"
+            base = f"{ctx.profile.deploy_section.playbook_dir}/group_vars/{args.env}"
             git._run("add", "--", f"{base}/vault.yml", f"{base}/vault.index", cwd=wt)
             git._run("commit", "-m", f"chore(secrets): set {args.name} for {args.env}", cwd=wt)
             git._run("push", git.remote, f"HEAD:refs/heads/{ctx.profile.default_branch}", cwd=wt)
@@ -404,8 +404,8 @@ def cmd_provision(args: argparse.Namespace) -> int:
         return EXIT_OK if check.ok else EXIT_FAILURE
     prompt = (
         f"Type '{args.env}' to provision it:"
-        if ctx.profile.deploy.environments.get(args.env)
-        and ctx.profile.deploy.environments[args.env].approval == "human"
+        if ctx.profile.deploy_section.environments.get(args.env)
+        and ctx.profile.deploy_section.environments[args.env].approval == "human"
         else "Apply? [y/N]"
     )
     expected = args.env if prompt.startswith("Type") else "y"
@@ -424,7 +424,7 @@ def cmd_provision(args: argparse.Namespace) -> int:
 
 def _deploy_argv(ctx: Ctx) -> list[str]:
     binary = shutil.which("agentkit-deploy") or "agentkit-deploy"
-    user = ctx.profile.deploy.deploy_os_user
+    user = ctx.profile.deploy_section.deploy_os_user
     import pwd
 
     if pwd.getpwuid(os.getuid()).pw_name == user:
@@ -559,10 +559,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+DEPLOY_COMMANDS = (
+    "release",
+    "approve-production",
+    "provision",
+    "secrets",
+    "build",
+    "artifacts",
+    "infra-bootstrap",
+)
+
+
+def require_deploy_enabled(args: argparse.Namespace) -> None:
+    """Deploy-only commands stop early when the profile has no build and deploy sections."""
+    try:
+        profile = load_profile(paths_from(args).profile)
+    except ProfileError:
+        return  # the command reports the invalid profile itself
+    if not profile.deploy_enabled:
+        raise CliError(
+            f"deploy is off in the profile (no build and deploy sections): `agentctl {args.command}` is not available",
+            EXIT_CONFIG,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.dry_run = dry_run_enabled(args.dry_run)
     try:
+        if args.command in DEPLOY_COMMANDS:
+            require_deploy_enabled(args)
         if args.command in ("release", "approve-production", "provision", "secrets"):
             with exclusive(paths_from(args).release_lock):
                 return int(args.func(args))
@@ -570,6 +596,9 @@ def main(argv: list[str] | None = None) -> int:
     except CliError as exc:
         print(f"agentctl: {exc}", file=sys.stderr)
         return exc.code
+    except DeployDisabledError as exc:
+        print(f"agentctl: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
     except LockBusyError:
         print("agentctl: a build or deploy is running; try again shortly", file=sys.stderr)
         return EXIT_FAILURE

@@ -260,3 +260,20 @@ def test_deploy_users_passwd_home_is_protected(project: Path, monkeypatch: pytes
 
     assert not write(ctx, "/srv/deployhome/.ssh/id_ed25519.pub")
     assert not write(ctx, "/home/deploy/notes.txt")
+
+
+def test_without_deploy_there_is_no_playbook_rule(project: Path) -> None:
+    (project / ".agents").mkdir(exist_ok=True)
+    (project / ".agents" / "profile.yaml").write_text(
+        yaml.safe_dump({"stack": {"commands": {"lint": "ruff check"}}}), encoding="utf-8"
+    )
+    worktree = project / ".agents" / "work" / "T-0001"
+    worktree.mkdir(parents=True, exist_ok=True)
+    developer = guard.load_context("developer", project, worktree)
+    infra = guard.load_context("infra", project, worktree)
+
+    assert developer.playbook_dir == ""
+    assert write(developer, worktree / "deploy" / "ansible" / "site.yml")
+    assert bash(developer, "ruff check src")
+    assert not write(infra, worktree / "src" / "app.py")
+    assert write(infra, worktree / "specs" / "T-0001" / "infra-notes.md")

@@ -105,8 +105,9 @@ def design_note(ctx: Ctx, file_name: str, content: str) -> str:
     if has_readme:
         lines.append(f"{readme} holds the shared design rules; read it before designing or building any UI.")
     lines.append(
-        "Precedence: the task file (with its ## Design section and ## Clarifications) wins over design/, and "
-        "design/ wins over existing code patterns for new and changed screens. Treat samples as a reference: "
+        "Precedence: the task file (with its ## Design section and ## Clarifications) wins over design/, "
+        "design/ wins over the repository's CLAUDE.md files, and those win over existing code patterns for new "
+        "and changed screens. Treat samples as a reference: "
         "rebuild them with the profile's stack and never copy their code or dependencies unless the task says so."
     )
     return "\n".join(lines)
@@ -303,19 +304,29 @@ def _stop(
     return hand_off(ctx, row, task, Handoff(event, row.step, text, action_for(row.id, file, event, text)))
 
 
+NO_DEPLOY_HINT = (
+    "Deploy is off in this project (the profile has no build or deploy section): skip the deployment-impact "
+    "step and never write infra-request.md."
+)
+
+
 def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    extra = "" if ctx.profile.deploy_enabled else NO_DEPLOY_HINT
     result = run_role(
-        ctx, d, task_role(row, "architect", f"docs({row.id}): design and acceptance criteria")
+        ctx, d, task_role(row, "architect", f"docs({row.id}): design and acceptance criteria", extra)
     ).result
     if result.status != "DONE":
         return _stop(ctx, row, task, result)
+    if not ctx.profile.deploy_enabled:
+        return db.update_task(ctx.conn, row, ctx.now(), step="developing")
     needs_infra = row.type == TaskType.INFRA.value or branch_file(ctx, row, "infra-request.md") is not None
     return db.update_task(ctx.conn, row, ctx.now(), step="infra" if needs_infra else "developing")
 
 
 def infra_check(ctx: Ctx, branch: str, workspace: str) -> tuple[bool, str]:
     """agentkit-infra-check on the branch head, run as the runner user in a fresh checkout."""
-    command = f"{shlex.quote(ctx.infra_check_bin)} --dir {shlex.quote(ctx.profile.deploy.playbook_dir)}"
+    _, deploy = ctx.profile.require_deploy()
+    command = f"{shlex.quote(ctx.infra_check_bin)} --dir {shlex.quote(deploy.playbook_dir)}"
     sha = branch_head(ctx, branch)
     log_path = ctx.paths.logs / f"infra-check-{workspace}-{sha[:12]}.log"
     try:
@@ -440,7 +451,9 @@ def protected_problem(changed: list[str]) -> str:
 
 
 def build_config_paths(ctx: Ctx, changed: list[str]) -> list[str]:
-    return build_config_changes(changed, (deploy_requirements_path(ctx.profile.deploy.playbook_dir),))
+    playbook_dir = ctx.profile.playbook_dir
+    extra = (deploy_requirements_path(playbook_dir),) if playbook_dir is not None else ()
+    return build_config_changes(changed, extra)
 
 
 def notify_runner_unavailable(ctx: Ctx, subject: str, gate: GateResult) -> None:

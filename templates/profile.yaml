@@ -61,6 +61,8 @@ gate:                          # deterministic test gate (no LLM)
   timeout_minutes: 30
   status_name: "agentkit/gate" # name of the GitLab commit status
 
+# Deploy is optional: remove BOTH `build:` and `deploy:` to end every task at the merged MR
+# (no release builds, tags, deploys or deploy user; `type: infra` tasks are then not allowed).
 build:                         # local release build
   command: TODO                # e.g. "./gradlew clean bootJar -Pversion={version}" or "pnpm install --frozen-lockfile && pnpm build"
   env: {}                      # extra env vars for the build, e.g. {NODE_ENV: production}

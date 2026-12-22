@@ -41,6 +41,7 @@ sudo ./install.sh --system [options]
 | `--remote-url URL` | the git URL the deploy user mirrors from (it needs read access, see [Credentials](#credentials-after-the-system-part)) |
 | `--install-claude` | after the runner user exists, run the official Claude Code installer (`curl -fsSL https://claude.ai/install.sh \| bash`) **as `agentkit-runner`**, never as root. Skipped if `claude` already resolves for that user |
 | `--extra-packages "a b c"` | extra distro packages (your project's toolchain, e.g. `"openjdk-21-jdk maven"`), installed with the same package manager. Names must match `^[A-Za-z0-9.+:_-]+$` and may not start with `-` |
+| `--no-deploy` | no deploy user, `deploy.yaml`, deploy state dir, deploy ACLs or deploy sudo rule, and `--remote-url` becomes optional. For profiles without `build`/`deploy` (tasks end at the merged MR, see [Deploy is optional](configure.md#deploy-is-optional)). Switching an install to it names what is left over and deletes nothing; `--deploy` turns it back on |
 | `--no-docker` | no rootless Docker for the runner (no Docker packages, no daemon) |
 | `--docker-data-dir DIR` | where the runner's Docker keeps images, containers and volumes (default: Docker's, `<runner-root>/.local/share/docker`). Use it to move them to a larger disk. Created owned by `agentkit-runner`, 0710; an existing non-empty directory of another user is refused |
 | `--runner-memory SIZE` | memory limit for everything the runner starts, containers included (systemd `MemoryMax` on its user slice): `75%` (default), `8G`, `infinity` |

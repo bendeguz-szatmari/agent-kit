@@ -11,6 +11,7 @@ import yaml
 
 from agentkit.paths import ProjectPaths
 from agentkit.profile import (
+    DeployDisabledError,
     Forge,
     Offering,
     ProfileError,
@@ -233,3 +234,41 @@ def test_github_enterprise_server_accepts_ca_cert(profile_raw: dict[str, Any]) -
     profile = parse_profile(_github(profile_raw, host="github.example.com", ca_cert="/etc/ca.pem"))
 
     assert profile.github is not None and profile.github.ca_cert == "/etc/ca.pem"
+
+
+def test_profile_without_build_and_deploy_is_valid(profile_raw: dict[str, Any]) -> None:
+    del profile_raw["build"], profile_raw["deploy"]
+
+    profile = parse_profile(profile_raw)
+
+    assert not profile.deploy_enabled
+    assert profile.playbook_dir is None
+    with pytest.raises(DeployDisabledError, match="deploy is off"):
+        _ = profile.deploy_section
+
+
+@pytest.mark.parametrize("section", ["build", "deploy"])
+def test_build_and_deploy_go_together(profile_raw: dict[str, Any], section: str) -> None:
+    del profile_raw[section]
+
+    problems = _problems(profile_raw)
+
+    assert any("build and deploy go together" in p for p in problems)
+
+
+def test_open_infra_tasks_are_refused_without_deploy(tmp_path: Path, profile_raw: dict[str, Any]) -> None:
+    del profile_raw["build"], profile_raw["deploy"]
+    agents = tmp_path / ".agents"
+    agents.mkdir()
+    (agents / "profile.yaml").write_text(yaml.safe_dump(profile_raw), encoding="utf-8")
+    (agents / "domain.md").write_text("# Domain\n\nA real domain.\n", encoding="utf-8")
+    backlog = tmp_path / "backlog"
+    backlog.mkdir()
+    (backlog / "T-0001-servers.md").write_text(
+        VALID_TASK.replace("status: todo", "type: infra\nstatus: todo"), encoding="utf-8"
+    )
+
+    profile, problems = validate_project(ProjectPaths(tmp_path))
+
+    assert profile is None
+    assert any("type infra needs deploy" in p for p in problems), problems
