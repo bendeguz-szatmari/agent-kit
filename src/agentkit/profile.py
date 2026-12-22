@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Iterator
 from enum import StrEnum
@@ -109,6 +110,29 @@ class GitHubSection(Frozen):
                 "bot_username must be a dedicated agent account, not human_reviewer: GitHub cannot request a "
                 "review from the author of a pull request"
             )
+        return self
+
+
+BRANCH_NAME_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$")
+REMOTE_URL_RE = re.compile(r"^(https://|ssh://|file://|/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)[^\s]*$")
+
+
+class AdminRepoSection(Frozen):
+    """agent-kit's files live in a separate admin repository (the one holding this profile); the code is in
+    the repository at code_remote_url, which the forge section describes."""
+
+    code_remote_url: str
+    default_branch: str = "main"
+
+    @model_validator(mode="after")
+    def _url(self) -> AdminRepoSection:
+        if not REMOTE_URL_RE.match(self.code_remote_url):
+            raise ValueError(
+                "admin_repo.code_remote_url must be a git URL (ssh://, https://, file://, user@host:path) "
+                "or an absolute path"
+            )
+        if not BRANCH_NAME_RE.match(self.default_branch):
+            raise ValueError("admin_repo.default_branch is not a valid branch name")
         return self
 
 
@@ -323,6 +347,7 @@ class Profile(Frozen):
     budget: BudgetSection = BudgetSection()
     workflow: WorkflowSection = WorkflowSection()
     notifications: NotificationsSection
+    admin_repo: AdminRepoSection | None = None
 
     @model_validator(mode="after")
     def _forge_section(self) -> Profile:
@@ -340,6 +365,11 @@ class Profile(Frozen):
             raise ValueError(
                 "build and deploy go together: keep both sections, or remove both to end at the merged MR"
             )
+        if self.admin_repo is not None and self.deploy is not None:
+            raise ValueError(
+                "admin_repo does not support deploy yet: remove the build and deploy sections "
+                "(see docs/install.md, Admin repo mode)"
+            )
         return self
 
     @model_validator(mode="after")
@@ -351,7 +381,17 @@ class Profile(Frozen):
 
     @property
     def default_branch(self) -> str:
+        """The code repository's default branch."""
         return self.project.repo_default_branch
+
+    @property
+    def admin_mode(self) -> bool:
+        return self.admin_repo is not None
+
+    @property
+    def admin_default_branch(self) -> str:
+        """The default branch of the repository holding agent-kit's files (the code repo in-repo)."""
+        return self.admin_repo.default_branch if self.admin_repo is not None else self.default_branch
 
     @property
     def deploy_enabled(self) -> bool:

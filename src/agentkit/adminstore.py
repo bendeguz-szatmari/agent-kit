@@ -7,16 +7,21 @@ repository can take their place without touching the flows.
 
 from __future__ import annotations
 
+import logging
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from agentkit.backlog import Status, with_status
 from agentkit.gitops import Git, Identity
-from agentkit.procs import Runner
+from agentkit.procs import CommandError, Runner
+
+log = logging.getLogger(__name__)
 
 SPECS_DIR = "specs"
+PUSH_ATTEMPTS = 3
 
 
 class AdminStoreError(RuntimeError):
@@ -54,6 +59,11 @@ class AdminStore(Protocol):
 
     def commit_human(self, files: Mapping[str, str], message: str, *, agent_email: str, dry_run: bool) -> str:
         """One commit on the default branch as the human (own identity and credentials), pushed."""
+        ...
+
+    def mark_done(self, task_id: str, task_file: str, identity: Identity) -> None:
+        """Set backlog/<task_file> to status: done once the task's MR is merged (in-repo the developer's
+        commit already did, so the merge itself does it)."""
         ...
 
 
@@ -131,3 +141,81 @@ class InRepoStore:
         return commit_on_default(
             human, self.default_branch, files, message, agent_email=agent_email, dry_run=dry_run
         )
+
+    def mark_done(self, task_id: str, task_file: str, identity: Identity) -> None:
+        return None  # the developer's last commit set status: done on the task branch
+
+
+@dataclass(frozen=True)
+class AdminRepoStore:
+    """agent-kit's files in a separate admin repository (the orchestrator's checkout of it is the project
+    root). Specs go straight to its default branch: the code repository never sees them."""
+
+    admin_git: Git
+    runner: Runner
+    default_branch: str
+
+    @property
+    def git(self) -> Git:
+        return self.admin_git
+
+    @property
+    def default_ref(self) -> str:
+        return self.admin_git.remote_ref(self.default_branch)
+
+    def spec_ref(self, branch: str | None) -> str | None:
+        return self.default_ref
+
+    def spec(self, task_id: str, name: str, branch: str | None) -> str | None:
+        return self.admin_git.show_file(self.default_ref, spec_path(task_id, name))
+
+    def spec_names(self, task_id: str, directory: str, branch: str | None) -> list[str]:
+        return self.admin_git.list_dir(self.default_ref, spec_path(task_id, directory))
+
+    def write_spec(
+        self, task_id: str, branch: str, name: str, content: str, message: str, identity: Identity
+    ) -> None:
+        self.commit_files({spec_path(task_id, name): content}, message, identity)
+
+    def write_specs(
+        self, task_id: str, files: Mapping[str, bytes | None], message: str, identity: Identity
+    ) -> str | None:
+        """Commit an agent's spec changes (None deletes); returns the commit, or None when nothing changed."""
+        return self.commit_files({spec_path(task_id, n): c for n, c in files.items()}, message, identity)
+
+    def commit_human(self, files: Mapping[str, str], message: str, *, agent_email: str, dry_run: bool) -> str:
+        return commit_on_default(
+            self.admin_git, self.default_branch, files, message, agent_email=agent_email, dry_run=dry_run
+        )
+
+    def mark_done(self, task_id: str, task_file: str, identity: Identity) -> None:
+        path = f"backlog/{task_file}"
+        self.admin_git.fetch()
+        text = self.admin_git.show_file(self.default_ref, path)
+        if text is None:
+            log.warning("cannot mark %s done: it is not on %s", path, self.default_ref)
+            return
+        self.commit_files({path: with_status(text, Status.DONE)}, f"chore(backlog): {task_id} done", identity)
+
+    def commit_files(
+        self, files: Mapping[str, str | bytes | None], message: str, identity: Identity
+    ) -> str | None:
+        """One commit on the default branch built without a checkout, pushed; on a rejected push (someone
+        pushed first) it is rebuilt on the new tip. None when the files are already as given."""
+        git = self.admin_git
+        for attempt in range(1, PUSH_ATTEMPTS + 1):
+            git.fetch()
+            parent = git.rev_parse(self.default_ref)
+            sha = git.commit_tree_with(parent, files, message, identity)
+            if sha is None:
+                return None
+            try:
+                git.push_ref(f"{sha}:refs/heads/{self.default_branch}")  # fast-forward only
+            except CommandError as exc:
+                if attempt == PUSH_ATTEMPTS:
+                    raise AdminStoreError(f"could not push to the admin repo: {exc}") from exc
+                log.info("admin repo push rejected (attempt %d); retrying on the new tip", attempt)
+                continue
+            git.fetch()
+            return sha
+        return None

@@ -87,6 +87,11 @@ class ProjectPaths:
     def specs(self) -> Path:
         return self.root / "specs"
 
+    @property
+    def code_clone(self) -> Path:
+        """Admin repo mode: the orchestrator's clone of the code repository (gitignored)."""
+        return self.agents_dir / "code"
+
     def worktree(self, name: str) -> Path:
         return self.work / name
 

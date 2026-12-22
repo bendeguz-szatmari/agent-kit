@@ -272,3 +272,28 @@ def test_open_infra_tasks_are_refused_without_deploy(tmp_path: Path, profile_raw
 
     assert profile is None
     assert any("type infra needs deploy" in p for p in problems), problems
+
+
+def test_admin_repo_profile_is_valid_without_deploy(profile_raw: dict[str, Any]) -> None:
+    del profile_raw["build"], profile_raw["deploy"]
+    profile_raw["admin_repo"] = {"code_remote_url": "git@gitlab.com:me/app.git", "default_branch": "trunk"}
+
+    profile = parse_profile(profile_raw)
+
+    assert profile.admin_mode
+    assert profile.admin_default_branch == "trunk"
+    assert profile.default_branch == "main"
+
+
+def test_admin_repo_with_deploy_is_refused(profile_raw: dict[str, Any]) -> None:
+    profile_raw["admin_repo"] = {"code_remote_url": "git@gitlab.com:me/app.git"}
+
+    assert any("admin_repo does not support deploy yet" in p for p in _problems(profile_raw))
+
+
+@pytest.mark.parametrize("url", ["", "--upload-pack=evil", "not a url", "relative/path"])
+def test_admin_repo_needs_a_git_url(profile_raw: dict[str, Any], url: str) -> None:
+    del profile_raw["build"], profile_raw["deploy"]
+    profile_raw["admin_repo"] = {"code_remote_url": url}
+
+    assert any("code_remote_url must be a git URL" in p for p in _problems(profile_raw))
