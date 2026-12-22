@@ -285,10 +285,13 @@ def test_admin_repo_profile_is_valid_without_deploy(profile_raw: dict[str, Any])
     assert profile.default_branch == "main"
 
 
-def test_admin_repo_with_deploy_is_refused(profile_raw: dict[str, Any]) -> None:
+def test_admin_repo_with_deploy_is_valid(profile_raw: dict[str, Any]) -> None:
     profile_raw["admin_repo"] = {"code_remote_url": "git@gitlab.com:me/app.git"}
 
-    assert any("admin_repo does not support deploy yet" in p for p in _problems(profile_raw))
+    profile = parse_profile(profile_raw)
+
+    assert profile.admin_mode
+    assert profile.deploy_enabled
 
 
 @pytest.mark.parametrize("url", ["", "--upload-pack=evil", "not a url", "relative/path"])

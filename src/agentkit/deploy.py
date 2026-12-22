@@ -5,7 +5,9 @@ Hardening (see docs/security.md):
   `<etc_dir>/deploy.yaml` (agentkit.syslayout), never from cwd/env.
 - All git reads go to a deploy-owned bare mirror of the remote (`<state_dir>/mirror.git`); the project's
   `.git` (refs, tags, config) is never used. Tags, profile, playbooks, vault overlay and approvals all
-  come from the mirror.
+  come from the mirror. In admin repo mode (`admin_remote_url` in the config) the profile and approvals
+  come from a second mirror of the admin repo (`<state_dir>/admin-mirror.git`), and the profile is used
+  only if every commit that touched it is a human's on the default branch's first-parent chain.
 - The ansible-playbook argv is built here; only `app_version` and `artifact_dir` extra vars are passed.
 - Subprocesses get a from-scratch environment and a temp cwd; ANSIBLE_CONFIG is pinned.
 - Artifacts are copied (no symlinks) into the deploy-owned state dir and the COPY is verified and
@@ -43,7 +45,7 @@ import httpx
 import yaml
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, ansibleout
-from agentkit.approvals import approval_path, check_approval
+from agentkit.approvals import approval_path, check_approval, check_human_history
 from agentkit.artifactstore import ArtifactError, ArtifactStore, StagedArtifact
 from agentkit.build import tag_for
 from agentkit.deployenv import git_env, isolated, sync_mirror
@@ -110,6 +112,7 @@ class Deployer:
     git: Git  # bound to the deploy-owned mirror
     workdir: Path
     dry_run: bool = False
+    admin_git: Git | None = None  # admin repo mode: bound to the deploy-owned mirror of the admin repo
 
     @property
     def paths(self) -> ProjectPaths:
@@ -118,9 +121,16 @@ class Deployer:
     # --- trusted inputs (all from the mirror) ----------------------------------------------------------
 
     def profile_at(self, ref: str) -> Profile:
+        """The profile at `ref` of the code repo; in admin repo mode always the admin repo's (see
+        admin_profile): the code repo has none."""
+        if self.admin_git is not None:
+            return self.admin_profile()
         text = self.git.show_file(ref, PROFILE_PATH)
         if text is None:
-            raise DeployError(f"{PROFILE_PATH} not found at {ref}", EXIT_CONFIG)
+            raise DeployError(
+                f"{PROFILE_PATH} not found at {ref} (admin repo mode needs admin_remote_url in the deploy config)",
+                EXIT_CONFIG,
+            )
         try:
             profile = parse_profile(yaml.safe_load(text))
         except ProfileError as exc:
@@ -129,7 +139,50 @@ class Deployer:
             raise DeployError(f"deploy is off in the profile at {ref} (no build and deploy sections)", EXIT_CONFIG)
         return profile
 
+    @property
+    def admin(self) -> Git:
+        if self.admin_git is None:
+            raise DeployError("not in admin repo mode (no admin_remote_url in the deploy config)", EXIT_CONFIG)
+        return self.admin_git
+
+    def admin_ref(self) -> str:
+        """The admin repo's default branch in its mirror."""
+        head = self.admin.head_branch() or FALLBACK_BRANCH
+        raw = self.admin.show_file(f"refs/heads/{head}", PROFILE_PATH)
+        data = (yaml.safe_load(raw) or {}) if raw else {}
+        branch = str((data.get("admin_repo") or {}).get("default_branch") or head)
+        return f"refs/heads/{branch}"
+
+    def admin_profile(self) -> Profile:
+        """Admin repo mode: the profile on the admin repo's default branch, trusted only when every commit
+        that ever touched it is a human's on that branch's first-parent chain (agents commit to the admin
+        repo too, but never the profile)."""
+        ref = self.admin_ref()
+        text = self.admin.show_file(ref, PROFILE_PATH)
+        if text is None:
+            raise DeployError(f"{PROFILE_PATH} not found on {ref} of the admin repo", EXIT_CONFIG)
+        try:
+            profile = parse_profile(yaml.safe_load(text))
+        except ProfileError as exc:
+            raise DeployError(f"profile in the admin repo is invalid: {exc}", EXIT_CONFIG) from exc
+        trust = check_human_history(
+            "profile",
+            self.admin.path_identities(ref, PROFILE_PATH),
+            profile.git.agent_email,
+            self.admin.first_parent_shas(ref),
+        )
+        if not trust.approved:
+            raise DeployError(f"profile in the admin repo is not trusted: {trust.reason}", EXIT_CONFIG)
+        if not profile.deploy_enabled:
+            raise DeployError(
+                "deploy is off in the admin repo's profile (no build and deploy sections)", EXIT_CONFIG
+            )
+        return profile
+
     def default_ref(self) -> str:
+        """The code repo's default branch in its mirror."""
+        if self.admin_git is not None:
+            return f"refs/heads/{self.admin_profile().default_branch}"
         head = self.git.head_branch() or FALLBACK_BRANCH
         raw = self.git.show_file(f"refs/heads/{head}", PROFILE_PATH)
         data = (yaml.safe_load(raw) or {}) if raw else {}
@@ -182,6 +235,8 @@ class Deployer:
             "at": now.isoformat(timespec="seconds"),
             "deploy_id": deploy_id,
         }
+        if self.admin_git is not None:  # which profile and approvals this deploy used
+            record["admin_commit"] = self.admin_git.rev_parse(self.admin_ref())
         suffix = f"-{STARTED}" if result == STARTED else ""
         path = directory / f"{now.strftime('%Y%m%dT%H%M%S%f')}-{environment}-{version}-{action}{suffix}.json"
         path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
@@ -272,11 +327,14 @@ class Deployer:
         environments = profile.deploy_section.environments
         if environments[environment].approval != "human":
             return
-        ref = self.default_ref()
+        # Approvals are human commits in the repo holding agent-kit's files: the admin repo in admin repo mode.
+        git, ref = (
+            (self.admin_git, self.admin_ref()) if self.admin_git is not None else (self.git, self.default_ref())
+        )
         path = approval_path(version, environment)
-        exists = self.git.show_file(ref, path) is not None
+        exists = git.show_file(ref, path) is not None
         result = check_approval(
-            exists, self.git.path_identities(ref, path), profile.git.agent_email, self.git.first_parent_shas(ref)
+            exists, git.path_identities(ref, path), profile.git.agent_email, git.first_parent_shas(ref)
         )
         if not result.approved:
             raise DeployError(f"{environment} deploy of {version} not approved: {result.reason}")
@@ -499,7 +557,16 @@ def session(config: DeployConfig, runner: Runner | None = None, dry_run: bool = 
             git = sync_mirror(isolated(inner, workdir, git_env(config)), config)
         except (CommandError, OSError, ValueError) as exc:
             raise DeployError(f"cannot sync the deploy mirror of {config.remote_url!r}: {exc}") from exc
-        yield Deployer(config, isolated(inner, workdir), git, workdir, dry_run)
+        admin_git = None
+        if config.admin_remote_url:
+            mirror, url = config.admin_mirror, config.admin_remote_url
+            try:
+                admin_git = sync_mirror(
+                    isolated(inner, workdir, git_env(config, mirror, url)), config, mirror, url
+                )
+            except (CommandError, OSError, ValueError) as exc:
+                raise DeployError(f"cannot sync the deploy mirror of the admin repo {url!r}: {exc}") from exc
+        yield Deployer(config, isolated(inner, workdir), git, workdir, dry_run, admin_git)
 
 
 def mask_secrets(text: str) -> str:
