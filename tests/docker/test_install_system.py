@@ -209,7 +209,8 @@ ORCH = f"runuser -u orchestrator -- env PATH={SAFE_PATH} HOME=/home/orchestrator
 
 
 def check_admin_repo(container: str) -> None:
-    """Admin repo mode: a local hub next to the checkout, the system part without deploy, the hub backed up."""
+    """Admin repo mode: a local hub next to the checkout, the system part without and with deploy, the hub
+    backed up."""
     ok(
         container,
         f"{ORCH} git config --global user.name Alice && {ORCH} git config --global user.email a@example.com",
@@ -232,3 +233,19 @@ def check_admin_repo(container: str) -> None:
     assert "backup: admin hub" in update, update
     backup = ok(container, "ls -d ~orchestrator/agentkit-backups/app-admin-*").strip()
     ok(container, f"runuser -u orchestrator -- git bundle list-heads {backup}/admin-hub.bundle")
+
+    # Deploy on: the deploy user mirrors the admin repo too, so its URL (here the local hub) is required
+    with_deploy = f"cd /opt/agent-kit && ./install.sh --system --yes --no-docker --deploy --project {admin}"
+    refused = sh(container, f"{with_deploy} --remote-url /srv/origin.git", timeout=INSTALL_TIMEOUT)
+    assert refused.returncode != 0
+    assert "--admin-remote-url" in refused.stderr, refused.stderr
+    deployed = ok(
+        container,
+        f"{with_deploy} --remote-url /srv/origin.git --admin-remote-url {admin}.git",
+        timeout=INSTALL_TIMEOUT,
+    )
+    assert f"read access to the admin repo hub {admin}.git" in deployed, deployed
+    assert f"admin_remote_url: {admin}.git" in ok(container, "cat /etc/agentkit/deploy.yaml")
+    ok(container, f"runuser -u deploy -- git -c safe.directory='*' -C {admin}.git rev-parse main")
+    plan = ok(container, UPDATE.format("--dry-run"), timeout=INSTALL_TIMEOUT)
+    assert f"{admin}.git" in plan, plan

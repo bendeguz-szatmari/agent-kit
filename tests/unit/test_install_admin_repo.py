@@ -51,7 +51,8 @@ def test_admin_repo_is_created_with_a_local_hub(tmp_path: Path, env: dict[str, s
         "code_remote_url": "git@gitlab.example.com:me/app.git",
         "default_branch": "main",
     }
-    assert "build" not in profile and "deploy" not in profile
+    template = yaml.safe_load((INSTALL_SH.parent / "templates" / "profile.yaml").read_text(encoding="utf-8"))
+    assert (profile.get("build"), profile.get("deploy")) == (template.get("build"), template.get("deploy"))
     assert ".agents/code/" in (admin / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert git(env, "-C", str(hub), "log", "--format=%an %s", "main") == "Alice agent-kit admin repo"
 
