@@ -24,9 +24,9 @@ Security, backward compatibility, performance, concurrency, data integrity.
 1. Small, ordered steps; each names its unit tests.
 
 ## Test strategy
-| Criterion | Unit tests | End-to-end tests |
-|---|---|---|
-| AC-1 | | |
+| Criterion | Unit tests | End-to-end tests | QA checks it with |
+|---|---|---|---|
+| AC-1 | | | `stack.commands.<name>` |
 
 ## Deployment impact
 "None", or a pointer to infra-request.md.

@@ -17,6 +17,12 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 - **designing:** the architect writes `design.md`, `acceptance.md` (`AC-n`) and, if needed,
   `infra-request.md`. If there is an infra request, or the task is `type: infra`, the infra agent runs
   next and `agentkit-infra-check` must pass. A red check goes back to infra, up to `max_qa_retries` rounds.
+  The architect writes only criteria QA can check within its guard limits (profile commands, read-only git,
+  basic text tools), and the test strategy names the command that checks each one.
+  Before `agentctl infra-bootstrap` has been merged (`playbook_dir` is missing on the branch), a feature
+  task skips the infra step: its `infra-request.md` waits, the MR shows it as "Deployment changes
+  deferred", and the bootstrap covers it. A `type: infra` task stops as `needs_human` instead, before
+  the architect runs: bootstrap first, then `agentctl retry <id>`.
 - **developing / testing:** developer, then qa. `qa-report.md` starts with `PASS` or `FAIL`. There are
   up to `budget.max_qa_retries` rounds. `type: infra` tasks skip this loop.
 - **gating:** the deterministic gate runs on the branch head. A red gate writes `gate-report.md`, sends
@@ -26,7 +32,7 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 - **review:** the branch is pushed, the gate status is posted on the pushed SHA, and an MR is opened with
   `human_reviewer` as reviewer. Its description is built from `story.md`, `acceptance.md`,
   `qa-report.md`, the gate summary and, when present, `infra-notes.md` ("Deployment changes, action
-  needed") and a "Design check" section linking the task's design material next to QA's screenshots
+  needed") or a deferred `infra-request.md`, and a "Design check" section linking the task's design material next to QA's screenshots
   (see [Design material](configure.md#design-material)).
 - The developer's final commit sets the task file to `status: done`, so merging the MR completes the
   task atomically.

@@ -365,7 +365,32 @@ NO_DEPLOY_HINT = (
 )
 
 
+def deploy_code_exists(ctx: Ctx, ref: str) -> bool:
+    """The profile's playbook_dir has files at ref (the infra bootstrap has been merged)."""
+    playbook_dir = ctx.profile.playbook_dir
+    return playbook_dir is not None and bool(ctx.git.list_dir(ref, playbook_dir.strip("/")))
+
+
+def _stop_no_deploy_code(ctx: Ctx, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    playbook_dir = ctx.profile.playbook_dir
+    reason = (
+        f"{row.id} is an infra task, but the deployment code ({playbook_dir}/) does not exist yet on "
+        f"{ctx.profile.default_branch}, so there is nothing to change."
+    )
+    action = (
+        f"Run `agentctl infra-bootstrap` and merge its {ctx.forge_info.mr_term}, then `agentctl retry {row.id}` "
+        f"to start the task again from the updated {ctx.profile.default_branch}, or `agentctl drop {row.id}`."
+    )
+    return hand_off(ctx, row, task, Handoff("needs_human", row.step, reason, action))
+
+
 def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    if (
+        ctx.profile.deploy_enabled
+        and row.type == TaskType.INFRA.value
+        and not deploy_code_exists(ctx, ctx.default_ref)
+    ):
+        return _stop_no_deploy_code(ctx, row, task)
     extra = "" if ctx.profile.deploy_enabled else NO_DEPLOY_HINT
     result = run_role(
         ctx, d, task_role(row, "architect", f"docs({row.id}): design and acceptance criteria", extra)
@@ -393,6 +418,13 @@ def infra_check(ctx: Ctx, branch: str, workspace: str) -> tuple[bool, str]:
 
 
 def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
+    if not deploy_code_exists(ctx, f"refs/heads/{row.branch}"):
+        if row.type == TaskType.INFRA.value:
+            return _stop_no_deploy_code(ctx, row, task)
+        # Not bootstrapped yet: change mode has nothing to change and infra-check cannot pass. The request
+        # stays in specs/<id>/infra-request.md, and the bootstrap covers it later.
+        log.info("%s: no deployment code yet, infra step skipped (infra-request.md deferred)", row.id)
+        return db.update_task(ctx.conn, row, ctx.now(), step="developing")
     feedback = ""
     for attempt in range(1, ctx.profile.budget.max_qa_retries + 1):
         extra = (
