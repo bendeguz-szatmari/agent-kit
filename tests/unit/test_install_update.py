@@ -53,11 +53,10 @@ def write_conf(path: Path, **values: str) -> None:
 
 def test_install_conf_round_trip(tmp_path: Path) -> None:
     script = f"""
-ORCH_USER=orchi DEPLOY_USER=dep DEPLOY_HOME=/srv/dep PROJECT="/home/orchi/projects/my app"
-REMOTE_URL=git@example.com:me/app.git RUNNER_DOCKER=0 DOCKER_DATA_DIR=/data/docker RUNNER_MEMORY=8G
+ORCH_USER=orchi DEPLOY_USER=dep DEPLOY_HOME=/srv/dep RUNNER_DOCKER=0 DOCKER_DATA_DIR=/data/docker RUNNER_MEMORY=8G
 INSTALL_CLAUDE=1 EXTRA_PACKAGES=(openjdk-21-jdk nodejs)
 install_conf_text >"{tmp_path}/install.conf"
-ORCH_USER=x DEPLOY_USER=y DEPLOY_HOME="" PROJECT="" REMOTE_URL="" RUNNER_DOCKER=1 DOCKER_DATA_DIR=""
+ORCH_USER=x DEPLOY_USER=y DEPLOY_HOME="" RUNNER_DOCKER=1 DOCKER_DATA_DIR=""
 RUNNER_MEMORY=75% INSTALL_CLAUDE=0 EXTRA_PACKAGES=()
 load_install_conf "{tmp_path}/install.conf"
 {
@@ -65,8 +64,6 @@ load_install_conf "{tmp_path}/install.conf"
             "orchestrator_user",
             "deploy_user",
             "deploy_home",
-            "project",
-            "remote_url",
             "docker",
             "docker_data_dir",
             "runner_memory",
@@ -82,8 +79,6 @@ load_install_conf "{tmp_path}/install.conf"
         "orchestrator_user": ("orchi", "saved"),
         "deploy_user": ("dep", "saved"),
         "deploy_home": ("/srv/dep", "saved"),
-        "project": ("/home/orchi/projects/my app", "saved"),
-        "remote_url": ("git@example.com:me/app.git", "saved"),
         "docker": ("0", "saved"),
         "docker_data_dir": ("/data/docker", "saved"),
         "runner_memory": ("8G", "saved"),
@@ -333,7 +328,7 @@ def test_backup_copies_state_and_kit_files(project: Path, tmp_path: Path) -> Non
 ORCH_USER="$(id -un)" CONFIG_DIR="{etc}"
 load_install_conf "{etc}/install.conf"
 create_backup "{project}" "{root}" {"b" * 40}
-printf 'dir=%s\\n' "$BACKUP_DIR"
+printf 'dir=%s\\n' "${{BACKUP_DIR[proj]}}"
 """)
     con.close()
 
@@ -404,7 +399,7 @@ def test_pause_and_resume_leave_a_pause_by_someone_else_alone(project: Path) -> 
     out = ok(f"""
 ORCH_USER="$(id -un)" PROJECT="{project}"
 pause_pipeline
-printf 'paused_by_update=%s was_paused=%s\\n' "$PAUSED_BY_UPDATE" "$WAS_PAUSED"
+printf 'paused_by_update=%s was_paused=%s\\n' "${{PAUSED_BY_UPDATE[proj]}}" "${{WAS_PAUSED[proj]}}"
 cat "{paused}"
 resume_pipeline
 """)
@@ -416,7 +411,7 @@ resume_pipeline
     out = ok(f"""
 ORCH_USER="$(id -un)" PROJECT="{project}"
 pause_pipeline
-printf 'paused_by_update=%s was_paused=%s\\n' "$PAUSED_BY_UPDATE" "$WAS_PAUSED"
+printf 'paused_by_update=%s was_paused=%s\\n' "${{PAUSED_BY_UPDATE[proj]}}" "${{WAS_PAUSED[proj]}}"
 resume_pipeline
 """)
     assert "paused_by_update=0 was_paused=1" in out
@@ -430,7 +425,7 @@ def test_an_earlier_failed_update_pause_is_taken_over(project: Path) -> None:
     out = ok(f"""
 ORCH_USER="$(id -un)" PROJECT="{project}"
 pause_pipeline
-printf 'paused_by_update=%s was_paused=%s\\n' "$PAUSED_BY_UPDATE" "$WAS_PAUSED"
+printf 'paused_by_update=%s was_paused=%s\\n' "${{PAUSED_BY_UPDATE[proj]}}" "${{WAS_PAUSED[proj]}}"
 """)
 
     assert "paused_by_update=1 was_paused=0" in out
@@ -451,7 +446,7 @@ def test_wait_for_pipeline_gives_up_on_a_busy_lock(project: Path) -> None:
 def test_wait_for_pipeline_takes_every_lock(project: Path) -> None:
     out = ok(f'ORCH_USER="$(id -un)" PROJECT="{project}" WAIT_SECONDS=1\nwait_for_pipeline')
 
-    assert "pipeline: idle" in out
+    assert "pipeline: proj: idle" in out
     for name in ("lock", "orchestrator.lock", "release.lock"):
         assert (project / ".agents" / "state" / name).exists()
 
@@ -465,7 +460,9 @@ snapshot_options
 parse_args --runner-memory 50%
 finalize_layout
 mark_overrides
-PROJECT=/home/orchi/projects/app NEW_KIT_COMMIT={"c" * 40}
+PROJECT=/home/orchi/projects/app REMOTE_URL=/srv/app.git
+register_project
+NEW_KIT_COMMIT={"c" * 40}
 print_update_plan
 """)
 
@@ -474,7 +471,7 @@ print_update_plan
     assert re.search(r"runner_memory\s+50%\s+\(override\)", out)
     assert re.search(r"docker\s+1\s+\(default\)", out)
     assert re.search(r"docker_data_dir\s+<none>\s+\(default\)", out)
-    assert "backup:   /home/orchi/agentkit-backups/app-<UTC time>/" in out
+    assert re.search(r"backup\s+/home/orchi/agentkit-backups/app-<UTC time>/", out)
 
 
 def test_update_plan_warns_about_derived_values(tmp_path: Path) -> None:
@@ -482,19 +479,21 @@ def test_update_plan_warns_about_derived_values(tmp_path: Path) -> None:
     result = bash(f"""
 user_home() {{ printf '/home/%s' "$1"; }}
 load_saved_options "{tmp_path}"
+load_projects
 finalize_layout
-PROJECT=/srv/app
 print_update_plan
 """)
 
     assert result.returncode == 0, result.stderr
-    assert re.search(r"project\s+/srv/app\s+\(derived\)", result.stdout)
+    assert re.search(r"project\s+/srv/app\s+\(saved\)", result.stdout)
     assert "the values marked 'derived' were read from the earlier install" in result.stderr
 
 
 def test_failed_update_explains_the_state() -> None:
     result = bash("""
-PROJECT=/srv/app ORCH_USER=orchi PAUSED_BY_UPDATE=1 BACKUP_DIR=/home/orchi/agentkit-backups/app-x
+PROJECT=/srv/app ORCH_USER=orchi
+register_project
+PAUSED_BY_UPDATE[app]=1 BACKUP_DIR[app]=/home/orchi/agentkit-backups/app-x
 SAVED_KIT_COMMIT=0123456789abcdef0123456789abcdef01234567 UPDATE_STAGE="system part"
 trap update_exit EXIT
 false
@@ -557,7 +556,7 @@ def test_admin_remote_url_round_trips_and_is_derived(tmp_path: Path) -> None:
 
     saved = parse(
         ok(
-            f'ADMIN_REMOTE_URL=git@gitlab.com:me/admin.git\ninstall_conf_text >"{conf}"\nADMIN_REMOTE_URL=""\n'
+            f'ADMIN_REMOTE_URL=git@gitlab.com:me/admin.git\nproject_conf_text >"{conf}"\nADMIN_REMOTE_URL=""\n'
             f'load_install_conf "{conf}"\n' + show("admin_remote_url")
         )
     )

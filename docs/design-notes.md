@@ -11,7 +11,7 @@
 | statusline gives usage headless | not invoked in `-p` (verified). Hence `budget.usage_source`, default `none` |
 | release-manager runs `glab mr create` | no agent gets `glab`. The orchestrator opens every MR over REST |
 | deploy history in SQLite | the deploy user can't trust files the agent writes. `agentkit-deploy` writes its own state dir (`/var/lib/agentkit/<project>/`) and the orchestrator ingests it |
-| project root of `agentkit-deploy` | pinned in root-owned `/etc/agentkit/deploy.yaml` under sudo |
+| project root of `agentkit-deploy` | pinned in root-owned `/etc/agentkit/deploy.d/<project>.yaml` under sudo; the caller names only the project |
 | `secrets check` reads the vault | the orchestrator user can't decrypt it. `agentctl secrets set` maintains a names-only `vault.index` |
 | infra bootstrap from the skill | `agentctl infra-bootstrap` (the skill can't run the agent or push itself) |
 | syntax check with the real vault | a dummy vault generated from `secrets.schema.yml` with a throwaway password, in a temp copy |

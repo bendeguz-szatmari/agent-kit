@@ -25,8 +25,9 @@ agentkit-runner ALL=(deploy) NOPASSWD: /usr/local/bin/agentkit-deploy check *, /
   <agent|exec|rebase|cleanup>` with cwd `/`, a two-variable environment and a JSON request on stdin.
   `env_reset` + `!env_keep` drop everything else, so the GitLab or GitHub token never reaches the runner side.
 - The deployer agent (running as the runner user) calls exactly `sudo -n -u deploy
-  /usr/local/bin/agentkit-deploy <subcommand> <env> [<version>]`; the orchestrator puts this exact prefix
-  (with the layout's bin dir) into the deployer's prompt, and the guard accepts only that prefix. The
+  /usr/local/bin/agentkit-deploy <subcommand> <project> <env> [<version>]`; the orchestrator puts this exact
+  prefix (with the layout's bin dir) into the deployer's prompt, and the guard accepts only that prefix with
+  the agent's own project. The
   orchestrator itself has **no** deploy rule any more.
 - The kit's `.claude/settings.json` denies the entry points by name and as `*/<name>`, so the deny rules
   hold for any `--bin-dir`.
@@ -99,7 +100,8 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 | `/usr/local/bin/agentkit-*`, `agentctl` | root-owned symlinks into the venv | — |
 | `/etc/agentkit/layout.yaml`, `<venv>/…/agentkit/_layout.py` | `root:root 0644` / root-owned venv | the system layout. The installed tools read only the generated module; env vars and the cwd never change where they look |
 | `/etc/agentkit/runner.yaml` | `root:root 0644` | runner user, runner root, exchange root, optional `env_file`, optional `max_bundle_bytes` (largest outbox bundle the orchestrator copies back, default 2 GiB). Its presence turns isolation on |
-| `/etc/agentkit/deploy.yaml` | `root:root 0644` | pins `project_root`, `remote_url`, `state_dir` (and optional `token_file`) for sudo runs. cwd and env are ignored under sudo |
+| `/etc/agentkit/install.conf`, `/etc/agentkit/projects/<name>.conf` | `root:root 0644` | the saved options of the install and of each project |
+| `/etc/agentkit/deploy.d/<name>.yaml` | `root:root 0644`, one per project that deploys | pins `project_root`, `remote_url`, `state_dir` (and optional `token_file`) for sudo runs. cwd and env are ignored under sudo |
 | `/etc/agentkit/agent.env` | `root:orchestrator 0640` | tokens and webhooks for cron. Readable by the orchestrator user only |
 | `/etc/sudoers.d/agentkit` | `root:root 0440` | — |
 | `<project>` | orchestrator user, `o-rwx`, plus ACL `u:deploy:rX` | the runner user cannot enter it; the deploy user reads `.agents/artifacts/` (copied, then verified) and `pipeline.db` |
@@ -178,13 +180,20 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   hook is not a sandbox here either: protect the admin repo's default branch like the code repo's, and keep
   the hub where only the orchestrator and you can write.
 - **Deploy in admin repo mode** keeps a second deploy-owned mirror, of the admin repo (`admin_remote_url`
-  in `deploy.yaml`). The profile and the production approvals come only from it, never from the code repo.
+  in its `deploy.d` file). The profile and the production approvals come only from it, never from the code repo.
   The orchestrator commits specs to that repo as the agent, so agentkit-deploy uses the profile only when
   every commit that ever touched it is a human's on the default branch's first-parent chain (the same rule
   as the approvals). The orchestrator never commits the profile, so an agent commit touching it is an
   incident: deploys stop until the admin repo's history no longer has it. Deploy records name the admin
   commit they used.
-- **Without deploy** (`--no-deploy`) there is no deploy user and no deploy sudo rule, so the runner has
+- **Several projects share the runner and the deploy user.** One project's code can read the others' runner
+  clones. The guard lets a deployer agent name only its own project, but code that the gate or a build runs
+  is not behind the guard: it could call `agentkit-deploy` for another project that deploys. That project's
+  own checks still hold (release tag, verified artifact, a human's approval for production), so it can
+  redeploy or roll back released versions, not ship anything new. Playbooks run as the shared deploy user and
+  can read every project's vault password file and SSH key: review playbook MRs with that in mind. Put
+  projects that must not trust each other on separate machines.
+- **Without deploy** (`--no-deploy` for every project) there is no deploy user and no deploy sudo rule, so the runner has
   no way to start anything as another user; the rest of this model is unchanged.
 - **The deploy user reads the whole project** via its ACL (as before), and the orchestrator keeps the
   GitLab or GitHub token. Keep the token's power small (Developer role on GitLab, Write role without Workflows on GitHub,

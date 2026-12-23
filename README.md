@@ -91,6 +91,8 @@ Each step depends on the one before; the details are in the linked docs.
 To update later, pull the kit checkout and run `sudo ./install.sh --update`: it reuses the install's options,
 backs up the pipeline state and the agent files, and refreshes both parts (see [Updating](docs/install.md#updating)).
 
+To run more projects on the same install, see [Adding another project](docs/install.md#adding-another-project).
+
 ## Documentation
 
 | Topic | Contents |

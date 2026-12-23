@@ -28,7 +28,9 @@ of the checkout) into its outbox; the orchestrator copies them again without fol
 
 **`agentkit-deploy` guarantees:**
 
-- Under sudo, the project root, remote URL and state dir come only from `/etc/agentkit/deploy.yaml`.
+- Under sudo, the project root, remote URL and state dir come only from
+  `/etc/agentkit/deploy.d/<project>.yaml`. The caller gives the project's name (`agentkit-deploy run <project>
+  <env> <version>`); without that file the project can't be deployed.
 - Every git read goes to the deploy-owned **mirror** (`<state_dir>/mirror.git`, cloned and fetched from
   `remote_url` by `agentkit-deploy` itself, with system/global git config disabled). The profile,
   playbooks and inventories come from the **release tag** in the mirror (`git archive` into a temp
