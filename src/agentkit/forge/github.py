@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
-from agentkit.forge.base import ForgeError, MergeRequest
+from agentkit.forge.base import ForgeError, MergeRequest, ReviewFeedback, mark_agent_comment
 from agentkit.profile import GitHubSection
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,8 @@ RELEASE_BODY_MAX = 125000
 STATUS_DESCRIPTION_MAX = 140
 STATUS_CONTEXT_MAX = 255
 RETRIES = 3
+PAGE_SIZE = 100
+MAX_PAGES = 20
 MAX_RATE_LIMIT_WAIT_SECONDS = 60  # longer waits fail the call; the next cron run tries again
 
 # GitHub commit statuses know four states; the pipeline's states map onto them.
@@ -165,6 +167,16 @@ class HttpGitHub:
             return response.json() if response.content else None
         raise ForgeError(f"GitHub {method} {path}: retries exhausted")
 
+    def _pages(self, path: str) -> list[dict[str, Any]]:
+        """All items of a paginated list; fails rather than returning a part of it."""
+        items: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            batch = self._request("GET", path, params={"per_page": PAGE_SIZE, "page": page}) or []
+            items += batch
+            if len(batch) < PAGE_SIZE:
+                return items
+        raise ForgeError(f"GitHub GET {path}: more than {MAX_PAGES * PAGE_SIZE} items")
+
     def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest:
         body = {
             "head": source,
@@ -195,7 +207,26 @@ class HttpGitHub:
         self._request("PATCH", f"{self._repo}/pulls/{iid}", json={"state": "closed"})
 
     def comment_mr(self, iid: int, body: str) -> None:
-        self._request("POST", f"{self._repo}/issues/{iid}/comments", json={"body": _truncate(body, BODY_MAX)})
+        self._request(
+            "POST", f"{self._repo}/issues/{iid}/comments", json={"body": mark_agent_comment(body, BODY_MAX)}
+        )
+
+    def review_feedback(self, iid: int) -> list[ReviewFeedback]:
+        """Review texts, inline comments and conversation comments: three lists with separate ids. The REST
+        API does not tell which inline threads are resolved."""
+        reviews = [
+            _feedback("review", r, str(r.get("submitted_at") or ""))
+            for r in self._pages(f"{self._repo}/pulls/{iid}/reviews")
+            if r.get("body") and r.get("submitted_at") and r.get("state") in ("CHANGES_REQUESTED", "COMMENTED")
+        ]
+        inline = [
+            _feedback("inline", c, str(c["created_at"])) for c in self._pages(f"{self._repo}/pulls/{iid}/comments")
+        ]
+        general = [
+            _feedback("comment", c, str(c["created_at"]))
+            for c in self._pages(f"{self._repo}/issues/{iid}/comments")
+        ]
+        return reviews + inline + general
 
     def set_status(
         self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
@@ -228,6 +259,18 @@ class HttpGitHub:
 
     def upload(self, name: str, content: bytes) -> str | None:
         return None  # GitHub has no upload API for issue or PR attachments
+
+
+def _feedback(kind: str, data: dict[str, Any], created_at: str) -> ReviewFeedback:
+    line = data.get("line") or data.get("original_line")  # line is null once the code under it changed
+    return ReviewFeedback(
+        id=f"{kind}:{data['id']}",
+        author=str((data.get("user") or {}).get("login", "")),  # user is null for deleted accounts
+        body=str(data.get("body") or ""),
+        created_at=created_at,
+        path=str(data.get("path") or ""),
+        line=int(line) if line else None,
+    )
 
 
 def _pr(data: dict[str, Any]) -> MergeRequest:

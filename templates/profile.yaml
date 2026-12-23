@@ -127,9 +127,11 @@ budget:                        # pm.py rules (percent = subscription limit used)
   agent_timeout_minutes: 60    # wall-clock limit for one agent run
 
 workflow:
-  max_open_mrs: 3              # WIP limit: no new task starts while this many agent MRs await review
+  max_open_mrs: 3              # WIP limit: no new task starts while this many agent MRs are open
   auto_rebase_open_mrs: true   # keep open agent MRs rebased on the default branch
   auto_resume_on_backlog_edit: true  # a blocked task resumes when I edit its backlog file on the default branch
+  address_review_feedback: true  # my comments on an open agent MR send the task back to the agents
+  review_settle_minutes: 10    # wait this long after my last comment, so a review is taken as a whole
 
 notifications:
   channel: discord             # discord | slack | none

@@ -125,6 +125,6 @@ def test_http_gitlab_statuses_merge_requests_and_notes(stub: tuple[Recorder, int
     assert mr_body["source_branch"] == "feat/T-0001"
     assert mr_body["target_branch"] == "main"
     assert mr_body["reviewer_ids"] == [42]
-    assert recorder.calls[3].body == {"body": "@alice please look"}
+    assert recorder.calls[3].body == {"body": "@alice please look\n\n<!-- agent-kit -->"}
     assert (mr.iid, mr.state) == (7, "opened")
     assert (merged.state, merged.merge_commit_sha) == ("merged", SHA)

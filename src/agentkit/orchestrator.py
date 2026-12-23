@@ -1,7 +1,7 @@
 """`agentkit-orchestrate`: the cron entry point. One run = maintenance first, then at most N new tasks.
 
-Order: fetch → validate → pm → sync review MRs → resume blocked → rebase → releases → continue tasks →
-start new tasks (normal mode and below the WIP limit).
+Order: fetch → validate → pm → sync review MRs → resume blocked → collect review feedback → rebase →
+releases → continue tasks → start new tasks (normal mode and below the WIP limit).
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from agentkit.procs import Runner, SubprocessRunner, dry_run_enabled
 from agentkit.profile import Profile, validate_project
 from agentkit.rebase import rebase_all
 from agentkit.releaseflow import advance_all, start_releases
+from agentkit.reviewfeedback import collect_feedback
 from agentkit.runner import RunnerTransport, select_transport
 from agentkit.taskflow import (
     advance,
@@ -125,7 +126,7 @@ def pm_decision(ctx: Ctx) -> Decision:
 
 
 def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
-    for row in db.list_tasks(ctx.conn, ("review",)):
+    for row in db.list_open_mrs(ctx.conn):
         task = tasks.get(row.id)
         if task is not None and task.status in (Status.DROPPED, Status.IDEA):
             drop_task(ctx, row)
@@ -141,7 +142,7 @@ def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
             if task is not None:
                 try:
                     ctx.admin.mark_done(row.id, task.file, ctx.identity)
-                except AdminStoreError as exc:  # stays in review: retried on the next run
+                except AdminStoreError as exc:  # keeps its step: retried on the next run
                     log.warning("%s merged, but status: done could not be set: %s", row.id, exc)
                     continue
             forget_workspace(ctx, row)
@@ -193,7 +194,7 @@ def continue_tasks(ctx: Ctx, decision: Decision, tasks: dict[str, Task]) -> None
 
 
 def open_agent_mrs(ctx: Ctx) -> int:
-    return len(db.list_tasks(ctx.conn, ("review",)))
+    return len(db.list_open_mrs(ctx.conn))
 
 
 def start_new(ctx: Ctx, decision: Decision, tasks: dict[str, Task]) -> None:
@@ -204,7 +205,7 @@ def start_new(ctx: Ctx, decision: Decision, tasks: dict[str, Task]) -> None:
                     "wip_limit_reached",
                     f"wip:{ctx.now()[:10]}",
                     "WIP limit reached",
-                    f"{open_agent_mrs(ctx)} agent {ctx.forge_info.mr_term}s await review; no new task starts until one is merged or closed.",
+                    f"{open_agent_mrs(ctx)} agent {ctx.forge_info.mr_term}s are open; no new task starts until one is merged or closed.",
                 ),
                 dedup=True,
             )
@@ -244,6 +245,7 @@ def run_once(ctx: Ctx) -> int:
     if ctx.profile.admin_mode:
         tasks = ctx.backlog()  # merged tasks were just set to done in the admin repo
     resume_blocked(ctx, tasks)
+    collect_feedback(ctx)
     rebase_all(ctx, decision, tasks, allow_agents=True)
     if ctx.profile.deploy_enabled:
         try:

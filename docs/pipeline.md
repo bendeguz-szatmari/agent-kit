@@ -37,6 +37,24 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 - The developer's final commit sets the task file to `status: done`, so merging the MR completes the
   task atomically.
 
+### Review feedback
+
+Comment on an agent MR as `human_reviewer`, inline or in general, or request changes with a text. On the first run at least
+`workflow.review_settle_minutes` (default 10) after your last comment, the orchestrator writes your open
+comments to `review-feedback.md` and sends the task from `review` back to `developing` (`type: infra` tasks: to
+the infra agent). QA and the gate run as usual, the new commits go to the same MR, and the agent answers each
+comment in one reply. It never merges.
+
+- Your comments win over `acceptance.md` and `design.md`. `max_qa_retries` applies to each review round.
+- Comments by anyone else are ignored, and so are resolved GitLab threads and the text of a GitHub approval. GitHub's
+  API does not say which threads are resolved, so there every new comment counts. A plain "thanks" also
+  starts a round: use a reaction instead.
+- You can push commits to the branch, before or during the rework. The agents build on them; if they
+  conflict with work in progress, the task goes to `needs_human`.
+- An MR counts towards `max_open_mrs` until it is merged or closed, also while it is reworked or stopped.
+- After an update from a version without this feature, comments that are already on open MRs are picked up
+  once. Set `workflow.address_review_feedback: false` to turn the feature off.
+
 **Without deploy.** When the profile has no `build` and `deploy` sections, a task ends at the merged
 MR: there are no infra steps, no infra check in the gate, no releases and no deploys, and `type: infra`
 tasks are refused while they are open. Milestones still group tasks in `agentctl report`. See

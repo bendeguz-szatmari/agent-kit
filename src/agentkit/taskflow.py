@@ -30,6 +30,7 @@ from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, task_mr_descri
 from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
+from agentkit.reviewfeedback import FEEDBACK_FILE, RESPONSE_FILE, post_response
 from agentkit.runnerclient import AgentRun, RunnerError, git_identity
 from agentkit.runnerproto import ADMIN_DIR, AgentCall, StepSpec
 from agentkit.specparse import read_verdict
@@ -315,7 +316,7 @@ def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskR
     name = f"{SELECT_PREFIX}{stamp}"
     selection = f"agent/{name}"
     ctx.git.set_branch(selection, ctx.default_ref)
-    open_rows = db.list_tasks(ctx.conn, ("review",))
+    open_rows = db.list_open_mrs(ctx.conn)
     extra = candidate_prompt(candidates, open_rows, ctx)
     run = run_role(ctx, decision, RoleSpec("po", "selection", selection, name, "docs: story", extra=extra))
     ctx.client.cleanup(name)
@@ -417,6 +418,22 @@ def infra_check(ctx: Ctx, branch: str, workspace: str) -> tuple[bool, str]:
     return step.ok, step.output[-8000:]
 
 
+def review_hint(ctx: Ctx, row: db.TaskRow) -> str:
+    """The prompt's part about review feedback that is still being worked on ('' when there is none)."""
+    if not db.feedback_awaits_reply(ctx.conn, row.id):
+        return ""
+    return (
+        f"REVIEW FEEDBACK. The human reviewed the open {ctx.forge_info.mr_term}. Address every comment in "
+        f"specs/{row.id}/{FEEDBACK_FILE} and answer each one in specs/{row.id}/{RESPONSE_FILE}. Build on the "
+        "commits that are on the branch; never rewrite them."
+    )
+
+
+def _old_response(row: db.TaskRow, hint: str, first_round: bool) -> tuple[str, ...]:
+    """The previous review's answers are deleted before a new round, so they are never posted again."""
+    return (f"specs/{row.id}/{RESPONSE_FILE}",) if hint and first_round else ()
+
+
 def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
     if not deploy_code_exists(ctx, f"refs/heads/{row.branch}"):
         if row.type == TaskType.INFRA.value:
@@ -426,11 +443,15 @@ def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.
         log.info("%s: no deployment code yet, infra step skipped (infra-request.md deferred)", row.id)
         return db.update_task(ctx.conn, row, ctx.now(), step="developing")
     feedback = ""
+    review = review_hint(ctx, row)
     for attempt in range(1, ctx.profile.budget.max_qa_retries + 1):
-        extra = (
+        check = (
             f"Previous agentkit-infra-check output (fix every finding):\n```\n{feedback}\n```" if feedback else ""
         )
-        result = run_role(ctx, d, task_role(row, "infra", f"feat({row.id}): deployment changes", extra)).result
+        extra = "\n\n".join(part for part in (review, check) if part)
+        remove = _old_response(row, review, attempt == 1)
+        spec = task_role(row, "infra", f"feat({row.id}): deployment changes", extra, remove)
+        result = run_role(ctx, d, spec).result
         if result.status != "DONE":
             return _stop(ctx, row, task, result)
         ok, feedback = infra_check(ctx, row.branch, row.id)
@@ -443,12 +464,18 @@ def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.
 
 def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
     hints = [f"This is QA round {row.qa_round + 1}."]
-    for name in ("qa-report.md", "gate-report.md"):
+    review = review_hint(ctx, row)
+    if review:
+        hints.append(review)
+    # The reports of a first review round are from before the review: nothing in them is left to fix.
+    for name in () if review and row.qa_round == 0 else ("qa-report.md", "gate-report.md"):
         if branch_file(ctx, row, name) is not None:
             hints.append(f"Read specs/{row.id}/{name} from the previous round and fix every failure.")
     if task is not None and not ctx.profile.admin_mode:
         hints.append(f"Your backlog file is backlog/{task.file}; set `status: done` in your final commit.")
-    spec = task_role(row, "developer", f"feat({row.id}): implementation", "\n".join(hints))
+    message = f"fix({row.id}): address review" if review else f"feat({row.id}): implementation"
+    remove = _old_response(row, review, row.qa_round == 0)
+    spec = task_role(row, "developer", message, "\n".join(hints), remove)
     result = run_role(ctx, d, spec).result
     if result.status != "DONE":
         return _stop(ctx, row, task, result)
@@ -469,7 +496,14 @@ def qa_role(row: db.TaskRow, message: str) -> RoleSpec:
 
 
 def step_testing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
-    result = run_role(ctx, d, qa_role(row, f"test({row.id}): QA round {row.qa_round + 1}")).result
+    role = qa_role(row, f"test({row.id}): QA round {row.qa_round + 1}")
+    if db.feedback_awaits_reply(ctx.conn, row.id):
+        note = (
+            f"The human reviewed this work: read specs/{row.id}/{FEEDBACK_FILE}. Where it differs from "
+            "acceptance.md, the feedback wins."
+        )
+        role = replace(role, extra=note)
+    result = run_role(ctx, d, role).result
     if result.status == "BLOCKED":
         return _stop(ctx, row, task, result)
     verdict = read_verdict(branch_file(ctx, row, "qa-report.md"))
@@ -506,7 +540,8 @@ def step_gating(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db
         failed = db.update_task(ctx.conn, row, ctx.now(), gate_result="failed", head_sha=sha)
         return _next_round(ctx, failed, task, f"gate failed: {gate.summary}")
     passed = db.update_task(ctx.conn, row, ctx.now(), gate_result="success", head_sha=sha)
-    return open_review(ctx, passed, task, gate.summary)
+    opened = open_review(ctx, passed, task, gate.summary)
+    return row if opened.step == "gating" else opened  # still gating: wait for the next run's sync
 
 
 def _push_lease(ctx: Ctx, row: db.TaskRow) -> str | None:
@@ -515,8 +550,6 @@ def _push_lease(ctx: Ctx, row: db.TaskRow) -> str | None:
     After `agentctl retry` the row is new but the old remote branch may still exist: the human confirmed
     discarding it, so it is overwritten (with a lease on the state fetched at the start of this run).
     """
-    if row.mr_iid and row.head_sha:
-        return row.head_sha
     remote = ctx.git.remote_ref(row.branch)
     return ctx.git.rev_parse(remote) if ctx.git.ref_exists(remote) else None
 
@@ -561,12 +594,37 @@ def notify_runner_unavailable(ctx: Ctx, subject: str, gate: GateResult) -> None:
     )
 
 
+def _reviewed_meanwhile(ctx: Ctx, row: db.TaskRow, task: Task | None) -> db.TaskRow | None:
+    """Before pushing to an open MR: what the human did during the rework, if it changes the next step."""
+    if row.mr_iid is None:
+        return None
+    if ctx.forge.get_mr(row.mr_iid).state in ("merged", "closed"):
+        # Pushing now would recreate the branch and open a second MR; the next run's sync finishes the task.
+        log.info("%s was merged or closed during the rework; not pushing", ctx.forge_info.mr_ref(row.mr_iid))
+        return row
+    ctx.git.fetch()
+    remote = ctx.git.remote_ref(row.branch)
+    if not ctx.git.ref_exists(remote) or ctx.git.is_ancestor(remote, f"refs/heads/{row.branch}"):
+        return None
+    log.info("%s got new commits during the rework; moving the rework on top of them", row.id)
+    outcome = ctx.client.rebase(row.id, row.branch, f"refs/remotes/{remote}", ctx.identity)
+    if outcome.clean:
+        # Check the combined branch again: QA and gate, or for infra tasks (no QA) the gate on the next run.
+        step = "gating" if row.type == TaskType.INFRA.value else "testing"
+        return db.update_task(ctx.conn, row, ctx.now(), step=step)
+    ctx.client.cleanup(row.id)
+    return _stop(ctx, row, task, None, f"commits pushed to {row.branch} during the rework conflict with it")
+
+
 def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str) -> db.TaskRow:
     sha = branch_head(ctx, row.branch)
     changed = branch_changes(ctx, row.branch)
     problem = protected_problem(changed)
     if problem:
         return _stop(ctx, row, task, None, problem)
+    changed_by_human = _reviewed_meanwhile(ctx, row, task)
+    if changed_by_human is not None:
+        return changed_by_human
     ctx.git.push_branch(row.branch, force_with_lease_sha=_push_lease(ctx, row))
     ctx.forge.set_status(sha, "success", ctx.profile.gate.status_name, status_text(gate_summary), ref=row.branch)
     existing = ctx.forge.find_open_mr(row.branch)
@@ -600,6 +658,7 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
             "review",
         )
     )
+    post_response(ctx, updated)
     return updated
 
 
