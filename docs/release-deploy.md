@@ -24,7 +24,7 @@ of the checkout) into its outbox; the orchestrator copies them again without fol
 7. You run `agentctl approve-production <version>`. It shows what is on staging, asks for confirmation,
    then commits `releases/approvals/<version>-production` as you and pushes it.
 8. **Production:** the same artifact, with the same manifest checksum, is deployed. It is never
-   rebuilt. The deploy report is attached to the release on GitLab or GitHub and sent to Discord.
+   rebuilt. The deploy report is attached to the release on GitLab or GitHub and sent to Discord or Slack.
 
 **`agentkit-deploy` guarantees:**
 

@@ -46,7 +46,7 @@ deploying_staging -> on_staging -> awaiting_production -> deploying_production -
 `agentctl resume release <version>`.
 
 **Human handoff.** A task in `needs_human` or `blocked`, a failed build or deploy, or a pending
-production approval triggers a Discord message with the exact action needed and links. When an MR
+production approval triggers a Discord or Slack message with the exact action needed and links. When an MR
 exists, the same text is posted as an MR comment that @mentions you. To unblock a task, answer under
 `## Clarifications` in its backlog file on the default branch. It then resumes on the next run.
 

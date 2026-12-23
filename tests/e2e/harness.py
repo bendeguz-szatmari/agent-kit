@@ -21,7 +21,7 @@ from agentkit.context import Ctx
 from agentkit.deploy import DeployError, session
 from agentkit.deploystate import dev_config
 from agentkit.forge import MergeRequest
-from agentkit.notify import Delivery, RecordingChannel
+from agentkit.notify import Delivery, RecordingChannel, discord_payload
 from agentkit.orchestrator import make_ctx, run_once
 from agentkit.paths import ProjectPaths
 from agentkit.procs import SubprocessRunner
@@ -392,6 +392,11 @@ def pin_dummy_target(playbook_dir: Path, target: Path) -> None:
     inventory.write_text(pinned, encoding="utf-8")
 
 
+def discord(delivery: Delivery) -> dict[str, Any]:
+    """The Discord payload of a recorded delivery (the e2e profiles mention user 123)."""
+    return discord_payload(delivery, "123")
+
+
 # --- project -----------------------------------------------------------------------------------------------
 
 
@@ -460,7 +465,7 @@ class Project:
         return git("rev-parse", ref, cwd=self.origin)
 
     def sent(self, event_title_part: str = "") -> list[Delivery]:
-        return [d for d in self.channel.sent if event_title_part in d.payload["embeds"][0]["title"]]
+        return [d for d in self.channel.sent if event_title_part in d.message.title]
 
     def commit_on_main(
         self, files: dict[str, str], message: str, *, name: str = HUMAN_NAME, email: str = HUMAN_EMAIL

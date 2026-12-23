@@ -24,7 +24,8 @@ decides on its own.
 7. Host settings. GitLab: protected default branch, protected `v*` tags, "Pipelines must succeed". GitHub:
    rulesets for the default branch and `v*` tags with only you on the bypass list, no rebase merging,
    automatic head branch deletion.
-8. Discord (see [Discord setup](integrations.md#discord-setup)), with one test message per severity.
+8. Discord or Slack (see [Discord setup](integrations.md#discord-setup) and
+   [Slack setup](integrations.md#slack-setup)), with one test message per severity.
 9. Offers to help write the first backlog tasks. For a larger product, use `/plan-backlog` instead (see
    [below](#from-product-description-to-backlog)).
 

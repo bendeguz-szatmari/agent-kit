@@ -300,6 +300,15 @@ class DiscordSection(Frozen):
     mention_user_id: str = ""
 
 
+class SlackSection(Frozen):
+    alerts_webhook_env: str = "SLACK_WEBHOOK_ALERTS"
+    log_webhook_env: str = "SLACK_WEBHOOK_LOG"
+    mention_user_id: str = ""
+
+
+SLACK_MEMBER_ID_RE = re.compile(r"^[UW][A-Z0-9]{2,}$")
+
+
 class DailySummary(Frozen):
     enabled: bool = True
     time: str = "08:00"
@@ -320,8 +329,9 @@ DEFAULT_EVENTS: dict[str, Severity] = {
 
 
 class NotificationsSection(Frozen):
-    channel: Literal["discord", "none"] = "discord"
+    channel: Literal["discord", "slack", "none"] = "discord"
     discord: DiscordSection = DiscordSection()
+    slack: SlackSection = SlackSection()
     events: dict[str, Severity] = Field(default_factory=lambda: dict(DEFAULT_EVENTS))
     daily_summary: DailySummary = DailySummary()
 
@@ -329,7 +339,14 @@ class NotificationsSection(Frozen):
     def _mention(self) -> NotificationsSection:
         if self.channel == "discord" and not self.discord.mention_user_id.isdigit():
             raise ValueError("discord.mention_user_id must be your numeric Discord user ID")
+        if self.channel == "slack" and not SLACK_MEMBER_ID_RE.match(self.slack.mention_user_id):
+            raise ValueError("slack.mention_user_id must be your Slack member ID (e.g. U012AB3CD)")
         return self
+
+    @property
+    def webhooks(self) -> DiscordSection | SlackSection:
+        """Webhook env vars and mention ID of the selected channel (Discord's when the channel is none)."""
+        return self.slack if self.channel == "slack" else self.discord
 
 
 class Profile(Frozen):

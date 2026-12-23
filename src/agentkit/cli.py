@@ -31,13 +31,13 @@ from agentkit.context import Ctx
 from agentkit.forge import ForgeError, dry_run_forge
 from agentkit.gitops import Git
 from agentkit.locks import LockBusyError, exclusive
-from agentkit.notify import build_payload
+from agentkit.notify import render_for, route
 from agentkit.orchestrator import make_ctx, pm_decision
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.procs import SubprocessRunner, dry_run_enabled
 from agentkit.profile import DeployDisabledError, ProfileError, Severity, load_profile
 from agentkit.releaseflow import builder, ingest_deploy_results
-from agentkit.report import discord_message, render_report
+from agentkit.report import chat_message, render_report
 from agentkit.reportcollect import ReportError, collect
 from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
 from agentkit.syslayout import load_layout
@@ -247,13 +247,13 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(text, end="")
     if not args.post:
         return EXIT_OK
-    message = discord_message(reports, ctx.profile.project.name)
-    delivery = build_payload(message, Severity.LOW, ctx.profile.project.name, "", ctx.clock.now())
+    message = chat_message(reports, ctx.profile.project.name)
+    delivery = route(message, Severity.LOW, ctx.profile.project.name, ctx.clock.now())
     if ctx.dry_run:
-        print(json.dumps(delivery.payload, indent=2))
+        print(json.dumps(render_for(ctx.profile.notifications, delivery), indent=2))
         return EXIT_OK
     if not ctx.notifier.send_raw(delivery):
-        raise CliError("could not post the report to the Discord log channel (webhook configured?)")
+        raise CliError("could not post the report to the log channel (webhook configured?)")
     return EXIT_OK
 
 
@@ -487,7 +487,9 @@ def _add_planning_commands(add: AddCommand) -> None:
     p.add_argument("--yes", action="store_true")
     p = add("report", cmd_report, "milestone progress and staging checklist (Markdown)")
     p.add_argument("milestone", nargs="?")
-    p.add_argument("--post", action="store_true", help="also post a compact summary to the Discord log channel")
+    p.add_argument(
+        "--post", action="store_true", help="also post a compact summary to the log channel (Discord or Slack)"
+    )
     p.add_argument("--out", type=Path, default=None, help="write the Markdown to this file")
 
 

@@ -58,7 +58,7 @@ def matrix(offering: Offering, tier: Tier) -> Matrix:
         AuthMode.PROJECT_TOKEN,
         (AuthMode.PROJECT_TOKEN, AuthMode.BOT_USER),
         f"Create a project access token (available on every self-managed tier; {token_scopes}).",
-        "E-mails are sent only if the instance has SMTP configured; rely on Discord otherwise.",
+        "E-mails are sent only if the instance has SMTP configured; rely on Discord or Slack otherwise.",
         "If the instance uses an internal CA, set gitlab.ca_cert to the CA bundle path.",
     )
 

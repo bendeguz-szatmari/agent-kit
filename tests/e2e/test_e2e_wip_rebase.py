@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from harness import STATUS_NAME, Project, git, task_md
+from harness import STATUS_NAME, Project, discord, git, task_md
 
 pytestmark = pytest.mark.e2e
 
@@ -31,7 +31,7 @@ def test_wip_limit_stops_new_work_and_notifies_once(make_project: Callable[..., 
     wip = project.sent("WIP limit reached")
     assert len(wip) == 1
     assert wip[0].target == "log"
-    assert "1 agent MRs await review" in wip[0].payload["embeds"][0]["description"]
+    assert "1 agent MRs await review" in discord(wip[0])["embeds"][0]["description"]
 
     # Act: the MR is merged → the limit frees up and T-0002 starts
     project.forge.set_state(1, "merged", project.merge_into_main("feat/T-0001"))
@@ -95,7 +95,7 @@ def test_rebase_conflict_unresolved_needs_human_with_mr_comment(make_project: Ca
     assert "rebase" in body
     assert "automatic rebase failed" in body
     (delivery,) = project.sent("needs human")
-    assert delivery.payload["embeds"][0]["url"] == row.mr_url
+    assert discord(delivery)["embeds"][0]["url"] == row.mr_url
     # the local branch is back at the pushed head and the runner's clone was discarded
     assert git("rev-parse", "refs/heads/feat/T-0001", cwd=project.root) == old_head
     assert not (project.runner_clone / "T-0001").exists()

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from agentkit import db
 from agentkit.backlog import Milestone, Status, Task
-from agentkit.notify import EMBED_TOTAL_MAX, build_payload
+from agentkit.notify import EMBED_TOTAL_MAX, discord_payload, route
 from agentkit.profile import Severity
 from agentkit.report import (
     EnvStatus,
@@ -14,9 +14,9 @@ from agentkit.report import (
     ReleaseStatus,
     TaskEntry,
     TaskState,
+    chat_message,
     compact_checklist,
     deployment_status,
-    discord_message,
     milestone_sort_key,
     render_report,
     task_state,
@@ -145,11 +145,11 @@ def test_compact_checklist_is_cut_with_a_pointer() -> None:
     assert text.endswith("Full list: `agentctl report 0.1.0`")
 
 
-def test_discord_message_has_counts_stuck_items_and_fits_embed_limits() -> None:
+def test_chat_message_has_counts_stuck_items_and_fits_embed_limits() -> None:
     reports = [sample_report()] * 40
 
-    message = discord_message(reports, "demo")
-    payload = build_payload(message, Severity.LOW, "demo", "", datetime(2026, 12, 10, tzinfo=UTC)).payload
+    message = chat_message(reports, "demo")
+    payload = discord_payload(route(message, Severity.LOW, "demo", datetime(2026, 12, 10, tzinfo=UTC)), "")
 
     embed = payload["embeds"][0]
     assert embed["fields"][0]["name"] == "0.1.0: Walking skeleton"

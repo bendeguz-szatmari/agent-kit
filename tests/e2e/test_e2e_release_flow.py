@@ -7,7 +7,7 @@ import shutil
 from collections.abc import Callable
 
 import pytest
-from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, git, real_deploy_for, task_md
+from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, discord, git, real_deploy_for, task_md
 
 from agentkit import db
 from agentkit.deploy import DeployError, session
@@ -91,8 +91,8 @@ def test_release_flow_same_artifact_on_staging_and_production(
     assert "`sudo -n -u deploy /usr/local/bin/agentkit-deploy`" in deployer_prompt  # profile default user
     approval_needed = project.sent("is on staging")
     assert len(approval_needed) == 1
-    assert approval_needed[0].payload["content"] == "<@123>"  # high severity → @mention
-    assert approval_needed[0].payload["allowed_mentions"] == {"parse": [], "users": ["123"]}
+    assert discord(approval_needed[0])["content"] == "<@123>"  # high severity → @mention
+    assert discord(approval_needed[0])["allowed_mentions"] == {"parse": [], "users": ["123"]}
 
     # production refused without approval: by the orchestrator (no deployer run) and by agentkit-deploy itself
     assert project.run() == 0
@@ -145,7 +145,7 @@ def test_release_held_at_built_when_secret_missing(make_project: Callable[..., P
     assert "deployer" not in project.agents.roles()
     (held,) = project.sent("staging deploy on hold")
     assert held.target == "alerts"
-    assert "`agentctl secrets set staging vault_db_password`" in held.payload["embeds"][0]["description"]
+    assert "`agentctl secrets set staging vault_db_password`" in discord(held)["embeds"][0]["description"]
 
 
 def test_secret_set_after_tagging_unblocks_held_release(make_project: Callable[..., Project]) -> None:

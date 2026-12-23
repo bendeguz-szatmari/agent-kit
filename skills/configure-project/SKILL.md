@@ -90,8 +90,8 @@ Go through these groups, one at a time:
    `deploy.targets.hosts` is a map environment -> list of `{host, roles}`; `deploy.targets.domain` is a map
    environment -> hostname.
 8. **Workflow and notifications:** `workflow.max_open_mrs`, `auto_rebase_open_mrs`,
-   `auto_resume_on_backlog_edit`; `notifications.channel`, the env var names for the two webhooks, the
-   Discord user ID (step 7), event severities, daily summary time.
+   `auto_resume_on_backlog_edit`; `notifications.channel` (`discord`, `slack` or `none`), the env var names for the two webhooks, the
+   Discord user ID or Slack member ID (step 7), event severities, daily summary time.
 9. **Models and budget:** per-role models; `budget` thresholds, `usage_source` (`statusline`, or `none` if
    usage data never arrives in headless runs, see the README), `max_qa_retries`, `max_turns` overrides,
    `agent_timeout_minutes`.
@@ -281,9 +281,10 @@ Walk the human through these (Settings -> Rules -> Rulesets, and Settings -> Gen
    with the workflow files as they are on the branch, which agents cannot change. Decide whether their
    checks should also be required. Agent-kit itself does not need Actions.
 
-## Step 7: Discord
+## Step 7: Discord or Slack
 
-Walk through these steps (the README has the same list):
+Ask which one the human uses (`notifications.channel`). For Discord, walk through these steps
+(docs/integrations.md has the same list):
 
 1. Create two channels, e.g. `#agent-alerts` and `#agent-log`.
 2. For each: Edit Channel -> Integrations -> Webhooks -> New Webhook -> Copy Webhook URL.
@@ -298,6 +299,15 @@ Walk through these steps (the README has the same list):
    without a mention; `low` to the log webhook. Reference the webhook only as `"$ENV_VAR_NAME"` in the
    command, never expand or print it.
 7. Ask the human to confirm that the critical message pinged their phone.
+
+For Slack, walk through docs/integrations.md "Slack setup": two channels, a Slack app with one incoming webhook
+per channel, the URLs in the env vars named by `notifications.slack.alerts_webhook_env` and `log_webhook_env`
+(never pasted into the chat), and the member ID (`U...`) in `notifications.slack.mention_user_id`. Then send one
+test message per severity with curl (`-H 'Content-Type: application/json'`), each with
+`"attachments": [{"color": "#RRGGBB", "blocks": [...]}]` (critical `#E53935`, high `#FB8C00`, normal `#FDD835`,
+low `#9E9E9E`): `critical` and `high` to the alerts webhook with `"text": "<@MEMBER_ID> test"`, `normal` to the
+alerts webhook without a mention, `low` to the log webhook. Reference the webhook only as `"$ENV_VAR_NAME"`,
+never expand or print it. Ask the human to confirm that the critical message pinged their phone.
 
 ## Step 8: First backlog tasks
 

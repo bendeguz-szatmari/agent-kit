@@ -17,7 +17,7 @@ older release branches.
 The full model is in [docs/security.md](docs/security.md). The boundaries we consider in scope:
 
 - **Agents and all repo code** (gate steps, builds, infra checks) run as `agentkit-runner`, which must not
-  obtain the orchestrator's GitLab token or Discord webhooks, nor execute code as the orchestrator.
+  obtain the orchestrator's GitLab token or Discord or Slack webhooks, nor execute code as the orchestrator.
 - **Results** return only as git bundles; nothing from the runner's repository or git config may execute as
   the orchestrator.
 - **`agentkit-deploy`** (the only path to Ansible against real hosts, run as the `deploy` user) must deploy

@@ -5,7 +5,7 @@ scripts, Gradle builds, ansible-lint plugins) runs only as the runner user, whic
 
 | User | Runs | Can read | Cannot read |
 |---|---|---|---|
-| **orchestrator** (O, default `orchestrator`) | cron, `agentkit-orchestrate`, `agentctl`. Never executes repo code | the project (owner), SQLite, `/etc/agentkit/agent.env` (GitLab or GitHub token, Discord webhooks), the exchange dir, the runner's outbox (traverse ACL + no-follow copies) | `/home/deploy`, the runner's clones and Claude login |
+| **orchestrator** (O, default `orchestrator`) | cron, `agentkit-orchestrate`, `agentctl`. Never executes repo code | the project (owner), SQLite, `/etc/agentkit/agent.env` (GitLab or GitHub token, Discord or Slack webhooks), the exchange dir, the runner's outbox (traverse ACL + no-follow copies) | `/home/deploy`, the runner's clones and Claude login |
 | **runner** (R, `agentkit-runner`) | `agentkit-runner-exec`: every agent (`claude -p`), the gate, the build, `agentkit-infra-check` | its own home/runner root, bundles in `/var/lib/agentkit/exchange/<project>/`, anything world-readable on the host | the project (`o-rwx`, no ACL), `agent.env`, O's process environment (`/proc/<pid>/environ` of another user), `/home/deploy` |
 | **deploy** (`deploy`) | `agentkit-deploy` (Ansible) | the project via ACL `u:deploy:rX` (artifacts, `pipeline.db`), its state dir, SSH key, vault password | — |
 

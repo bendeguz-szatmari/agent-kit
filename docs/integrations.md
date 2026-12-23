@@ -1,4 +1,4 @@
-# Git hosts, Discord and rate limits
+# Git hosts, Discord, Slack and rate limits
 
 The profile names the host with `forge: gitlab` or `forge: github` and has only that host's section.
 
@@ -79,7 +79,25 @@ Confirm this behavior on your instance (step 6A of [`/configure-project`](config
    choose **Copy User ID**. Put it in `notifications.discord.mention_user_id`.
 5. On your phone, set `#agent-alerts` notifications to **All Messages**.
 
-Routing:
+## Slack setup
+
+Set `notifications.channel: slack` in the profile.
+
+1. Create two channels, e.g. `#agent-alerts` and `#agent-log`.
+2. Create a Slack app for the workspace (api.slack.com/apps, then **Create New App**, then **From
+   scratch**). In **Incoming Webhooks**, turn them on, then **Add New Webhook to Workspace** once per
+   channel and copy each **Webhook URL**.
+3. Put the URLs in `/etc/agentkit/agent.env` as `SLACK_WEBHOOK_ALERTS` and `SLACK_WEBHOOK_LOG` (or
+   whatever names `notifications.slack.*_webhook_env` uses). They are secrets: never put them in the repo.
+4. Your member ID: click your profile picture, then **Profile**, then the **⋮** menu, then **Copy member
+   ID** (it starts with `U`). Put it in `notifications.slack.mention_user_id`.
+5. On your phone, set `#agent-alerts` notifications to **All new messages**.
+
+The message text is the title, preceded by your mention on `critical` and `high`. The description, fields
+and footer follow in an attachment colored by severity. Text from the pipeline is escaped, so it cannot
+ping anyone or form links, and links do not unfurl.
+
+Routing (Discord and Slack):
 
 | Severity | Channel | Mention | Color |
 |---|---|---|---|
