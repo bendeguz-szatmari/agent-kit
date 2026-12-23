@@ -37,26 +37,28 @@ Each step depends on the one before; the details are in the linked docs.
 1. **Use a dedicated VM or server** running a [supported Linux distribution](docs/install.md#prerequisites),
    not a workstation. The installer prepares the rest, including the **orchestrator user** that cron runs as
    (default `orchestrator`, change it with `--orchestrator-user`).
-2. **System install, first run (root).** Installs missing prerequisites, the tool, the users and the sudo
-   rules ([System part](docs/install.md#system-part-root-once-per-server)). Preview the plan with
-   `--print-deps`.
+2. **Install (root).** Without options, the installer asks for what it needs, explains every step and confirms
+   once ([Interactive install](docs/install.md#interactive-install)). It installs missing prerequisites, the
+   tool, the users and the sudo rules, clones your project and adds agent-kit's files to it.
    ```bash
    git clone https://github.com/bendeguz-szatmari/agent-kit.git /opt/src/agent-kit   # any path, as root
+   sudo /opt/src/agent-kit/install.sh
+   ```
+   It ends with a checklist of the steps below.
+3. **Or install with options (for scripts).** The same without questions, in place of step 2: the system part,
+   your project, the system part again with the project, then the project part. Preview with `--print-deps`.
+   ```bash
    sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
      --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" --deploy-user deploy
-   ```
-3. **Get the project, then finish the system install (root).** Clone your project as the orchestrator
-   user, then re-run the command with the project (it is idempotent; already-done steps are skipped):
-   ```bash
    sudo -iu orchestrator git clone <your GitLab or GitHub project> /home/orchestrator/projects/myapp
    sudo /opt/src/agent-kit/install.sh --system --yes --install-claude \
      --extra-packages "<your toolchain, e.g. openjdk-21-jdk maven>" --deploy-user deploy \
      --project /home/orchestrator/projects/myapp \
      --remote-url <git URL the deploy user can read>
+   sudo -iu orchestrator /opt/src/agent-kit/install.sh /home/orchestrator/projects/myapp
    ```
-   If the orchestrator user and the project already exist, the single second command is enough. Read the
-   output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
-   It also gives the runner its own rootless Docker for tests that start containers (`--no-docker` skips
+   Read the output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
+   Both ways give the runner its own rootless Docker for tests that start containers (`--no-docker` skips
    it, `--docker-data-dir` moves the images to a larger disk; see
    [Rootless Docker](docs/install.md#rootless-docker-for-the-runner)).
 4. **Log the runner in to Claude (interactive, once).**
@@ -67,9 +69,8 @@ Each step depends on the one before; the details are in the linked docs.
    ```
 5. **Give the deploy user its credentials (root):** the SSH key for the target hosts, the vault password
    file and read access to `--remote-url` ([Credentials](docs/install.md#credentials-after-the-system-part)).
-6. **Project part and configuration (orchestrator user).**
+6. **Configure the project (orchestrator user).**
    ```bash
-   /opt/src/agent-kit/install.sh /home/orchestrator/projects/myapp      # project part
    cd /home/orchestrator/projects/myapp && claude                       # then: /configure-project
    ```
    [`/configure-project`](docs/configure.md#configure-project) walks you through the profile, GitLab or GitHub,
@@ -88,14 +89,15 @@ Each step depends on the one before; the details are in the linked docs.
    `agentctl status <id>`, `agentctl logs <id>` and `agentctl report` to follow along, and `agentctl pause` to
    stop at any time.
 
-To update later, pull the kit checkout and run `sudo ./install.sh --update`: it reuses the install's options,
-backs up the pipeline state and the agent files, and refreshes both parts (see [Updating](docs/install.md#updating)).
+To update later, run `sudo ./install.sh` again and choose Upgrade: it pulls the kit, lets you review the
+options and offers to commit and push the changed project files. For scripts, pull the kit checkout and run
+`sudo ./install.sh --update --yes`. Both reuse the install's options, back up the pipeline state and the agent files, and refresh both parts (see [Updating](docs/install.md#updating)).
 
 ## Documentation
 
 | Topic | Contents |
 |---|---|
-| [Install](docs/install.md) | prerequisites, `--system` options and steps, layout options, credentials, the project part, updating |
+| [Install](docs/install.md) | prerequisites, interactive install, `--system` options and steps, layout options, credentials, the project part, updating |
 | [Configure](docs/configure.md) | `/configure-project`, from product description to backlog, milestones |
 | [Operations](docs/operations.md) | secrets for cron, the crontab, what one run does, troubleshooting |
 | [Pipeline](docs/pipeline.md) | task and release state machine, human handoff, the test gate |

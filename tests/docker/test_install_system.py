@@ -7,7 +7,9 @@ AGENTKIT_SKIP_DOCKER=1. Select one distribution with -k, e.g. `pytest tests/dock
 from __future__ import annotations
 
 import os
+import pty
 import re
+import select
 import shutil
 import subprocess
 import time
@@ -249,3 +251,110 @@ def check_admin_repo(container: str) -> None:
     ok(container, f"runuser -u deploy -- git -c safe.directory='*' -C {admin}.git rev-parse main")
     plan = ok(container, UPDATE.format("--dry-run"), timeout=INSTALL_TIMEOUT)
     assert f"{admin}.git" in plan, plan
+
+
+# A project origin the orchestrator may read and push to, and the kit as a checkout with a remote.
+WIZARD_SETUP = f"""
+set -e
+apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null
+useradd --create-home --shell /bin/bash orchestrator
+git config --global user.name Alice && git config --global user.email a@example.com
+{ORCH} git config --global user.name Alice && {ORCH} git config --global user.email a@example.com
+git config --global init.defaultBranch main
+rm -rf /srv/origin.git /srv/proj && git init -q --bare /srv/origin.git
+git clone -q /srv/origin.git /tmp/seed 2>/dev/null && cd /tmp/seed
+echo '# demo' >README.md && git add -A && git commit -q -m init && git push -q origin HEAD:main
+chown -R orchestrator: /srv/origin.git
+chown -R root: /opt/agent-kit && cd /opt/agent-kit
+git init -q && git add -A && git commit -q -m kit
+git clone -q --bare /opt/agent-kit /opt/kit.git
+git remote add origin /opt/kit.git && git fetch -q && git branch -q -u origin/main
+"""
+
+
+def wizard(container: str, *answers: tuple[str, str]) -> str:
+    """Run install.sh on a pseudo-terminal; type each answer once its prompt is on the screen."""
+    master, slave = pty.openpty()
+    command = ["docker", "exec", "-it", container, "/opt/agent-kit/install.sh"]
+    process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    out, seen, waiting = "", 0, list(answers)
+    deadline = time.monotonic() + INSTALL_TIMEOUT
+    try:
+        while True:
+            assert time.monotonic() < deadline, f"timed out waiting for {waiting[:1]}:\n{out}"
+            if select.select([master], [], [], 1)[0]:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:  # the other end is closed
+                    break
+                out += chunk.decode(errors="replace").replace("\r", "")
+            elif process.poll() is not None:
+                break
+            if waiting and (found := out.find(waiting[0][0], seen)) >= 0:
+                seen = found + len(waiting[0][0])
+                os.write(master, f"{waiting.pop(0)[1]}\n".encode())
+        assert process.wait(timeout=60) == 0, out
+    finally:
+        process.kill()
+        os.close(master)
+    assert not waiting, f"never asked: {waiting}\n{out}"
+    print(out)
+    return out
+
+
+@pytest.mark.parametrize("container", ["ubuntu"], indirect=True)
+def test_wizard_installs_and_upgrades(container: str) -> None:
+    ok(container, WIZARD_SETUP, timeout=300)
+
+    out = wizard(
+        container,
+        ("User [orchestrator]:", ""),
+        ("Choice [1]:", "1"),
+        ("Git URL:", "/srv/origin.git"),
+        ("Choice [1]:", "1"),
+        ("Directory [", ""),
+        ("Set up deploy? [Y/n]", ""),
+        ("Deploy user (created if missing) [deploy]:", ""),
+        ("Git URL for the deploy user [/srv/origin.git]:", ""),
+        ("Set up rootless Docker? [y/N]", ""),
+        ("Install Claude Code for agentkit-runner? [Y/n]", "n"),
+        ("Packages, separated by spaces [none]:", ""),
+        ("Change them? [y/N]", ""),
+        ("Start? [y/N]", "y"),
+    )
+    assert "It cannot be set up right now: systemd is not running here." in out
+    assert "[10/10] Save the options" in out
+    assert "Configure the project" in out
+    project = "/home/orchestrator/projects/origin"
+    ok(container, f"{ORCH} test -f {project}/.claude/agents/qa.md")
+    conf = ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    assert {f"project={project}", "remote_url=/srv/origin.git", "deploy=1", "docker=0"} <= set(conf)
+
+    ok(container, f"cd {project} && {ORCH} git add -A && {ORCH} git commit -q -m kit && {ORCH} git push -q")
+    ok(
+        container,
+        "git clone -q /opt/kit.git /tmp/kit && cd /tmp/kit && echo 'New rule.' >>agents/qa.md"
+        " && git commit -q -a -m 'Better QA' && git push -q",
+    )
+
+    out = wizard(
+        container,
+        ("Choice [1]:", "1"),
+        ("Get them? [Y/n]", ""),
+        ("Change number [go on]:", "10"),
+        ("New value", "50%"),
+        ("Change number [go on]:", ""),
+        ("Update now? [y/N]", "y"),
+        ("Show the full diff? [y/N]", "n"),
+        ("Commit these files and push them to origin/main? [y/N]", "y"),
+    )
+    assert "Better QA" in out
+    assert "Starting the new version of the installer." in out
+    assert "Pushed to origin/main." in out
+    assert "agentkit-validate failed" in out  # the profile is still the template, so it stays paused
+    assert "project files changed" not in out
+    assert "runner_memory=50%" in ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    pushed = ok(container, f"{ORCH} git -C /srv/origin.git show --name-only --format=%s main")
+    assert pushed.split() == ["Update", "agent-kit", "to", pushed.split()[3], ".claude/agents/qa.md"]
+    ok(container, f"test -e {project}/.agents/state/paused")

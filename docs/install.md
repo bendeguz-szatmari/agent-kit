@@ -27,6 +27,28 @@ a supported Linux distribution: Debian/Ubuntu (apt), RHEL/Rocky/AlmaLinux/CentOS
 | `glab` / `gh` (optional) | a convenience for you only. The kit itself talks to GitLab or GitHub over the REST API | no |
 | Docker with its rootless extras, `uidmap`, `slirp4netns`, `dbus-user-session` | a rootless Docker daemon for `agentkit-runner`, so tests can start containers (Testcontainers, Compose services); `agentkit-infra-check` also uses it for its container idempotency test. See [Rootless Docker for the runner](#rootless-docker-for-the-runner) | yes, from Docker's own repository when `dockerd-rootless-setuptool.sh` is missing (skip with `--no-docker`) |
 
+## Interactive install
+
+```bash
+sudo ./install.sh
+```
+
+Without options and on a terminal, the installer asks for the options below and explains each question. It
+then shows a summary: your choices, the prerequisites it will install, the numbered steps and the same install
+as commands with options. Nothing is installed before you confirm. Each step prints what it does and why.
+
+It covers the system part, cloning the project (or using a checkout that is on the server) and the project
+part, also for a new [admin repo](#admin-repo-mode), and ends with a checklist of what is left for you: logins,
+credentials, `/configure-project` and cron.
+
+- **Private repositories.** A new orchestrator user has no access to them yet. When the clone fails, you can
+  have an SSH key created and shown, try again, change the URL, or skip the project and add it later.
+- **URLs with a token in them** are refused, because the options are saved in a file every user can read.
+- **If it stops half-way,** fix the problem and run it again: finished steps are recognised, and the questions
+  are asked again.
+- **On a server that has agent-kit,** it offers to [upgrade](#updating) or to run the questions again with your
+  saved answers. For a non-default etc dir, run `sudo ./install.sh --etc-dir DIR`.
+
 ## System part (root, once per server)
 
 ```bash
@@ -316,7 +338,17 @@ git -C /opt/src/agent-kit pull --ff-only
 sudo /opt/src/agent-kit/install.sh --update                # --dry-run first to see the plan
 ```
 
-It installs the checkout as it is (it refuses uncommitted changes unless you pass `--allow-dirty`), shows
+**Interactive upgrade:** `sudo ./install.sh` and choose Upgrade. It does the same, explains each step, and also:
+
+- fetches the kit, lists the new commits and offers a fast-forward pull (as the owner of the checkout), then
+  continues with the new installer;
+- lists the saved options and lets you change them, except the locations;
+- offers to commit the changed project files and push them to the default branch, and resumes the pipeline if
+  validation passed and it was not paused before. It offers this only if the project was clean, on its default
+  branch and level with the remote before the update, and the orchestrator user can reach the remote without a
+  password. Otherwise it says why, and you finish by hand as below.
+
+`--update` installs the checkout as it is (it refuses uncommitted changes unless you pass `--allow-dirty`), shows
 the plan with every option and where its value comes from (`saved`, `derived`, `override` or `default`) and
 the commits since the last install, and asks for confirmation (`--yes` skips it). Then:
 
