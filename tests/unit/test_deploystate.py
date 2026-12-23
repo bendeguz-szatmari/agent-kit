@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
-from agentkit.deploystate import DeployConfigError, config_from_data, results_dir
+from agentkit.deploystate import DeployConfigError, config_from_data, dev_config, results_dir
 
 
 @pytest.fixture
@@ -55,3 +56,27 @@ def test_config_from_data_reads_all_fields(tmp_path: Path) -> None:
         Path("/s/mirror.git"),
         Path("/t"),
     )
+
+
+def test_config_reads_the_admin_remote(tmp_path: Path) -> None:
+    data = {"project_root": str(tmp_path), "remote_url": "https://example.com/app.git", "state_dir": "/srv/s"}
+
+    plain = config_from_data(data, sudo=True)
+    admin = config_from_data({**data, "admin_remote_url": "https://example.com/admin.git"}, sudo=True)
+
+    assert plain.admin_remote_url == ""
+    assert admin.admin_remote_url == "https://example.com/admin.git"
+    assert admin.admin_mirror == Path("/srv/s/admin-mirror.git")
+
+
+def test_dev_config_in_an_admin_checkout_names_both_remotes(tmp_path: Path) -> None:
+    root = tmp_path / "admin"
+    code = root / ".agents" / "code"
+    for repo, url in ((root, "/hub/admin.git"), (code, "https://example.com/app.git")):
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", url], check=True)
+
+    config = dev_config(root)
+
+    assert (config.remote_url, config.admin_remote_url) == ("https://example.com/app.git", "/hub/admin.git")

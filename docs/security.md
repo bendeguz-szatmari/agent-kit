@@ -175,6 +175,13 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   and settings come from the admin repo's default branch, copied outside the clone for the run. The guard
   hook is not a sandbox here either: protect the admin repo's default branch like the code repo's, and keep
   the hub where only the orchestrator and you can write.
+- **Deploy in admin repo mode** keeps a second deploy-owned mirror, of the admin repo (`admin_remote_url`
+  in `deploy.yaml`). The profile and the production approvals come only from it, never from the code repo.
+  The orchestrator commits specs to that repo as the agent, so agentkit-deploy uses the profile only when
+  every commit that ever touched it is a human's on the default branch's first-parent chain (the same rule
+  as the approvals). The orchestrator never commits the profile, so an agent commit touching it is an
+  incident: deploys stop until the admin repo's history no longer has it. Deploy records name the admin
+  commit they used.
 - **Without deploy** (`--no-deploy`) there is no deploy user and no deploy sudo rule, so the runner has
   no way to start anything as another user; the rest of this model is unchanged.
 - **The deploy user reads the whole project** via its ACL (as before), and the orchestrator keeps the

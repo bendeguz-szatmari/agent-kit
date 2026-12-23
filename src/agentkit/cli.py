@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
-from agentkit.adminstore import AdminStoreError
+from agentkit.adminstore import AdminStoreError, spec_path
 from agentkit.approvals import approval_path
 from agentkit.backlog import (
     FILE_RE,
@@ -94,8 +94,9 @@ def confirm(prompt: str, expected: str = "y") -> bool:
 
 
 def human_git(ctx: Ctx) -> Git:
-    """Git as the human: own identity and credentials, no agent askpass."""
-    return Git(ctx.runner, ctx.paths.root)
+    """Git on the code repo as the human: own identity and credentials, no agent askpass. In admin repo mode
+    that is the orchestrator's code clone, not the admin checkout."""
+    return Git(ctx.runner, ctx.git.repo)
 
 
 def human_commit_on_default(ctx: Ctx, rel_path: str, content: str, message: str) -> str:
@@ -206,7 +207,7 @@ def cmd_drop(args: argparse.Namespace) -> int:
 
 def cmd_promote(args: argparse.Namespace) -> int:
     ctx = ctx_from(args, need_forge=False)
-    human_git(ctx).fetch()
+    ctx.admin.git.fetch()
     files = ctx.admin.git.read_dir(ctx.admin.default_ref, "backlog")
     try:
         tasks = parse_backlog(files)
@@ -284,7 +285,9 @@ def cmd_release_tag(args: argparse.Namespace) -> int:
         return EXIT_FAILURE
     git.create_annotated_tag(tag, mr.merge_commit_sha, f"Release {args.version}", None)
     git.push_ref(f"refs/tags/{tag}")
-    notes = ctx.git.show_file(tag, f"specs/release-{args.version}/release-notes.md") or f"Release {args.version}"
+    workspace = f"release-{args.version}"
+    in_tag = None if ctx.profile.admin_mode else ctx.git.show_file(tag, spec_path(workspace, "release-notes.md"))
+    notes = in_tag or ctx.admin.spec(workspace, "release-notes.md", None) or f"Release {args.version}"
     ctx.forge.create_release(tag, f"Release {args.version}", notes)
     db.update_release(ctx.conn, rel, ctx.now(), step="tagged", tag_sha=mr.merge_commit_sha)
     print(f"tagged {tag}; the orchestrator builds it on the next run")
@@ -354,7 +357,7 @@ def cmd_secrets(args: argparse.Namespace) -> int:
         ref = ctx.default_ref
         missing = missing_secrets(ctx.git, ctx.profile, ref, args.env)
         if args.action == "list":
-            store = SecretStore(ctx.profile, ctx.runner, ctx.paths.root)
+            store = SecretStore(ctx.profile, ctx.runner, ctx.git.repo)
             print("set: " + (", ".join(sorted(store.names(args.env))) or "-"))
         print("missing: " + (", ".join(missing) or "none"))
         return EXIT_OK if not missing else EXIT_FAILURE
@@ -458,7 +461,7 @@ def cmd_infra_bootstrap(args: argparse.Namespace) -> int:
         ok, feedback = infra_check(ctx, branch, workspace)
         if ok:
             ctx.git.push_branch(branch)
-            notes = ctx.git.show_file(f"refs/heads/{branch}", f"specs/{workspace}/infra-notes.md")
+            notes = ctx.admin.spec(workspace, "infra-notes.md", branch)
             mr = ctx.forge.create_mr(
                 branch,
                 ctx.profile.default_branch,

@@ -46,10 +46,16 @@ class DeployConfig:
     remote_url: str
     state_dir: Path
     token_file: Path | None = None
+    # Admin repo mode: the admin repo's remote; the profile and approvals come from its mirror.
+    admin_remote_url: str = ""
 
     @property
     def mirror(self) -> Path:
         return self.state_dir / "mirror.git"
+
+    @property
+    def admin_mirror(self) -> Path:
+        return self.state_dir / "admin-mirror.git"
 
     @property
     def artifacts(self) -> Path:
@@ -108,12 +114,16 @@ def config_from_data(data: dict[str, Any], sudo: bool) -> DeployConfig:
         remote_url=remote_url or origin_url(root),
         state_dir=Path(str(data.get("state_dir") or system_state_dir(root))),
         token_file=Path(str(token_file)) if token_file else None,
+        admin_remote_url=str(data.get("admin_remote_url") or ""),
     )
 
 
 def dev_config(project_root: Path) -> DeployConfig:
     """No config file and not under sudo (tests, development): everything derived from the project."""
     root = project_root.resolve()
+    code = root / ".agents" / "code"
+    if (code / ".git").is_dir():  # admin repo mode: the root is the admin checkout
+        return DeployConfig(root, origin_url(code), root / DEV_RESULTS, admin_remote_url=origin_url(root))
     return DeployConfig(root, origin_url(root), root / DEV_RESULTS)
 
 

@@ -52,7 +52,11 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..
 
     def factory(backlog: dict[str, str], **kwargs: Any) -> Project:
         admin = kwargs.pop("admin", False)
-        project = create_admin_project(tmp_path, backlog) if admin else create_project(tmp_path, backlog, **kwargs)
+        project = (
+            create_admin_project(tmp_path, backlog, **kwargs)
+            if admin
+            else create_project(tmp_path, backlog, **kwargs)
+        )
         real_make_ctx = cli.make_ctx
 
         def make_ctx(paths: Any, profile: Any, **kw: Any) -> Any:

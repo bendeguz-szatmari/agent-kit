@@ -350,7 +350,8 @@ class StubAgents:
     def _release_manager(self, request: AgentRequest) -> AgentResult:
         version = request.task.removeprefix("release-")
         _write(request.cwd / "CHANGELOG.md", f"# Changelog\n\n## {version}\n\n- T-0001\n")
-        _write(request.cwd / "specs" / f"release-{version}" / "release-notes.md", f"Release {version} notes\n")
+        notes = self._kit(request) / "specs" / f"release-{version}" / "release-notes.md"
+        _write(notes, f"Release {version} notes\n")
         return AgentResult("DONE", "release prepared")
 
     def _deployer(self, request: AgentRequest) -> AgentResult:
@@ -375,7 +376,7 @@ def real_deploy_for(project_root: Path) -> Callable[[AgentRequest], AgentResult]
                 code = deployer.deploy(environment, version, check=False)
         except DeployError as exc:
             return AgentResult("FAIL", str(exc))
-        report = request.cwd / ".agents" / "reports" / f"deploy-{environment}-{version}.md"
+        report = StubAgents._kit(request) / ".agents" / "reports" / f"deploy-{environment}-{version}.md"
         _write(report, f"# Deploy {version} to {environment}\n\nexit {code}\n")
         return AgentResult("DONE" if code == 0 else "FAIL", f"deploy exit {code}")
 
@@ -518,12 +519,7 @@ def create_project(
     for name, text in backlog.items():
         _write(seed / "backlog" / name, text)
     if deploy:
-        ansible = seed / "deploy" / "ansible"
-        shutil.copytree(KIT_ROOT / "templates" / "ansible", ansible)
-        (ansible / "requirements.yml").unlink()  # the dummy playbooks need no collections (no network in tests)
-        pin_dummy_target(ansible, Path(os.environ["AGENTKIT_DUMMY_TARGET_DIR"]))
-        for env in vault_index_envs:
-            _write(ansible / "group_vars" / env / "vault.index", "# names only\nvault_db_password\n")
+        _seed_ansible(seed, vault_index_envs)
     git("add", "-A", cwd=seed)
     git("commit", "-q", "-m", "initial", cwd=seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
     git("push", "-q", str(origin), "main", cwd=seed)
@@ -543,11 +539,24 @@ def agentctl(project: Project, *args: str) -> int:
     return cli.main(["--project", str(project.root), *args])
 
 
-def create_admin_project(tmp: Path, backlog: dict[str, str]) -> Project:
-    """Admin repo mode: the code repo (origin.git) holds only code; the admin hub (admin.git) holds the
-    profile, domain and backlog, and the project root is the orchestrator's checkout of it."""
-    raw = profile_dict(tmp / "unused-vault-password")
-    del raw["build"], raw["deploy"]
+def _seed_ansible(seed: Path, vault_index_envs: tuple[str, ...]) -> None:
+    ansible = seed / "deploy" / "ansible"
+    shutil.copytree(KIT_ROOT / "templates" / "ansible", ansible)
+    (ansible / "requirements.yml").unlink()  # the dummy playbooks need no collections (no network in tests)
+    pin_dummy_target(ansible, Path(os.environ["AGENTKIT_DUMMY_TARGET_DIR"]))
+    for env in vault_index_envs:
+        _write(ansible / "group_vars" / env / "vault.index", "# names only\nvault_db_password\n")
+
+
+def create_admin_project(tmp: Path, backlog: dict[str, str], *, deploy: bool = False) -> Project:
+    """Admin repo mode: the code repo (origin.git) holds only code (and the playbooks, with deploy); the
+    admin hub (admin.git) holds the profile, domain and backlog, and the project root is the orchestrator's
+    checkout of it."""
+    vault_password = tmp / "vault-password"
+    vault_password.write_text("dummy-vault-password\n", encoding="utf-8")
+    raw = profile_dict(vault_password)
+    if not deploy:
+        del raw["build"], raw["deploy"]
     origin = tmp / "origin.git"
     raw["admin_repo"] = {"code_remote_url": str(origin), "default_branch": "main"}
     profile = Profile.model_validate(raw)
@@ -557,6 +566,8 @@ def create_admin_project(tmp: Path, backlog: dict[str, str]) -> Project:
     git("init", "-q", "-b", "main", str(code_seed), cwd=tmp)
     _write(code_seed / "app.txt", "base\n")
     _write(code_seed / "CLAUDE.md", "# Conventions\n\nKeep app.txt to one line.\n")
+    if deploy:
+        _seed_ansible(code_seed, ("staging", "production"))
     git("add", "-A", cwd=code_seed)
     git("commit", "-q", "-m", "initial code", cwd=code_seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
     git("push", "-q", str(origin), "main", cwd=code_seed)

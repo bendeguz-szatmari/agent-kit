@@ -5,7 +5,7 @@
 # valid_remote_url, valid_memory_limit, valid_package_name, layout_value). Defines functions only.
 
 readonly INSTALL_CONF_KEYS=(
-  orchestrator_user deploy_user deploy_home project remote_url deploy
+  orchestrator_user deploy_user deploy_home project remote_url admin_remote_url deploy
   docker docker_data_dir runner_memory install_claude extra_packages kit_commit
 )
 
@@ -33,6 +33,7 @@ option_value() {
     deploy_home) printf '%s' "$DEPLOY_HOME" ;;
     project) printf '%s' "$PROJECT" ;;
     remote_url) printf '%s' "$REMOTE_URL" ;;
+    admin_remote_url) printf '%s' "$ADMIN_REMOTE_URL" ;;
     deploy) printf '%s' "$DEPLOY" ;;
     docker) printf '%s' "$RUNNER_DOCKER" ;;
     docker_data_dir) printf '%s' "$DOCKER_DATA_DIR" ;;
@@ -58,6 +59,7 @@ set_option() {
     deploy_home) [[ -z "$value" ]] || valid_layout_path "$value" || return 1; DEPLOY_HOME="$value" ;;
     project) [[ -z "$value" ]] || valid_project_path "$value" || return 1; PROJECT="$value" ;;
     remote_url) [[ -z "$value" ]] || valid_remote_url "$value" || return 1; REMOTE_URL="$value" ;;
+    admin_remote_url) [[ -z "$value" ]] || valid_remote_url "$value" || return 1; ADMIN_REMOTE_URL="$value" ;;
     deploy) valid_flag "$value" || return 1; DEPLOY="$value" ;;
     docker) valid_flag "$value" || return 1; RUNNER_DOCKER="$value" ;;
     docker_data_dir) [[ -z "$value" ]] || valid_layout_path "$value" || return 1; DOCKER_DATA_DIR="$value" ;;
@@ -144,6 +146,8 @@ derive_install_options() {
     [[ -z "$value" ]] || apply_saved_option "$deploy_yaml" 0 project "$value" derived
     value="$(yaml_value remote_url "$deploy_yaml")"
     [[ -z "$value" ]] || apply_saved_option "$deploy_yaml" 0 remote_url "$value" derived
+    value="$(yaml_value admin_remote_url "$deploy_yaml")"
+    [[ -z "$value" ]] || apply_saved_option "$deploy_yaml" 0 admin_remote_url "$value" derived
   fi
   if [[ -r "$sudoers" ]]; then
     value="$(sed -n "s/^\([a-z_][a-z0-9_-]*\) ALL=($RUNNER_USER) NOPASSWD: .*/\1/p" "$sudoers" | head -n 1)"
@@ -198,8 +202,8 @@ load_saved_options() {
 }
 
 readonly SHOWN_OPTIONS=(
-  orchestrator_user deploy_user deploy_home project remote_url deploy docker docker_data_dir runner_memory
-  install_claude extra_packages prefix bin_dir etc_dir state_dir runner_root
+  orchestrator_user deploy_user deploy_home project remote_url admin_remote_url deploy docker docker_data_dir
+  runner_memory install_claude extra_packages prefix bin_dir etc_dir state_dir runner_root
 )
 
 declare -A OPTION_SNAPSHOT=()

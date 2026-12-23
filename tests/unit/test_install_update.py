@@ -544,3 +544,38 @@ def test_backup_skips_a_project_with_a_network_remote(tmp_path: Path) -> None:
     ok(f'ORCH_USER="$(id -un)"\nbackup_admin_hub "{checkout}" "{tmp_path}/hub.bundle"')
 
     assert not (tmp_path / "hub.bundle").exists()
+
+
+def test_admin_remote_url_round_trips_and_is_derived(tmp_path: Path) -> None:
+    conf = tmp_path / "install.conf"
+    deploy = tmp_path / "deploy.yaml"
+    deploy.write_text(
+        "project_root: /home/orchi/projects/app-admin\nremote_url: git@gitlab.com:me/app.git\n"
+        "state_dir: /var/lib/agentkit/app-admin\nadmin_remote_url: /home/orchi/projects/app-admin.git\n",
+        encoding="utf-8",
+    )
+
+    saved = parse(
+        ok(
+            f'ADMIN_REMOTE_URL=git@gitlab.com:me/admin.git\ninstall_conf_text >"{conf}"\nADMIN_REMOTE_URL=""\n'
+            f'load_install_conf "{conf}"\n' + show("admin_remote_url")
+        )
+    )
+    derived = parse(
+        ok(
+            f'derive_install_options "{deploy}" /nonexistent /nonexistent /nonexistent\n'
+            + show("admin_remote_url")
+        )
+    )
+
+    assert saved == {"admin_remote_url": ("git@gitlab.com:me/admin.git", "saved")}
+    assert derived == {"admin_remote_url": ("/home/orchi/projects/app-admin.git", "derived")}
+
+
+def test_admin_remote_url_is_validated(tmp_path: Path) -> None:
+    conf = tmp_path / "install.conf"
+    write_conf(conf, admin_remote_url="--upload-pack=evil")
+
+    result = bash(f'load_install_conf "{conf}"')
+
+    assert result.returncode != 0

@@ -198,11 +198,8 @@ def check_write(ctx: Context, raw: str) -> Verdict:
     if reason:
         return deny(reason)
     if ctx.role == "deployer":
-        return (
-            OK
-            if _under(_rel(ctx.project, path), ".agents/reports")
-            else deny("deployer writes only .agents/reports/")
-        )
+        reports = ctx.kit(".agents/reports")
+        return OK if _under(_rel(ctx.project, path), reports) else deny(f"deployer writes only {reports}/")
     rel = _rel(ctx.worktree, path)
     if rel is None:
         return deny("writes must stay inside the task worktree")

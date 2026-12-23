@@ -2,7 +2,7 @@
 # agent-kit installer.
 #
 #   sudo ./install.sh --system [--deploy-user deploy] [--orchestrator-user <user>]
-#                         [--project <path> --remote-url <git-url>] [layout options]
+#                         [--project <path> --remote-url <git-url> [--admin-remote-url <git-url>]] [layout options]
 #       Root part, once per server: the orchestrator OS user (default "orchestrator"; created if missing,
 #       home 0750, must not be an admin), the '@includedir /etc/sudoers.d' line in /etc/sudoers (added and
 #       checked with visudo if missing), root-owned venv in <prefix>, entry points in <bin-dir>,
@@ -101,6 +101,7 @@ DEPLOY_USER="deploy"
 ORCH_USER="$DEFAULT_ORCH_USER"
 PROJECT=""
 REMOTE_URL=""
+ADMIN_REMOTE_URL=""
 STATE_DIR=""
 
 log() { printf '%s\n' "$*"; }
@@ -114,7 +115,7 @@ usage() {
   cat <<'EOF'
 Usage:
   sudo ./install.sh --system [--deploy-user deploy] [--deploy-home DIR] [--orchestrator-user <user>]
-                    [--project <path> --remote-url <git-url>] [layout options]
+                    [--project <path> --remote-url <git-url> [--admin-remote-url <git-url>]] [layout options]
   sudo ./install.sh --update [--dry-run] [--yes] [--allow-dirty] [--wait 30m] [--system options]
   ./install.sh [--force | --update-files] <project-path>
   ./install.sh --admin-repo --code-url <git-url> [--admin-url <git-url>] <admin-dir>
@@ -136,7 +137,7 @@ Prerequisites (--system installs what is missing, after printing the plan):
 
 Admin repo mode (project part; agent-kit's files in a separate repo, the code repo gets only code):
   --admin-repo         create <admin-dir> as a checkout of a new local hub <admin-dir>.git (or of
-                       --admin-url) holding the kit, profile, backlog, design and specs; deploy is off
+                       --admin-url) holding the kit, profile, backlog, design and specs
   --code-url URL       the code repository the agents work on (cloned into <admin-dir>/.agents/code)
   --admin-url URL      use this (empty or existing) remote as the admin hub instead of a local one
 
@@ -150,6 +151,9 @@ Deploy (on by default):
   --no-deploy          no deploy user, deploy.yaml, deploy state dir or deploy sudo rule; the profile then
                        has no build/deploy sections and tasks end at the merged MR (--remote-url optional)
   --deploy             the opposite (default; overrides a saved --no-deploy with --update)
+  --admin-remote-url URL  admin repo mode: the admin repo (remote or local hub path) the deploy user also
+                       mirrors; the profile and production approvals come from it (--remote-url names
+                       the code repo)
 
 Rootless Docker for agentkit-runner (on by default; needs systemd):
   --no-docker          skip it (by default Docker comes from Docker's repository when missing)
@@ -206,6 +210,7 @@ parse_args() {
       --runner-memory) RUNNER_MEMORY="${2:?--runner-memory needs a value}"; shift ;;
       --extra-packages) parse_extra_packages "${2?--extra-packages needs a value}"; shift ;;
       --remote-url) REMOTE_URL="${2:?--remote-url needs a value}"; shift ;;
+      --admin-remote-url) ADMIN_REMOTE_URL="${2:?--admin-remote-url needs a value}"; shift ;;
       --admin-repo) ADMIN_REPO=1 ;;
       --code-url) CODE_URL="${2:?--code-url needs a value}"; shift ;;
       --admin-url) ADMIN_URL="${2:?--admin-url needs a value}"; shift ;;
@@ -419,6 +424,7 @@ write_deploy_config() {
   token_line="$(existing_token_line)"
   tmp="$(mktemp)"
   printf 'project_root: %s\nremote_url: %s\nstate_dir: %s\n' "$PROJECT" "$REMOTE_URL" "$STATE_DIR" >"$tmp"
+  [[ -z "$ADMIN_REMOTE_URL" ]] || printf 'admin_remote_url: %s\n' "$ADMIN_REMOTE_URL" >>"$tmp"
   [[ -z "$token_line" ]] || printf '%s\n' "$token_line" >>"$tmp"
   if [[ -f "$CONFIG_DIR/deploy.yaml" ]] && cmp -s "$tmp" "$CONFIG_DIR/deploy.yaml"; then
     rm -f "$tmp"
@@ -426,7 +432,7 @@ write_deploy_config() {
     install -o root -g root -m 0644 "$tmp" "$CONFIG_DIR/deploy.yaml"
     rm -f "$tmp"
   fi
-  log "deploy config: $CONFIG_DIR/deploy.yaml (project_root: $PROJECT, remote_url: $REMOTE_URL)"
+  log "deploy config: $CONFIG_DIR/deploy.yaml (project_root: $PROJECT, remote_url: $REMOTE_URL${ADMIN_REMOTE_URL:+, admin_remote_url: $ADMIN_REMOTE_URL})"
 }
 
 sudoers_text() {
@@ -673,7 +679,7 @@ prepare_state_dir() {
 
 grant_traverse_on_ancestors() {
   local dir
-  dir="$(dirname "$PROJECT")"
+  dir="$(dirname "${1:-$PROJECT}")"
   while [[ "$dir" != "/" ]]; do
     if ! runuser -u "$DEPLOY_USER" -- test -x "$dir"; then
       setfacl -m "u:$DEPLOY_USER:--x" "$dir"
@@ -696,6 +702,26 @@ grant_project_read() {
   find "$PROJECT" -type d -exec setfacl -d -m "u:$DEPLOY_USER:rX" {} +
   log "acl: $DEPLOY_USER has read access to $PROJECT (incl. default ACLs for new files)"
 }
+
+# Admin repo mode with a local hub (a path, e.g. <admin dir>.git): the deploy user mirrors it, so it needs
+# read access there too. A hub reached over the network needs a read-only key or token instead.
+grant_admin_hub_read() {
+  local hub="${ADMIN_REMOTE_URL#file://}"
+  [[ "$hub" == /* ]] || return 0
+  [[ -d "$hub" ]] || die "admin repo hub not found: $hub"
+  hub="$(cd "$hub" && pwd -P)"
+  if ! command -v setfacl >/dev/null 2>&1; then
+    warn "setfacl not found; give $DEPLOY_USER read access to $hub yourself"
+    return
+  fi
+  grant_traverse_on_ancestors "$hub"
+  setfacl -R -m "u:$DEPLOY_USER:rX" "$hub"
+  find "$hub" -type d -exec setfacl -d -m "u:$DEPLOY_USER:rX" {} +
+  log "acl: $DEPLOY_USER has read access to the admin repo hub $hub"
+}
+
+# The profile of an admin repo mode project has an admin_repo section.
+project_in_admin_mode() { [[ -f "$PROJECT/.agents/profile.yaml" ]] && grep -q '^admin_repo:' "$PROJECT/.agents/profile.yaml"; }
 
 # Older versions let the deploy user run git in the agent-owned repository; it now uses its own mirror.
 remove_stale_safe_directory() {
@@ -723,6 +749,12 @@ system_install() {
     [[ -n "$REMOTE_URL" ]] || die "--remote-url is required with --project (the deploy user mirrors it; or --no-deploy)"
   fi
   [[ -z "$REMOTE_URL" ]] || valid_remote_url "$REMOTE_URL" || die "invalid --remote-url: $REMOTE_URL"
+  [[ -z "$ADMIN_REMOTE_URL" ]] || valid_remote_url "$ADMIN_REMOTE_URL" \
+    || die "invalid --admin-remote-url: $ADMIN_REMOTE_URL"
+  if [[ -n "$PROJECT" && "$DEPLOY" -eq 1 && -z "$ADMIN_REMOTE_URL" ]] && project_in_admin_mode; then
+    die "$PROJECT is an admin repo: pass --admin-remote-url <admin repo URL or hub path> too (the deploy user" \
+      "mirrors both: the code repo for tags and playbooks, the admin repo for the profile and approvals)"
+  fi
   ensure_dependencies
   ensure_sudoers_includedir
   ensure_orchestrator_user
@@ -751,6 +783,7 @@ system_install() {
       write_deploy_config
       prepare_state_dir
       grant_project_read
+      grant_admin_hub_read
     fi
     protect_project
     remove_stale_safe_directory
@@ -929,32 +962,15 @@ prepare_admin_repo() {
   ADMIN_BRANCH="$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || printf '%s' "$ADMIN_BRANCH")"
 }
 
-# Admin repo mode: the profile gets admin_repo and loses build/deploy (deploy is off with an admin repo).
+# Admin repo mode: the profile gets admin_repo.
 configure_admin_profile() {
   local profile="$PROJECT/.agents/profile.yaml"
   if grep -q '^admin_repo:' "$profile"; then return 0; fi
-  python3 - "$profile" "$CODE_URL" "$ADMIN_BRANCH" <<'PY'
-import re, sys
-path, url, branch = sys.argv[1:4]
-out, skip = [], False
-for line in open(path, encoding="utf-8").read().splitlines(keepends=True):
-    if re.match(r"^# (Deploy is optional|\(no release builds)", line):
-        continue
-    if re.match(r"^(build|deploy):", line):
-        skip = True
-        continue
-    if skip and re.match(r"^[A-Za-z_]", line):
-        skip = False
-    if not skip:
-        out.append(line)
-text = "".join(out).rstrip("\n") + "\n"
-text += (
-    "\n# agent-kit's files live in this separate admin repo; the agents work on the code repo below.\n"
-    f"admin_repo:\n  code_remote_url: {url}\n  default_branch: {branch}\n"
-)
-open(path, "w", encoding="utf-8").write(text)
-PY
-  log "  set     .agents/profile.yaml: admin_repo (code: $CODE_URL); build and deploy removed"
+  {
+    printf '\n# The kit'"'"'s files live in this separate admin repo; the agents work on the code repo below.\n'
+    printf 'admin_repo:\n  code_remote_url: %s\n  default_branch: %s\n' "$CODE_URL" "$ADMIN_BRANCH"
+  } >>"$profile"
+  log "  set     .agents/profile.yaml: admin_repo (code: $CODE_URL)"
 }
 
 # Admin repo mode: the first commit of a new admin repo, pushed to the hub.

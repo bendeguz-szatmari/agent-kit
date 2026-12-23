@@ -27,6 +27,26 @@ def approval_path(version: str, environment: str = "production") -> str:
     return f"{APPROVAL_DIR}/{version}-{environment}"
 
 
+def check_human_history(
+    what: str, commits_touching_file: Sequence[CommitIdentity], agent_email: str, first_parent_shas: Set[str]
+) -> ApprovalResult:
+    """Trusted only if the file has history, no commit that touched it carries the agent identity, and every
+    such commit is on the default branch's first-parent chain."""
+    if not commits_touching_file:
+        return ApprovalResult(False, f"{what} has no commit history")
+    agent = agent_email.strip().lower()
+    for commit in commits_touching_file:
+        if agent in (commit.author_email.strip().lower(), commit.committer_email.strip().lower()):
+            return ApprovalResult(False, f"commit {commit.sha[:10]} touching the {what} is agent-authored")
+        if commit.sha not in first_parent_shas:
+            return ApprovalResult(
+                False,
+                f"commit {commit.sha[:10]} touching the {what} is not on the default branch's first-parent "
+                "history (it came from a merged branch)",
+            )
+    return ApprovalResult(True, f"last changed by {commits_touching_file[0].author_email}")
+
+
 def check_approval(
     file_exists: bool,
     commits_touching_file: Sequence[CommitIdentity],

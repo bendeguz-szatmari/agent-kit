@@ -28,12 +28,14 @@ def base_env() -> dict[str, str]:
     return {"PATH": load_layout().safe_path, "HOME": pwd.getpwuid(os.geteuid()).pw_dir, "LANG": "C.UTF-8"}
 
 
-def git_env(config: DeployConfig) -> dict[str, str]:
+def git_env(config: DeployConfig, mirror: Path | None = None, remote_url: str | None = None) -> dict[str, str]:
+    """The git environment for one deploy-owned mirror (the code repo's by default)."""
+    mirror = mirror or config.mirror
     env = {
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": global_config(config),
+        "GIT_CONFIG_GLOBAL": global_config(mirror, config.remote_url if remote_url is None else remote_url),
         "GIT_TERMINAL_PROMPT": "0",
-        "GIT_DIR": str(config.mirror),
+        "GIT_DIR": str(mirror),
     }
     if config.token_file is None:
         return env
@@ -42,14 +44,15 @@ def git_env(config: DeployConfig) -> dict[str, str]:
     return env | {"GIT_ASKPASS": askpass, "AGENTKIT_TOKEN_ENV": TOKEN_ENV, TOKEN_ENV: token}
 
 
-def global_config(config: DeployConfig) -> str:
+def global_config(mirror: Path, remote_url: str) -> str:
     """/dev/null, or for a local-path remote owned by another OS user a deploy-owned file that trusts exactly
     that root-configured path. (Git's local transport drops command-line `-c` settings for upload-pack, so
     `-c safe.directory` is not enough; repository config is never trusted for this.)"""
-    path = config.remote_url.removeprefix("file://")
+    path = remote_url.removeprefix("file://")
     if not path.startswith("/"):
         return "/dev/null"
-    target = config.mirror.parent / "gitconfig"
+    name = "gitconfig" if mirror.name == "mirror.git" else f"{mirror.name.removesuffix('.git')}.gitconfig"
+    target = mirror.parent / name
     target.parent.mkdir(parents=True, exist_ok=True)
     content = f"[safe]\n\tdirectory = {path}\n"
     if not target.is_file() or target.read_text(encoding="utf-8") != content:
@@ -91,13 +94,17 @@ def isolated(inner: Runner, workdir: Path, extra: Mapping[str, str] | None = Non
     return IsolatedRunner(inner, tuple({**base_env(), **(extra or {})}.items()), workdir)
 
 
-def sync_mirror(runner: Runner, config: DeployConfig) -> Git:
-    """Clone (first use) or fetch the deploy-owned bare mirror; return a Git bound to it."""
-    if not config.remote_url:
+def sync_mirror(
+    runner: Runner, config: DeployConfig, mirror: Path | None = None, remote_url: str | None = None
+) -> Git:
+    """Clone (first use) or fetch a deploy-owned bare mirror (the code repo's by default); return a Git bound
+    to it."""
+    url = config.remote_url if remote_url is None else remote_url
+    if not url:
         raise ValueError("no remote_url configured for agentkit-deploy")
-    mirror = config.mirror
+    mirror = mirror or config.mirror
     if (mirror / "HEAD").is_file():
-        _ensure_remote_url(runner, mirror, config.remote_url)
+        _ensure_remote_url(runner, mirror, url)
         _git(
             runner,
             mirror.parent,
@@ -116,7 +123,7 @@ def sync_mirror(runner: Runner, config: DeployConfig) -> Git:
             "--mirror",
             "--quiet",
             "--",
-            config.remote_url,
+            url,
             str(mirror),
         )
     return Git(runner, mirror)

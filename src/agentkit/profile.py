@@ -365,11 +365,6 @@ class Profile(Frozen):
             raise ValueError(
                 "build and deploy go together: keep both sections, or remove both to end at the merged MR"
             )
-        if self.admin_repo is not None and self.deploy is not None:
-            raise ValueError(
-                "admin_repo does not support deploy yet: remove the build and deploy sections "
-                "(see docs/install.md, Admin repo mode)"
-            )
         return self
 
     @model_validator(mode="after")

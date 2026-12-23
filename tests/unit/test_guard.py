@@ -305,6 +305,16 @@ def test_admin_mode_code_paths_follow_the_role_rules(project: Path) -> None:
     assert not bash(developer, "echo x > .agentkit/backlog/T-0001-x.md")
 
 
+def test_admin_mode_deployer_writes_its_report_under_the_admin_dir(project: Path) -> None:
+    clone = project / ".agents" / "work" / "deploy-1.0.0-staging"
+    clone.mkdir(parents=True)
+    ctx = Context(role="deployer", worktree=clone, project=clone, playbook_dir="", admin_prefix=".agentkit")
+
+    assert write(ctx, clone / ".agentkit" / ".agents" / "reports" / "deploy-staging-1.0.0.md")
+    assert not write(ctx, clone / ".agents" / "reports" / "deploy-staging-1.0.0.md")
+    assert not write(ctx, clone / ".agentkit" / "specs" / "release-1.0.0" / "notes.md")
+
+
 def test_admin_mode_reads_the_profile_from_the_admin_dir(project: Path) -> None:
     worktree = project / ".agents" / "work" / "T-0001"
     (worktree / ".agentkit" / ".agents").mkdir(parents=True)

@@ -212,7 +212,7 @@ def _run_agent(
         settings_file=settings_file,
     )
     timed_out = rt.backend.run(request, emit)
-    reports = collect_reports(clone)
+    reports = collect_reports(clone / ADMIN_DIR if call.admin_bundle is not None else clone)
     specs_outbox, specs_changed, specs_deleted = (
         ws.export_specs(clone, call.workspace) if call.admin_bundle is not None else (None, (), ())
     )

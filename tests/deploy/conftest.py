@@ -228,3 +228,49 @@ def deploy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DeployPro
     monkeypatch.delenv("AGENTKIT_PROJECT", raising=False)
     monkeypatch.chdir(tmp_path)
     return project
+
+
+@dataclass(frozen=True)
+class AdminRepo:
+    """Admin repo mode: the admin repo (profile, approvals) next to the deploy_project code repo."""
+
+    root: Path
+    hub: Path
+
+    def commit_and_push(self, message: str, *paths: str, email: str = HUMAN_EMAIL) -> None:
+        git(self.root, "add", "--", *(paths or (".",)))
+        git(self.root, "commit", "-q", "-m", message, email=email)
+        git(self.root, "push", "-q", "origin", "HEAD:refs/heads/main", email=email)
+
+    def approve(self, version: str, email: str = HUMAN_EMAIL, environment: str = "production") -> None:
+        path = self.root / "releases" / "approvals" / f"{version}-{environment}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"approved by {email}\n", encoding="utf-8")
+        self.commit_and_push(f"approve {version}", str(path.relative_to(self.root)), email=email)
+
+    def edit_profile(self, email: str, **sections: dict[str, Any]) -> None:
+        path = self.root / ".agents" / "profile.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, values in sections.items():
+            data[name] = {**data.get(name, {}), **values}
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        self.commit_and_push("profile edit", ".agents/profile.yaml", email=email)
+
+
+@pytest.fixture
+def admin_repo(deploy_project: DeployProject, tmp_path: Path) -> AdminRepo:
+    """The deploy_project's profile moved to an admin repo (hub + checkout); the deploy config names both
+    remotes. Approvals and the profile then only count from the admin repo."""
+    hub, root = tmp_path / "admin.git", tmp_path / "admin"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(hub))
+    git(tmp_path, "clone", "-q", str(hub), str(root))
+    data = yaml.safe_load((deploy_project.root / ".agents" / "profile.yaml").read_text(encoding="utf-8"))
+    data["admin_repo"] = {"code_remote_url": str(deploy_project.origin), "default_branch": "main"}
+    (root / ".agents").mkdir()
+    (root / ".agents" / "profile.yaml").write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    admin = AdminRepo(root, hub)
+    admin.commit_and_push("initial admin repo")
+    config = Path(os.environ["AGENTKIT_DEPLOY_CONFIG"])
+    settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    config.write_text(yaml.safe_dump({**settings, "admin_remote_url": str(hub)}), encoding="utf-8")
+    return admin
