@@ -138,7 +138,7 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     assert "agentkit-runner-exec" in ok(container, "sudo -l -U orchestrator")
     # Server preparation done by install.sh: the user, its closed home and the sudoers includedir line.
     assert "created orchestrator user: orchestrator" in first.stdout
-    assert ok(container, "stat -c %a ~orchestrator").strip() == "750"
+    assert ok(container, "stat -c %a ~orchestrator").strip() in ("700", "750")  # by distribution
     assert sh(container, "id -nG orchestrator | grep -qwE 'sudo|wheel|adm|docker'").returncode != 0
     ok(container, "grep -qE '^[@#]includedir /etc/sudoers.d' /etc/sudoers && visudo -c")
 
@@ -155,6 +155,8 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     assert "rootless Docker: skipped (--no-docker)" in without_docker
     check_update(container)
     check_admin_repo(container)
+    check_several_projects(container)
+    check_migration(container)
 
     ok(container, ADMIN_USER)
     as_admin = INSTALL.replace("--system", "--system --orchestrator-user admin1")
@@ -169,7 +171,7 @@ UPDATE = "cd /opt/agent-kit && ./install.sh --update {} </dev/null"
 def check_update(container: str) -> None:
     """--update after an install: saved options reused, one overridden, project files backed up and refreshed."""
     ok(container, f"runuser -u orchestrator -- env PATH={SAFE_PATH} bash /opt/agent-kit/install.sh /srv/proj")
-    deploy_before = ok(container, "cat /etc/agentkit/deploy.yaml")
+    deploy_before = ok(container, "cat /etc/agentkit/deploy.d/proj.yaml")
 
     dry = ok(container, UPDATE.format("--dry-run"))
     assert re.search(r"project\s+/srv/proj\s+\(saved\)", dry), dry
@@ -191,9 +193,10 @@ def check_update(container: str) -> None:
     assert "agentkit-validate failed" in update
     assert ok(container, "cat /srv/proj/.agents/state/paused").strip() == "paused by install.sh --update"
     conf = ok(container, "cat /etc/agentkit/install.conf")
-    for line in ("orchestrator_user=orchestrator", "project=/srv/proj", "docker=0", "runner_memory=50%"):
+    for line in ("orchestrator_user=orchestrator", "docker=0", "runner_memory=50%"):
         assert line in conf.splitlines(), conf
-    assert ok(container, "cat /etc/agentkit/deploy.yaml") == deploy_before
+    assert "project=/srv/proj" in ok(container, "cat /etc/agentkit/projects/proj.conf").splitlines()
+    assert ok(container, "cat /etc/agentkit/deploy.d/proj.yaml") == deploy_before
     backup = ok(container, "ls -d ~orchestrator/agentkit-backups/proj-*").strip()
     for name in ("state/pipeline.db", "project-files.tar.gz", "kit.txt", "install.conf"):
         ok(container, f"runuser -u orchestrator -- test -s {backup}/{name}")
@@ -203,8 +206,8 @@ def check_update(container: str) -> None:
     assert no_deploy.returncode == 0, f"{no_deploy.stdout}\n{no_deploy.stderr}"
     assert "deploy is off (--no-deploy), but these are left from an earlier install" in no_deploy.stderr
     assert "agentkit-deploy" not in ok(container, "cat /etc/sudoers.d/agentkit")
-    assert "deploy=0" in ok(container, "cat /etc/agentkit/install.conf").splitlines()
-    ok(container, "id deploy && test -f /etc/agentkit/deploy.yaml")
+    assert "deploy=0" in ok(container, "cat /etc/agentkit/projects/proj.conf").splitlines()
+    ok(container, "id deploy && test -f /etc/agentkit/deploy.d/proj.yaml.disabled")
 
 
 ORCH = f"runuser -u orchestrator -- env PATH={SAFE_PATH} HOME=/home/orchestrator"
@@ -247,10 +250,80 @@ def check_admin_repo(container: str) -> None:
         timeout=INSTALL_TIMEOUT,
     )
     assert f"read access to the admin repo hub {admin}.git" in deployed, deployed
-    assert f"admin_remote_url: {admin}.git" in ok(container, "cat /etc/agentkit/deploy.yaml")
+    assert f"admin_remote_url: {admin}.git" in ok(container, "cat /etc/agentkit/deploy.d/app-admin.yaml")
     ok(container, f"runuser -u deploy -- git -c safe.directory='*' -C {admin}.git rev-parse main")
     plan = ok(container, UPDATE.format("--dry-run"), timeout=INSTALL_TIMEOUT)
     assert f"{admin}.git" in plan, plan
+
+
+KIT = "cd /opt/agent-kit && ./install.sh {} </dev/null"
+AS_RUNNER = "runuser -u agentkit-runner -- sudo -n -u deploy /usr/local/bin/agentkit-deploy"
+
+
+def fingerprint(container: str) -> str:
+    """Everything in /etc that belongs to the install itself and to the project `proj`."""
+    files = "/etc/agentkit/install.conf /etc/agentkit/*/proj.* /etc/sudoers.d/agentkit"
+    return ok(container, f"sha256sum {files}")
+
+
+def check_several_projects(container: str) -> None:
+    """A second project is added, updated, given deploy and removed; `proj` and its deploy never change."""
+    ok(container, UPDATE.format("--yes --project /srv/proj --deploy"), timeout=INSTALL_TIMEOUT)
+    before = fingerprint(container)
+    ok(container, "cp -a /srv/proj /srv/two && rm -rf /srv/two/.agents /srv/two/.claude")
+    created = ok(container, f"{ORCH} bash /opt/agent-kit/install.sh /srv/two")
+    assert "--add-project /srv/two" in created, created
+
+    ok(container, KIT.format("--add-project /srv/two --no-deploy"), timeout=INSTALL_TIMEOUT)
+    assert fingerprint(container) == before
+    assert "deploy=0" in ok(container, "cat /etc/agentkit/projects/two.conf").splitlines()
+    assert sh(container, "runuser -u agentkit-runner -- test -x /srv/two").returncode != 0
+    again = sh(container, KIT.format("--add-project /srv/two --no-deploy"))
+    assert again.returncode != 0 and "already registered" in again.stderr
+    refused = sh(container, f"{AS_RUNNER} smoke two staging")
+    assert "deploy is not set up for project 'two'" in refused.stderr, refused.stderr
+    allowed = sh(container, f"{AS_RUNNER} smoke proj staging")  # the empty origin has no profile: fails later
+    assert allowed.returncode != 0 and "is not set up" not in allowed.stderr, allowed.stderr
+
+    ok(container, "rm -rf ~orchestrator/agentkit-backups && echo old > /srv/two/.claude/agents/qa.md")
+    ok(container, UPDATE.format("--yes"), timeout=INSTALL_TIMEOUT)
+    backups = ok(container, "ls ~orchestrator/agentkit-backups")
+    assert all(re.search(rf"^{name}-2", backups, re.MULTILINE) for name in ("proj", "two", "app-admin")), backups
+    ok(container, "cmp /srv/two/.claude/agents/qa.md /opt/agent-kit/agents/qa.md")
+    assert fingerprint(container) == before
+
+    ambiguous = sh(container, UPDATE.format("--yes --deploy"))
+    assert ambiguous.returncode != 0 and "need --project <path>" in ambiguous.stderr
+    to_two = "--yes --project /srv/two {}"
+    ok(container, UPDATE.format(to_two.format("--deploy --remote-url /srv/origin.git")), timeout=INSTALL_TIMEOUT)
+    assert "project_root: /srv/two" in ok(container, "cat /etc/agentkit/deploy.d/two.yaml")
+    ok(container, UPDATE.format(to_two.format("--no-deploy")), timeout=INSTALL_TIMEOUT)
+    ok(container, "test ! -e /etc/agentkit/deploy.d/two.yaml && test -f /etc/agentkit/deploy.d/two.yaml.disabled")
+
+    removed = ok(container, KIT.format("--remove-project two"))
+    assert "Project two removed" in removed
+    ok(container, "test ! -e /etc/agentkit/projects/two.conf && test -d /srv/two/.agents")
+    assert fingerprint(container) == before
+
+
+def check_migration(container: str) -> None:
+    """An install from before projects/ (one project in install.conf, one deploy.yaml) is updated."""
+    ok(
+        container,
+        "cd /etc/agentkit && cat projects/proj.conf >> install.conf && mv deploy.d/proj.yaml deploy.yaml"
+        " && echo 'token_file: /home/deploy/.token' >> deploy.yaml && rm -r projects deploy.d",
+    )
+
+    dry = ok(container, UPDATE.format("--dry-run"))
+    assert re.search(r"project\s+/srv/proj\s+\(saved\)", dry), dry
+    ok(container, "test -f /etc/agentkit/deploy.yaml && test ! -e /etc/agentkit/projects")
+
+    ok(container, UPDATE.format("--yes"), timeout=INSTALL_TIMEOUT)
+    assert "token_file: /home/deploy/.token" in ok(container, "cat /etc/agentkit/deploy.d/proj.yaml")
+    assert ok(container, "ls /etc/agentkit/projects").split() == ["proj.conf"]
+    assert "project=" not in ok(container, "cat /etc/agentkit/install.conf")
+    ok(container, "test -f /etc/agentkit/deploy.yaml.migrated && test ! -e /etc/agentkit/deploy.yaml")
+    assert "agentkit-deploy check *" in ok(container, "cat /etc/sudoers.d/agentkit")
 
 
 # A project origin the orchestrator may read and push to, and the kit as a checkout with a remote.
@@ -328,7 +401,7 @@ def test_wizard_installs_and_upgrades(container: str) -> None:
     assert "Configure the project" in out
     project = "/home/orchestrator/projects/origin"
     ok(container, f"{ORCH} test -f {project}/.claude/agents/qa.md")
-    conf = ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    conf = ok(container, "cat /etc/agentkit/install.conf /etc/agentkit/projects/origin.conf").splitlines()
     assert {f"project={project}", "remote_url=/srv/origin.git", "deploy=1", "docker=0"} <= set(conf)
 
     ok(container, f"cd {project} && {ORCH} git add -A && {ORCH} git commit -q -m kit && {ORCH} git push -q")
@@ -342,7 +415,7 @@ def test_wizard_installs_and_upgrades(container: str) -> None:
         container,
         ("Choice [1]:", "1"),
         ("Get them? [Y/n]", ""),
-        ("Change number [go on]:", "10"),
+        ("Change number [go on]:", "6"),
         ("New value", "50%"),
         ("Change number [go on]:", ""),
         ("Update now? [y/N]", "y"),
@@ -358,3 +431,56 @@ def test_wizard_installs_and_upgrades(container: str) -> None:
     pushed = ok(container, f"{ORCH} git -C /srv/origin.git show --name-only --format=%s main")
     assert pushed.split() == ["Update", "agent-kit", "to", pushed.split()[3], ".claude/agents/qa.md"]
     ok(container, f"test -e {project}/.agents/state/paused")
+    wizard_adds_a_project(container)
+
+
+def wizard_adds_a_project(container: str) -> None:
+    """The install questions add a second project; the first keeps its files in /etc. Then both are upgraded."""
+    first = (
+        "sha256sum /etc/agentkit/projects/origin.conf /etc/agentkit/deploy.d/origin.yaml /etc/sudoers.d/agentkit"
+    )
+    before = ok(container, first)
+    ok(container, "git clone -q --bare /tmp/seed /srv/second.git && chown -R orchestrator: /srv/second.git")
+    out = wizard(
+        container,
+        ("Choice [1]:", "2"),
+        ("User [orchestrator]:", ""),
+        ("Choice [2]:", "1"),
+        ("Git URL:", "/srv/second.git"),
+        ("Choice [1]:", "1"),
+        ("Directory [", ""),
+        ("Set up deploy? [Y/n]", "n"),
+        ("Set up rootless Docker? [y/N]", ""),
+        ("Install Claude Code for agentkit-runner? [y/N]", ""),
+        ("Packages, separated by spaces [none]:", ""),
+        ("Change them? [y/N]", ""),
+        ("Start? [y/N]", "y"),
+    )
+    assert "Already set up: origin" in out
+    second = "/home/orchestrator/projects/second"
+    assert {f"project={second}", "deploy=0"} <= set(
+        ok(container, "cat /etc/agentkit/projects/second.conf").split()
+    )
+    assert "runner_memory=50%" in ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    assert ok(container, first) == before
+    ok(container, f"cd {second} && {ORCH} git add -A && {ORCH} git commit -q -m kit && {ORCH} git push -q")
+
+    ok(
+        container,
+        "cd /tmp/kit && echo 'Another rule.' >>agents/qa.md && git commit -q -a -m 'Even better QA' && git push -q",
+    )
+    push = "Commit these files and push them to origin/main? [y/N]"
+    out = wizard(
+        container,
+        ("Choice [1]:", "1"),
+        ("Get them? [Y/n]", ""),
+        ("Change number [go on]:", ""),
+        ("Update now? [y/N]", "y"),
+        ("Show the full diff? [y/N]", "n"),
+        (push, "n"),
+        ("Show the full diff? [y/N]", "n"),
+        (push, "y"),
+    )
+    assert out.count("Pushed to origin/main.") == 1
+    assert "Update agent-kit" in ok(container, f"{ORCH} git -C /srv/second.git log -1 --format=%s main")
+    assert ok(container, first) == before

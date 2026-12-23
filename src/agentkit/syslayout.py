@@ -79,9 +79,9 @@ class SystemLayout:
     def layout_file(self) -> Path:
         return self.etc_dir / "layout.yaml"
 
-    @property
-    def deploy_config(self) -> Path:
-        return self.etc_dir / "deploy.yaml"
+    def deploy_config(self, project: str) -> Path:
+        """The deploy config of one project (named after its root directory)."""
+        return self.etc_dir / "deploy.d" / f"{project}.yaml"
 
     @property
     def runner_config(self) -> Path:

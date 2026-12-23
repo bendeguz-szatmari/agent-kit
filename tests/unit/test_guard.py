@@ -12,7 +12,7 @@ import yaml
 from agentkit import guard
 from agentkit.guard import Context, evaluate
 
-DEPLOY_OK = "sudo -n -u deploy /usr/local/bin/agentkit-deploy run staging 1.2.3"
+DEPLOY_OK = "sudo -n -u deploy /usr/local/bin/agentkit-deploy run project staging 1.2.3"
 
 
 @pytest.fixture
@@ -25,7 +25,9 @@ def project(tmp_path: Path) -> Path:
 def ctx_for(project: Path, role: str, command_heads: frozenset[str] = frozenset()) -> Context:
     worktree = project / ".agents" / "work" / "T-0001"
     worktree.mkdir(parents=True, exist_ok=True)
-    return Context(role=role, worktree=worktree, project=project, command_heads=command_heads)
+    return Context(
+        role=role, worktree=worktree, project=project, command_heads=command_heads, project_name="project"
+    )
 
 
 def write(ctx: Context, path: str | Path) -> bool:
@@ -104,18 +106,45 @@ def test_deployer_may_run_exact_deploy_command(project: Path) -> None:
     "command",
     [
         DEPLOY_OK + " --extra-vars x=1",
-        "sudo -n -u root /usr/local/bin/agentkit-deploy run staging 1.2.3",
+        "sudo -n -u root /usr/local/bin/agentkit-deploy run project staging 1.2.3",
         "sudo -n -u deploy /usr/bin/ansible-playbook site.yml",
         DEPLOY_OK + "; rm -rf /",
         DEPLOY_OK + " && curl http://evil",
-        "sudo -n -u deploy /usr/local/bin/agentkit-deploy provision staging",
-        "sudo -u deploy /usr/local/bin/agentkit-deploy run staging 1.2.3",
-        "/usr/local/bin/agentkit-deploy run staging 1.2.3",
-        "sudo -n -u deploy /usr/local/bin/agentkit-deploy run staging $(id)",
+        "sudo -n -u deploy /usr/local/bin/agentkit-deploy provision project staging",
+        "sudo -u deploy /usr/local/bin/agentkit-deploy run project staging 1.2.3",
+        "/usr/local/bin/agentkit-deploy run project staging 1.2.3",
+        "sudo -n -u deploy /usr/local/bin/agentkit-deploy run project staging $(id)",
+        "sudo -n -u deploy /usr/local/bin/agentkit-deploy run other staging 1.2.3",
+        "sudo -n -u deploy /usr/local/bin/agentkit-deploy rollback staging",
+        "sudo -n -u deploy /usr/local/bin/agentkit-deploy smoke",
     ],
 )
 def test_deployer_variants_are_blocked(project: Path, command: str) -> None:
     assert not bash(ctx_for(project, "deployer"), command)
+
+
+def test_deployer_is_blocked_when_its_project_is_unknown(project: Path) -> None:
+    ctx = Context(role="deployer", worktree=project, project=project)
+
+    assert not bash(ctx, DEPLOY_OK)
+
+
+def test_main_takes_the_deployers_project_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, project: Path
+) -> None:
+    (project / ".agents").mkdir()
+    (project / ".agents" / "profile.yaml").write_text("deploy: {deploy_os_user: deploy}\n", encoding="utf-8")
+    monkeypatch.setenv("AGENTKIT_ROLE", "deployer")
+    monkeypatch.setenv("AGENTKIT_PROJECT", str(project))
+    monkeypatch.setenv("AGENTKIT_WORKTREE", str(project))
+    event = json.dumps({"tool_name": "Bash", "tool_input": {"command": DEPLOY_OK}})
+    results = []
+    for name in ("project", "other"):
+        monkeypatch.setenv("AGENTKIT_PROJECT_NAME", name)
+        monkeypatch.setattr("sys.stdin", io.StringIO(event))
+        results.append(guard.main())
+
+    assert results == [guard.ALLOW, guard.BLOCK]
 
 
 @pytest.mark.parametrize(
@@ -247,7 +276,7 @@ def test_deployer_command_path_comes_from_the_layout(
     monkeypatch.delenv("SUDO_USER", raising=False)
     ctx = ctx_for(project, "deployer")
 
-    assert bash(ctx, "sudo -n -u deploy /opt/kit/bin/agentkit-deploy run staging 1.2.3")
+    assert bash(ctx, "sudo -n -u deploy /opt/kit/bin/agentkit-deploy run project staging 1.2.3")
     assert not bash(ctx, DEPLOY_OK)
 
 

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Interactive install and upgrade: `sudo ./install.sh` without other arguments, on a terminal.
 #
-# Sourced by install.sh after deps.sh, runner-docker.sh and update.sh; uses their globals and helpers. It only
+# Sourced by install.sh after deps.sh, runner-docker.sh, update.sh and projects.sh; uses their globals and helpers. It only
 # asks questions and sets the same options the flags set; the work is done by system_install, run_update and
 # the project part. Defines functions only.
 
@@ -144,10 +144,10 @@ step_applies() {
   case "$1" in
     pause | backup | files | validate) [[ "$UPDATE" -eq 1 ]] ;;
     project) [[ "$UPDATE" -eq 0 && "$PROJECT_SOURCE" != none ]] ;;
-    deploy) [[ "$DEPLOY" -eq 1 ]] ;;
+    deploy) deploy_needed ;;
     claude) [[ "$INSTALL_CLAUDE" -eq 1 ]] ;;
     docker) [[ "$RUNNER_DOCKER" -eq 1 ]] ;;
-    permissions) [[ -n "$PROJECT" ]] ;;
+    permissions) [[ "$UPDATE" -eq 1 || -n "$PROJECT" ]] ;;
     *) return 0 ;;
   esac
 }
@@ -209,11 +209,19 @@ valid_package_list() {
   for name in "${names[@]}"; do valid_package_name "$name" || return 1; done
 }
 
-valid_existing_project() { valid_project_path "$1" && [[ -d "$1" ]]; }
+# The directory's name is the project's name on this install, so no other project may have it.
+free_project_name() {
+  local name
+  name="$(basename "$1")"
+  valid_project_name "$name" && [[ -z "${PROJECT_PATHS[$name]:-}" || "${PROJECT_PATHS[$name]}" == "$1" ]]
+}
+readonly PROJECT_NAME_HINT="its last part is the project's name: letters, digits, '.', '_', '-', not used by another project"
+
+valid_existing_project() { valid_project_path "$1" && [[ -d "$1" ]] && free_project_name "$(cd "$1" && pwd -P)"; }
 
 # A new directory, an empty one, or the git checkout an interrupted install left there.
 valid_checkout_target() {
-  valid_layout_path "$1" || return 1
+  valid_layout_path "$1" && free_project_name "$(strip_trailing_slashes "$1")" || return 1
   [[ ! -e "$1" || -e "$1/.git" ]] || { [[ -d "$1" && -z "$(ls -A "$1")" ]]; }
 }
 
@@ -269,6 +277,12 @@ wizard_requested() {
 
 has_earlier_install() { [[ -f "$1/layout.yaml" || -f "$1/install.conf" || -f "$1/deploy.yaml" ]]; }
 
+project_list() {
+  local names
+  names="$(project_names | tr '\n' ' ')"
+  printf '%s' "${names:-none yet}"
+}
+
 run_wizard() {
   local etc default=1 pulled="${AGENTKIT_WIZARD_PULLED:-0}"
   unset AGENTKIT_WIZARD_PULLED
@@ -290,11 +304,15 @@ run_wizard() {
     return
   fi
   load_saved_options "$etc"
-  [[ -n "$PROJECT" ]] || default=2
+  load_projects
+  clear_project
+  ((${#PROJECT_PATHS[@]} > 0)) || default=2
   section "agent-kit is already installed here (settings in $etc)." \
+    "Projects: $(project_list)" \
     "Upgrade gets the new version, backs up and refreshes everything with your saved options." \
-    "The install questions let you finish or change a setup; they do not pause a running pipeline."
-  ask_choice "$default" "Upgrade" "Run the install questions again" "Quit"
+    "The install questions add a project, or finish or change a setup. Other projects keep their settings;" \
+    "running pipelines are not paused."
+  ask_choice "$default" "Upgrade" "Run the install questions (also to add a project)" "Quit"
   case "$ANSWER" in
     1) wizard_upgrade "$etc" 0 "$@" ;;
     2) wizard_install ;;
@@ -338,17 +356,23 @@ wizard_install() {
 }
 
 ask_project() {
-  local default=1 url dir
+  local default=1 url dir path=""
   section "2/8 Project" \
     "The Git repository the agents work on. A clone goes into the orchestrator user's home." \
     "'Later' installs only the system part; run this again to add the project."
-  if [[ -n "$PROJECT" ]]; then default=2; fi
+  if ((${#PROJECT_PATHS[@]} > 0)); then
+    log "  Already set up: $(project_list)"
+    log "  To change one of them, choose its checkout; anything else adds a project."
+    default=2
+  fi
+  if ((${#PROJECT_PATHS[@]} == 1)); then path="${PROJECT_PATHS[*]}"; fi
+  clear_project
   ask_choice "$default" "Clone it from a Git URL" "Use a checkout that is already on this server" "Later"
   case "$ANSWER" in
-    3) PROJECT_SOURCE=none PROJECT=""; return 0 ;;
-    2) ask_existing_project; return 0 ;;
+    3) PROJECT_SOURCE=none; return 0 ;;
+    2) ask_existing_project "$path"; return 0 ;;
   esac
-  ask_value "Git URL" "$REMOTE_URL" valid_public_url "$URL_HINT"
+  ask_value "Git URL" "" valid_public_url "$URL_HINT"
   url="$ANSWER"
   CLONE_URL="$url"
   dir="$(orchestrator_home)/projects/$(repo_name "$url")"
@@ -369,14 +393,20 @@ ask_project() {
     ADMIN_URL="$ANSWER"
     ask_git_identity
   fi
-  ask_value "Directory" "$dir" valid_checkout_target "an absolute path that is new, empty or a git checkout"
+  ask_value "Directory" "$dir" valid_checkout_target \
+    "an absolute path that is new, empty or a git checkout; $PROJECT_NAME_HINT"
   PROJECT="$(strip_trailing_slashes "$ANSWER")"
 }
 
+#   ask_existing_project <default path>
 ask_existing_project() {
+  local name
   PROJECT_SOURCE=existing
-  ask_value "Path" "$PROJECT" valid_existing_project "the absolute path of an existing directory"
+  ask_value "Path" "$1" valid_existing_project \
+    "the absolute path of an existing directory; $PROJECT_NAME_HINT"
   PROJECT="$(cd "$ANSWER" && pwd -P)"
+  name="$(current_project_name)"
+  if [[ -n "${PROJECT_PATHS[$name]:-}" ]]; then select_project "$name"; fi # its saved options
   section "3/8 Where agent-kit keeps its files"
   if project_in_admin_mode; then
     log "  $PROJECT is an admin repository already; that stays as it is."
@@ -395,19 +425,38 @@ ask_git_identity() {
   GIT_EMAIL="$ANSWER"
 }
 
+# Another project deploys: the deploy user is shared, so its name is settled.
+other_project_deploys() {
+  local name own=""
+  [[ -z "$PROJECT" ]] || own="$(current_project_name)"
+  for name in $(project_names); do
+    [[ "$name" == "$own" || "${PROJECT_DEPLOYS[$name]}" -ne 1 ]] || return 0
+  done
+  return 1
+}
+
 ask_deploy() {
   local url="$CLONE_URL" admin=""
   section "4/8 Deploy" \
     "agent-kit can deploy releases with Ansible, as a separate user, so the agents never hold server keys." \
     "Without deploy, a task ends when its merge request is merged. You can turn it on later."
+  if [[ "$PROJECT_SOURCE" == none && ${#PROJECT_PATHS[@]} -gt 0 ]]; then
+    log "  This is set for each project; yours stay as they are."
+    return 0
+  fi
   if ! ask_yes_no "Set up deploy?" "$DEPLOY"; then
     DEPLOY=0
     return 0
   fi
   DEPLOY=1
-  ask_value "Deploy user (created if missing)" "$DEPLOY_USER" valid_deploy_choice \
-    "a lower-case user name other than root, $RUNNER_USER and $ORCH_USER"
-  DEPLOY_USER="$ANSWER"
+  if other_project_deploys; then
+    log "  Deploy user: $DEPLOY_USER, shared by all projects of this install: the playbooks of each can read the"
+    log "  deploy keys of all. docs/security.md says when a project should have its own VM."
+  else
+    ask_value "Deploy user (created if missing)" "$DEPLOY_USER" valid_deploy_choice \
+      "a lower-case user name other than root, $RUNNER_USER and $ORCH_USER"
+    DEPLOY_USER="$ANSWER"
+  fi
   [[ "$PROJECT_SOURCE" != none ]] || return 0
   if [[ "$PROJECT_SOURCE" == existing ]]; then
     url="$REMOTE_URL"
@@ -495,12 +544,11 @@ quoted_command() {
 # The --system command with the same options, one line, safe to paste.
 equivalent_command() {
   local -a args=("$KIT_DIR/install.sh" --system --yes --orchestrator-user "$ORCH_USER")
-  if [[ "$DEPLOY" -eq 1 ]]; then
+  if deploy_needed; then
     args+=(--deploy-user "$DEPLOY_USER")
     [[ -z "$DEPLOY_HOME" ]] || args+=(--deploy-home "$DEPLOY_HOME")
-  else
-    args+=(--no-deploy)
   fi
+  [[ "$DEPLOY" -eq 1 ]] || args+=(--no-deploy)
   [[ -z "$PROJECT" ]] || args+=(--project "$PROJECT")
   [[ -z "$REMOTE_URL" ]] || args+=(--remote-url "$REMOTE_URL")
   [[ -z "$ADMIN_REMOTE_URL" ]] || args+=(--admin-remote-url "$ADMIN_REMOTE_URL")
@@ -532,9 +580,11 @@ project_part_args() {
 
 print_choices() {
   local key value
-  for key in "${SHOWN_OPTIONS[@]}"; do
+  local -a keys=("${SHOWN_OPTIONS[@]}")
+  if [[ -n "$PROJECT" || ${#PROJECT_PATHS[@]} -eq 0 ]]; then keys+=("${PROJECT_CONF_KEYS[@]}"); fi
+  for key in "${keys[@]}"; do
     case "$key" in
-      deploy_user | deploy_home) [[ "$DEPLOY" -eq 1 ]] || continue ;;
+      deploy_user | deploy_home) deploy_needed || continue ;;
       docker_data_dir | runner_memory) [[ "$RUNNER_DOCKER" -eq 1 ]] || continue ;;
     esac
     value="$(option_value "$key")"
@@ -548,6 +598,7 @@ print_choices() {
 }
 
 confirm_install() {
+  [[ -z "$PROJECT" ]] || register_project
   plan_steps
   section "Summary"
   print_choices
@@ -581,7 +632,9 @@ wizard_exit() {
 
 # In system_install, once the orchestrator user and the tools exist.
 fetch_project() {
+  local name
   [[ "$INTERACTIVE" -eq 1 && "$UPDATE" -eq 0 && "$PROJECT_SOURCE" != none ]] || return 0
+  name="$(current_project_name)"
   step project
   while ! get_project; do
     section "The project is not ready." \
@@ -593,10 +646,16 @@ fetch_project() {
       3) change_project_url ;;
       4)
         warn "the project was skipped: run sudo $KIT_DIR/install.sh again to add it"
-        PROJECT="" PROJECT_SOURCE=none ADMIN_REMOTE_URL=""
+        PROJECT="" PROJECT_SOURCE=none REMOTE_URL="" ADMIN_REMOTE_URL=""
+        forget_project "$name"
+        load_projects # a project that was registered before keeps its saved options
         return 0 ;;
     esac
   done
+  # Registered before the clone; its URL may have changed since.
+  forget_project "$name"
+  resolve_project
+  register_project
 }
 
 # Runs as a condition, where `set -e` is off: every failure returns explicitly.
@@ -660,6 +719,10 @@ show_orchestrator_key() {
 
 print_checklist() {
   local n=0 project="${PROJECT:-<project>}" home
+  if [[ -z "$PROJECT" && ${#PROJECT_PATHS[@]} -gt 0 ]]; then
+    section "The install is done. Your projects keep their settings: $(project_list)"
+    return 0
+  fi
   section "The install is done. What is left needs you:"
   if [[ -z "$PROJECT" ]]; then
     checklist_item "Add the project" "Only the system part is installed so far." "sudo $KIT_DIR/install.sh"
@@ -705,7 +768,11 @@ wizard_upgrade() {
   if [[ "$pulled" == 1 ]]; then
     has_earlier_install "$etc" || die "no earlier install found in $etc"
     load_saved_options "$etc"
-  else
+    load_projects
+  fi
+  ((${#PROJECT_PATHS[@]} > 0)) \
+    || die "there is no project to upgrade yet: run sudo $KIT_DIR/install.sh again and choose the install questions"
+  if [[ "$pulled" != 1 ]]; then
     KIT_PULLED=0
     pull_kit
     if [[ "$KIT_PULLED" -eq 1 ]]; then
@@ -716,6 +783,9 @@ wizard_upgrade() {
   UPDATE=1
   snapshot_options
   review_options
+  # The current project's options now mean "given on the command line": nothing is (see main).
+  clear_project
+  DEPLOY=""
 }
 
 # git in the kit checkout as its owner, so that no root-owned files appear in it.
@@ -783,14 +853,13 @@ pull_kit() {
 }
 
 readonly REVIEW_OPTIONS=(
-  orchestrator_user deploy_user deploy_home project remote_url admin_remote_url deploy docker docker_data_dir
-  runner_memory install_claude extra_packages
+  orchestrator_user deploy_user deploy_home docker docker_data_dir runner_memory install_claude extra_packages
 )
+readonly REVIEW_PROJECT_OPTIONS=(remote_url admin_remote_url deploy)
 declare -Ar OPTION_TEXT=(
   [orchestrator_user]="Runs cron and holds the Git token. Must not be an admin."
   [deploy_user]="Runs Ansible and holds the keys to your servers."
   [deploy_home]="Home directory, used only when the deploy user is created."
-  [project]="The project checkout on this server."
   [remote_url]="Where the deploy user reads the code from."
   [admin_remote_url]="Where the deploy user reads the admin repository from (admin repo mode only)."
   [deploy]="Deploy releases with Ansible (yes or no; shown as 1 or 0)."
@@ -801,27 +870,53 @@ declare -Ar OPTION_TEXT=(
   [extra_packages]="Distribution packages for your project's toolchain."
 )
 
+# One numbered list: the options of the install, then those of each project (as <name>/<key>).
 review_options() {
-  local key n source value
+  local row key n name source value
+  local -a rows=("${REVIEW_OPTIONS[@]}")
+  for name in $(project_names); do
+    for key in "${REVIEW_PROJECT_OPTIONS[@]}"; do rows+=("$name/$key"); done
+  done
   while :; do
     section "Options" "Saved by the last install. Enter a number to change one, or press Enter to go on."
     n=0
-    for key in "${REVIEW_OPTIONS[@]}"; do
+    for row in "${rows[@]}"; do
       n=$((n + 1))
-      source="${OPTION_SOURCE[$key]:-default}"
-      [[ "$(option_value "$key")" == "${OPTION_SNAPSHOT[$key]}" ]] || source="changed"
+      key="${row##*/}"
+      if [[ "$row" == */* ]]; then
+        name="${row%/*}"
+        select_project "$name"
+        [[ "$key" != "${REVIEW_PROJECT_OPTIONS[0]}" ]] || log "  Project $name ($PROJECT)"
+        source="${OPTION_SOURCE[$row]:-saved}"
+        [[ "$source" != override ]] || source="changed"
+      else
+        source="${OPTION_SOURCE[$key]:-default}"
+        [[ "$(option_value "$key")" == "${OPTION_SNAPSHOT[$key]}" ]] || source="changed"
+      fi
       value="$(option_value "$key")"
       printf '  %2d) %-18s %s (%s)\n' "$n" "$key" "${value:-<none>}" "$source"
     done
     log "  Locations stay as they are: $VENV_DIR, $BIN_DIR, $CONFIG_DIR, $STATE_ROOT, $RUNNER_ROOT"
     read_answer "  Change number [go on]: "
     [[ -n "$ANSWER" ]] || return 0
-    if [[ "$ANSWER" =~ ^[0-9]{1,2}$ ]] && ((10#$ANSWER >= 1 && 10#$ANSWER <= n)); then
-      change_option "${REVIEW_OPTIONS[$((10#$ANSWER - 1))]}"
+    if [[ "$ANSWER" =~ ^[0-9]{1,4}$ ]] && ((10#$ANSWER >= 1 && 10#$ANSWER <= n)); then
+      row="${rows[$((10#$ANSWER - 1))]}"
+      if [[ "$row" == */* ]]; then change_project_option "$row"; else change_option "$row"; fi
     else
       log "  Please enter a number from 1 to $n."
     fi
   done
+}
+
+#   change_project_option <name>/<key>
+change_project_option() {
+  local key="${1##*/}" before
+  select_project "${1%/*}"
+  before="$(option_value "$key")"
+  change_option "$key"
+  [[ "$(option_value "$key")" != "$before" ]] || return 0
+  OPTION_SOURCE[$1]=override
+  register_project
 }
 
 change_option() {
@@ -894,6 +989,23 @@ check_publishable() {
   fi
   counts="$(project_git rev-list --left-right --count "HEAD...$upstream")"
   [[ "$counts" == "0"$'\t'"0" ]] || PUBLISH_BLOCKED="$PUBLISH_BRANCH and $upstream differ"
+}
+
+# The answers of check_publishable for each project: it runs before the update, publishing after it.
+declare -A PUBLISH_NOTES=()
+
+note_publishable() {
+  check_publishable
+  PUBLISH_NOTES[$(current_project_name)]="$PUBLISH_BRANCH"$'\t'"$PUBLISH_REMOTE"$'\t'"$PUBLISH_BLOCKED"
+}
+
+recall_publishable() {
+  local note rest
+  note="${PUBLISH_NOTES[$(current_project_name)]}"
+  PUBLISH_BRANCH="${note%%$'\t'*}"
+  rest="${note#*$'\t'}"
+  PUBLISH_REMOTE="${rest%%$'\t'*}"
+  PUBLISH_BLOCKED="${rest#*$'\t'}"
 }
 
 # Status 0 when the changes are on the remote's default branch.

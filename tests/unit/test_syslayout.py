@@ -46,7 +46,7 @@ def test_defaults_are_the_historical_locations() -> None:
     }
     assert layout.deploy_bin == "/usr/local/bin/agentkit-deploy"
     assert layout.runner_exec_bin == "/usr/local/bin/agentkit-runner-exec"
-    assert layout.deploy_config == Path("/etc/agentkit/deploy.yaml")
+    assert layout.deploy_config("app") == Path("/etc/agentkit/deploy.d/app.yaml")
     assert layout.runner_config == Path("/etc/agentkit/runner.yaml")
     assert layout.exchange_root == Path("/var/lib/agentkit/exchange")
     assert layout.safe_path == "/usr/local/bin:/usr/bin:/bin"

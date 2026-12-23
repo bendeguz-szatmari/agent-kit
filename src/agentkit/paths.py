@@ -75,8 +75,8 @@ class ProjectPaths:
 
     @property
     def deploy_results(self) -> Path:
-        """Deploy records written by agentkit-deploy (its state dir from `<etc_dir>/deploy.yaml` when
-        that file pins this project, else `.agents/deploy-results`). Read-only for the orchestrator."""
+        """Deploy records written by agentkit-deploy (its state dir from `<etc_dir>/deploy.d/<project>.yaml`
+        when that file pins this project, else `.agents/deploy-results`). Read-only for the orchestrator."""
         return results_dir(self.root)
 
     @property

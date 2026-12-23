@@ -270,7 +270,8 @@ def _deploy(ctx: Ctx, d: Decision, rel: db.ReleaseRow, environment: str) -> bool
     summary = manifest.read_text(encoding="utf-8")[:4000] if manifest.is_file() else "{}"
     extra = (
         f"Deploy version {rel.version} to environment `{environment}`. Deploy command prefix (use exactly "
-        f"this, followed by the subcommand and its arguments): `{deploy_command_prefix(ctx)}`. "
+        f"this, followed by the subcommand, the project and the other arguments): "
+        f"`{deploy_command_prefix(ctx)}`. Project name: `{ctx.paths.root.name}`. "
         f"Artifact manifest (checksum "
         f"{rel.artifact_manifest_sha256}):\n```json\n{summary}\n```\nWrite your report to "
         f".agents/reports/deploy-{environment}-{rel.version}.md."

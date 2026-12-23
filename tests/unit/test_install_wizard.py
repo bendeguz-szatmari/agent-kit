@@ -223,13 +223,67 @@ echo "$DEPLOY $RUNNER_DOCKER $INSTALL_CLAUDE ${{EXTRA_PACKAGES[*]}} | ${{PROJECT
     )
 
 
+# Two registered projects; only the first deploys.
+TWO_PROJECTS = """
+CONFIG_DIR=/nonexistent
+PROJECT=/srv/one REMOTE_URL=/srv/one.git DEPLOY=1 DEPLOY_USER=shipper
+register_project
+PROJECT=/srv/two REMOTE_URL="" DEPLOY=0
+register_project
+clear_project
+"""
+
+
+def test_another_project_is_added_with_its_own_options() -> None:
+    url = "https://example.com/me/three.git"
+    # user, clone, URL, in the project, a taken name, the default, no deploy, docker, dir, memory, claude, packages, layout
+    answers = f"\n1\n{url}\n\n/elsewhere/two\n\nn" + "\n" * 7
+    script = f"""{QUESTIONS}{TWO_PROJECTS}
+wizard_install
+register_project
+plan_steps
+echo "=$PROJECT <$REMOTE_URL> $DEPLOY $(deploy_needed && echo deploy_user) $(project_list)"
+"""
+
+    out = ok(script, answers)
+
+    assert "Already set up: one two" in out
+    assert "Not valid: '/elsewhere/two'" in out
+    assert out.endswith("=/home/orchestrator/projects/three <> 0 deploy_user one three two \n")
+
+
+def test_a_second_deploying_project_shares_the_deploy_user() -> None:
+    url = "https://example.com/me/three.git"
+    answers = f"\n1\n{url}\n\n\ny" + "\n" * 9
+    script = f'{QUESTIONS}{TWO_PROJECTS}\nwizard_install\necho "=$DEPLOY_USER $REMOTE_URL"'
+
+    out = ok(script, answers)
+
+    assert "Deploy user (created if missing)" not in out
+    assert out.endswith(f"=shipper {url}\n")
+
+
+def test_choosing_a_registered_checkout_offers_its_saved_options(tmp_path: Path) -> None:
+    app = tmp_path / "app"
+    app.mkdir()
+    script = f"""{QUESTIONS}
+CONFIG_DIR=/nonexistent PROJECT="{app}" REMOTE_URL=git@example.com:me/app.git DEPLOY=1
+register_project
+clear_project
+wizard_install >/dev/null
+echo "$PROJECT_SOURCE $PROJECT $REMOTE_URL $DEPLOY"
+"""
+
+    assert ok(script, "\n" * 12) == f"existing {app} git@example.com:me/app.git 1\n"
+
+
 def test_equivalent_command_parses_back_to_the_same_options() -> None:
     settings = """
 ORCH_USER=orchi DEPLOY_USER=dep PROJECT="/home/orchi/my app" REMOTE_URL=git@example.com:me/app.git
 RUNNER_MEMORY=8G DOCKER_DATA_DIR=/data/docker INSTALL_CLAUDE=1 EXTRA_PACKAGES=(openjdk-21-jdk maven)
 STATE_ROOT=/srv/state
 """
-    show = 'for k in "${SHOWN_OPTIONS[@]}"; do echo "$k=$(option_value "$k")"; done'
+    show = 'for k in "${SHOWN_OPTIONS[@]}" "${PROJECT_CONF_KEYS[@]}"; do echo "$k=$(option_value "$k")"; done'
     command = ok(f"{settings}\nequivalent_command")
     assert command.startswith(f"{KIT_DIR}/install.sh --system --yes ")
 
@@ -242,17 +296,18 @@ def test_failed_clone_can_be_skipped(tmp_path: Path) -> None:
     result = bash(
         f"""
 ORCH_USER="$(id -un)" INTERACTIVE=1 PROJECT_SOURCE=clone
-CLONE_URL="{tmp_path}/missing.git" PROJECT="{tmp_path}/projects/app"
+CLONE_URL="{tmp_path}/missing.git" PROJECT="{tmp_path}/projects/app" CONFIG_DIR="{tmp_path}/etc"
+register_project
 plan_steps
 fetch_project
-echo "project=<$PROJECT>"
+echo "project=<$PROJECT> registered=<$(project_names)>"
 """,
         "1\n4\n",
     )
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.count("The project is not ready.") == 2
-    assert result.stdout.endswith("project=<>\n")
+    assert result.stdout.endswith("project=<> registered=<>\n")
     assert "the project was skipped" in result.stderr
 
 
@@ -262,19 +317,42 @@ echo "project=<$PROJECT>"
 def test_review_changes_one_option_and_refuses_bad_values() -> None:
     out = ok(
         """
-REMOTE_URL=git@example.com:me/app.git
+PROJECT=/srv/app REMOTE_URL=git@example.com:me/app.git
+register_project
 snapshot_options
 review_options
 mark_overrides
+select_project app
 echo "$RUNNER_MEMORY ${OPTION_SOURCE[runner_memory]} $RUNNER_DOCKER $REMOTE_URL"
 """,
-        "99\n10\nlots\n8G\n8\nno\n5\nhttps://token@example.com/a.git\n\n\n",
+        "99\n6\nlots\n8G\n4\nno\n9\nhttps://token@example.com/a.git\n\n\n",
     )
 
-    assert "enter a number from 1 to 12" in out
+    assert "enter a number from 1 to 11" in out
     assert "Not valid for runner_memory: 'lots'" in out
     assert "the URL holds a user name or token" in out
     assert out.endswith("8G override 0 git@example.com:me/app.git\n")
+
+
+def test_review_changes_one_project_and_the_update_keeps_the_others() -> None:
+    out = ok(
+        f"""{TWO_PROJECTS}
+snapshot_options
+review_options
+clear_project
+DEPLOY=""
+apply_project_overrides
+for name in $(project_names); do
+  select_project "$name"
+  echo "=$name $REMOTE_URL $DEPLOY ${{OPTION_SOURCE[$name/deploy]:-saved}}"
+done
+""",
+        "14\nyes\n12\n/srv/two.git\n\n",
+    )
+
+    assert "Project one (/srv/one)" in out
+    assert "14) deploy             1 (changed)" in out
+    assert out.endswith("=one /srv/one.git 1 saved\n=two /srv/two.git 1 override\n")
 
 
 # --- upgrade: pulling the kit ----------------------------------------------------------------------
@@ -373,6 +451,25 @@ def test_publish_commits_only_the_kit_files(clones: tuple[Path, Path]) -> None:
         "Update agent-kit to cccccccccccc\n\n.claude/agents/a b.md"
     )
     assert git(mine, "status", "--porcelain") == "?? stray.txt"
+
+
+def test_publish_notes_are_kept_for_each_project(clones: tuple[Path, Path]) -> None:
+    mine, other = clones
+    (other / "draft.txt").write_text("x", encoding="utf-8")
+    out = ok(
+        f"""
+ORCH_USER="$(id -un)"
+PROJECT="{mine}"; register_project
+PROJECT="{other}"; register_project
+for_each_project note_publishable
+for name in mine other; do
+  select_project "$name"; recall_publishable
+  echo "=$name $PUBLISH_REMOTE/$PUBLISH_BRANCH <$PUBLISH_BLOCKED>"
+done
+"""
+    )
+
+    assert out == "=mine origin/main <>\n=other / <it had uncommitted changes before the update>\n"
 
 
 def test_publish_declined_leaves_the_changes_unstaged(clones: tuple[Path, Path]) -> None:
