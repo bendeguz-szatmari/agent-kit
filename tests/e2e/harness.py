@@ -237,7 +237,7 @@ class StubAgents:
     Per-role plans are queues; when a queue is empty the default (happy) behaviour is used.
     """
 
-    architect: deque[str] = field(default_factory=deque)  # ok | blocked
+    architect: deque[str] = field(default_factory=deque)  # ok | blocked | infra_request
     developer: deque[str] = field(
         default_factory=deque
     )  # ok|fail_lint|fail|kill|forge_approval|build_config|edit_design
@@ -292,6 +292,8 @@ class StubAgents:
             "# Acceptance criteria\n\n## AC-1: app.txt mentions the task\n- **Given** the app\n"
             "- **When** app.txt is read\n- **Then** it names the task\n",
         )
+        if mode == "infra_request":
+            _write(spec / "infra-request.md", "# Infra request\n\nA new secret GREETING_TOKEN in staging.\n")
         return AgentResult("DONE", "design written")
 
     def _developer(self, request: AgentRequest) -> AgentResult:
@@ -346,6 +348,10 @@ class StubAgents:
         if "Design material for this task" in request.prompt:
             _write(self._kit(request) / "specs" / request.task / "screenshots" / "AC-1-form.png", "fake png\n")
         return AgentResult("DONE", f"qa {verdict}")
+
+    def _infra(self, request: AgentRequest) -> AgentResult:
+        _write(self._kit(request) / "specs" / request.task / "infra-notes.md", "# Infra notes\n\nNothing.\n")
+        return AgentResult("DONE", "infra-check green")
 
     def _release_manager(self, request: AgentRequest) -> AgentResult:
         version = request.task.removeprefix("release-")
@@ -505,6 +511,7 @@ def create_project(
     vault_index_envs: tuple[str, ...] = ("staging", "production"),
     forge: str = "gitlab",
     deploy: bool = True,
+    deploy_code: bool = True,
 ) -> Project:
     vault_password = tmp / "vault-password"
     vault_password.write_text("dummy-vault-password\n", encoding="utf-8")
@@ -523,7 +530,7 @@ def create_project(
     _write(seed / "app.txt", "base\n")
     for name, text in backlog.items():
         _write(seed / "backlog" / name, text)
-    if deploy:
+    if deploy and deploy_code:
         _seed_ansible(seed, vault_index_envs)
     git("add", "-A", cwd=seed)
     git("commit", "-q", "-m", "initial", cwd=seed, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))

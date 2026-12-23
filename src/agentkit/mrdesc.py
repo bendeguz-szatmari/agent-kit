@@ -99,6 +99,17 @@ def task_mr_description(
             infra_notes,
             "",
         ]
+    infra_request = _clean(read("infra-request.md"))
+    if infra_request and not infra_notes:
+        parts += [
+            "## Deployment changes deferred",
+            "",
+            "This task needs deployment changes, but the deployment code does not exist yet, so the infra step "
+            "was skipped. `agentctl infra-bootstrap` covers this request when you run it.",
+            "",
+            infra_request,
+            "",
+        ]
     for title, name in (
         ("Story", "story.md"),
         ("Acceptance criteria", "acceptance.md"),
