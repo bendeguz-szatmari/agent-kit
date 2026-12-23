@@ -136,7 +136,7 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     assert "agentkit-runner-exec" in ok(container, "sudo -l -U orchestrator")
     # Server preparation done by install.sh: the user, its closed home and the sudoers includedir line.
     assert "created orchestrator user: orchestrator" in first.stdout
-    assert ok(container, "stat -c %a ~orchestrator").strip() == "750"
+    assert ok(container, "stat -c %a ~orchestrator").strip() in ("700", "750")  # by distribution
     assert sh(container, "id -nG orchestrator | grep -qwE 'sudo|wheel|adm|docker'").returncode != 0
     ok(container, "grep -qE '^[@#]includedir /etc/sudoers.d' /etc/sudoers && visudo -c")
 
