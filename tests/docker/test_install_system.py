@@ -401,7 +401,7 @@ def test_wizard_installs_and_upgrades(container: str) -> None:
     assert "Configure the project" in out
     project = "/home/orchestrator/projects/origin"
     ok(container, f"{ORCH} test -f {project}/.claude/agents/qa.md")
-    conf = ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    conf = ok(container, "cat /etc/agentkit/install.conf /etc/agentkit/projects/origin.conf").splitlines()
     assert {f"project={project}", "remote_url=/srv/origin.git", "deploy=1", "docker=0"} <= set(conf)
 
     ok(container, f"cd {project} && {ORCH} git add -A && {ORCH} git commit -q -m kit && {ORCH} git push -q")
@@ -415,7 +415,7 @@ def test_wizard_installs_and_upgrades(container: str) -> None:
         container,
         ("Choice [1]:", "1"),
         ("Get them? [Y/n]", ""),
-        ("Change number [go on]:", "10"),
+        ("Change number [go on]:", "6"),
         ("New value", "50%"),
         ("Change number [go on]:", ""),
         ("Update now? [y/N]", "y"),
@@ -431,3 +431,56 @@ def test_wizard_installs_and_upgrades(container: str) -> None:
     pushed = ok(container, f"{ORCH} git -C /srv/origin.git show --name-only --format=%s main")
     assert pushed.split() == ["Update", "agent-kit", "to", pushed.split()[3], ".claude/agents/qa.md"]
     ok(container, f"test -e {project}/.agents/state/paused")
+    wizard_adds_a_project(container)
+
+
+def wizard_adds_a_project(container: str) -> None:
+    """The install questions add a second project; the first keeps its files in /etc. Then both are upgraded."""
+    first = (
+        "sha256sum /etc/agentkit/projects/origin.conf /etc/agentkit/deploy.d/origin.yaml /etc/sudoers.d/agentkit"
+    )
+    before = ok(container, first)
+    ok(container, "git clone -q --bare /tmp/seed /srv/second.git && chown -R orchestrator: /srv/second.git")
+    out = wizard(
+        container,
+        ("Choice [1]:", "2"),
+        ("User [orchestrator]:", ""),
+        ("Choice [2]:", "1"),
+        ("Git URL:", "/srv/second.git"),
+        ("Choice [1]:", "1"),
+        ("Directory [", ""),
+        ("Set up deploy? [Y/n]", "n"),
+        ("Set up rootless Docker? [y/N]", ""),
+        ("Install Claude Code for agentkit-runner? [y/N]", ""),
+        ("Packages, separated by spaces [none]:", ""),
+        ("Change them? [y/N]", ""),
+        ("Start? [y/N]", "y"),
+    )
+    assert "Already set up: origin" in out
+    second = "/home/orchestrator/projects/second"
+    assert {f"project={second}", "deploy=0"} <= set(
+        ok(container, "cat /etc/agentkit/projects/second.conf").split()
+    )
+    assert "runner_memory=50%" in ok(container, "cat /etc/agentkit/install.conf").splitlines()
+    assert ok(container, first) == before
+    ok(container, f"cd {second} && {ORCH} git add -A && {ORCH} git commit -q -m kit && {ORCH} git push -q")
+
+    ok(
+        container,
+        "cd /tmp/kit && echo 'Another rule.' >>agents/qa.md && git commit -q -a -m 'Even better QA' && git push -q",
+    )
+    push = "Commit these files and push them to origin/main? [y/N]"
+    out = wizard(
+        container,
+        ("Choice [1]:", "1"),
+        ("Get them? [Y/n]", ""),
+        ("Change number [go on]:", ""),
+        ("Update now? [y/N]", "y"),
+        ("Show the full diff? [y/N]", "n"),
+        (push, "n"),
+        ("Show the full diff? [y/N]", "n"),
+        (push, "y"),
+    )
+    assert out.count("Pushed to origin/main.") == 1
+    assert "Update agent-kit" in ok(container, f"{ORCH} git -C /srv/second.git log -1 --format=%s main")
+    assert ok(container, first) == before

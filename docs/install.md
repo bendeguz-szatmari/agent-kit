@@ -48,7 +48,7 @@ credentials, `/configure-project` and cron.
 - **If it stops half-way,** fix the problem and run it again: finished steps are recognised, and the questions
   are asked again.
 - **On a server that has agent-kit,** it offers to [upgrade](#updating) or to run the questions again with your
-  saved answers. For a non-default etc dir, run `sudo ./install.sh --etc-dir DIR`.
+  saved answers. The questions can also [add another project](#adding-another-project). For a non-default etc dir, run `sudo ./install.sh --etc-dir DIR`.
 
 ## System part (root, once per server)
 
@@ -349,6 +349,9 @@ sudo /opt/src/agent-kit/install.sh --add-project /home/orchestrator/projects/sec
 Then configure it like the first one (`/configure-project`, credentials) and add its
 [crontab lines](operations.md#several-projects).
 
+Or run `sudo ./install.sh` and choose the install questions: they clone and register the new project in one go
+and leave the other projects' settings alone.
+
 `--add-project` changes nothing of the other projects or of the install's own options, and doesn't reinstall
 the kit: the checkout must be the installed version (otherwise run `--update` first). Don't use `--system`
 for this: it resets every option of the install that you don't repeat.
@@ -375,7 +378,7 @@ sudo /opt/src/agent-kit/install.sh --update                # --dry-run first to 
 
 - fetches the kit, lists the new commits and offers a fast-forward pull (as the owner of the checkout), then
   continues with the new installer;
-- lists the saved options and lets you change them, except the locations;
+- lists the saved options, the install's and each project's, and lets you change them, except the locations;
 - offers to commit the changed project files and push them to the default branch, and resumes the pipeline if
   validation passed and it was not paused before. It offers this only if the project was clean, on its default
   branch and level with the remote before the update, and the orchestrator user can reach the remote without a
