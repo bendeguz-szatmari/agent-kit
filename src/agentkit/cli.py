@@ -385,7 +385,11 @@ def cmd_provision(args: argparse.Namespace) -> int:
     ref = args.ref or ctx.git.out("describe", "--tags", "--abbrev=0", ctx.default_ref)
     sha = ctx.git.rev_parse(ref)
     deploy_argv = _deploy_argv(ctx)
-    check = ctx.runner.run([*deploy_argv, "provision", args.env, sha, "--check"], cwd=ctx.paths.root, timeout=3600)
+    check = ctx.runner.run(
+        [*deploy_argv, "provision", ctx.paths.root.name, args.env, sha, "--check"],
+        cwd=ctx.paths.root,
+        timeout=3600,
+    )
     print(check.output[-8000:])
     if args.check or not check.ok:
         return EXIT_OK if check.ok else EXIT_FAILURE
@@ -398,7 +402,9 @@ def cmd_provision(args: argparse.Namespace) -> int:
     expected = args.env if prompt.startswith("Type") else "y"
     if not args.yes and not confirm(prompt, expected):
         return EXIT_FAILURE
-    result = subprocess.run([*deploy_argv, "provision", args.env, sha], cwd=ctx.paths.root, check=False)
+    result = subprocess.run(
+        [*deploy_argv, "provision", ctx.paths.root.name, args.env, sha], cwd=ctx.paths.root, check=False
+    )
     if result.returncode != 0:
         return EXIT_FAILURE
     db.add_provision(

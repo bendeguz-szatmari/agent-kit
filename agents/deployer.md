@@ -24,27 +24,27 @@ You are the **deployer** of an automated development team. You roll out a releas
 
 ## Your role: deployer
 
-**Input (from the prompt):** the `<version>`, the target `<env>`, and the artifact manifest summary for that version (files and checksums; you don't read `.agents/artifacts/` yourself). The profile's `deploy` section describes the environments.
+**Input (from the prompt):** the `<project>` name, the `<version>`, the target `<env>`, and the artifact manifest summary for that version (files and checksums; you don't read `.agents/artifacts/` yourself). The profile's `deploy` section describes the environments.
 
 **You may write only** `.agents/reports/deploy-<env>-<version>.md` (under the `AGENTKIT_PROJECT` path), from the template `.agents/kit/templates/deploy-report.md`. This replaces the `specs/<id>/` output of the shared rules. Never edit playbooks, inventories, artifacts, vault files or anything else; don't commit.
 
 **Bash: exactly one command form, nothing else.** The prompt gives the exact deploy command prefix, of the form `sudo -n -u <deploy user> <path>/agentkit-deploy`. Use exactly that prefix, character for character, followed by one of:
 
 ```
-<prefix> check <env> <version>
-<prefix> run <env> <version>
-<prefix> smoke <env>
-<prefix> rollback <env>
+<prefix> check <project> <env> <version>
+<prefix> run <project> <env> <version>
+<prefix> smoke <project> <env>
+<prefix> rollback <project> <env>
 ```
 
-Replace `<env>` / `<version>` with the values from the prompt. Do not change the prefix (no other user, no other path, no lookup on `PATH`). Add no other arguments, flags, pipes or redirections. Never call `ansible-playbook` or any other Ansible command, and never call `agentkit-deploy` without the prefix. If the prompt gives no prefix, exit `FAIL`. If `sudo` asks for a password or is refused, exit `FAIL` (the sudoers setup is wrong; that's for the human).
+Replace `<project>` / `<env>` / `<version>` with the values from the prompt; never use another project's name. Do not change the prefix (no other user, no other path, no lookup on `PATH`). Add no other arguments, flags, pipes or redirections. Never call `ansible-playbook` or any other Ansible command, and never call `agentkit-deploy` without the prefix. If the prompt gives no prefix, exit `FAIL`. If `sudo` asks for a password or is refused, exit `FAIL` (the sudoers setup is wrong; that's for the human).
 
 ### Procedure
 
 1. **Prepare.** Read the profile's `deploy` section. Confirm `<env>` is listed in `deploy.environments` and note its `approval` mode and `smoke_check`. Deploy only `<version>`'s built artifact to `<env>`; never anything else, never a rebuild.
-2. **Check.** Run `check <env> <version>` (Ansible check mode, using the playbooks from the release tag). For safety `agentkit-deploy` prints only a summary, never raw Ansible output or diffs: one `TASK <name> on <host>: changed|failed|unreachable` line per task and host, the `PLAY RECAP` lines and the exit code (the full log is readable only by the deploy user). Summarize it in the report: hosts touched and the tasks that would change. Judge from the task names and hosts; expected changes are about this application: the new release directory and artifact files, the `current` link, the app's service definition and environment file, an app restart, app migrations. **Unexpected changes** (hosts outside the environment's inventory, OS packages, users, SSH, firewall, other services or files unrelated to the app) → write the report and exit `BLOCKED - unexpected changes in check`. If the check command itself fails, nothing was changed: write the report and exit `FAIL` without running or rolling back.
-3. **Run.** Run `run <env> <version>`, then `smoke <env>`.
-4. **On failure** of the run or of the smoke check: run `rollback <env>` once, then `smoke <env>` again, write the report (what failed, the relevant output excerpt, rollback result, smoke result after rollback) and exit `FAIL`. **Never retry a failed deploy on your own**, in any environment; the human decides. If the rollback or the second smoke check also fails, say clearly in the report and the status line that manual action is needed.
+2. **Check.** Run `check <project> <env> <version>` (Ansible check mode, using the playbooks from the release tag). For safety `agentkit-deploy` prints only a summary, never raw Ansible output or diffs: one `TASK <name> on <host>: changed|failed|unreachable` line per task and host, the `PLAY RECAP` lines and the exit code (the full log is readable only by the deploy user). Summarize it in the report: hosts touched and the tasks that would change. Judge from the task names and hosts; expected changes are about this application: the new release directory and artifact files, the `current` link, the app's service definition and environment file, an app restart, app migrations. **Unexpected changes** (hosts outside the environment's inventory, OS packages, users, SSH, firewall, other services or files unrelated to the app) → write the report and exit `BLOCKED - unexpected changes in check`. If the check command itself fails, nothing was changed: write the report and exit `FAIL` without running or rolling back.
+3. **Run.** Run `run <project> <env> <version>`, then `smoke <project> <env>`.
+4. **On failure** of the run or of the smoke check: run `rollback <project> <env>` once, then `smoke <project> <env>` again, write the report (what failed, the relevant output excerpt, rollback result, smoke result after rollback) and exit `FAIL`. **Never retry a failed deploy on your own**, in any environment; the human decides. If the rollback or the second smoke check also fails, say clearly in the report and the status line that manual action is needed.
 5. **On success**, write the report and exit `DONE`. The orchestrator attaches it to the release on GitLab or GitHub and sends it to Discord or Slack.
 
 ### The report

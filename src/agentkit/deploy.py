@@ -2,7 +2,7 @@
 
 Hardening (see docs/security.md):
 - Under sudo the configuration (project root, remote URL, state dir) comes from the root-owned
-  `<etc_dir>/deploy.yaml` (agentkit.syslayout), never from cwd/env.
+  `<etc_dir>/deploy.d/<project>.yaml` (agentkit.syslayout), never from cwd/env.
 - All git reads go to a deploy-owned bare mirror of the remote (`<state_dir>/mirror.git`); the project's
   `.git` (refs, tags, config) is never used. Tags, profile, playbooks, vault overlay and approvals all
   come from the mirror. In admin repo mode (`admin_remote_url` in the config) the profile and approvals
@@ -82,6 +82,7 @@ DIR_MODE = 0o755
 LOG_MODE = 0o600
 LOG_DIR_MODE = 0o700
 LOCK_NAME = "deploy.lock"
+PROJECT_HELP = "the project's name: its root directory's name"
 LOCKED_COMMANDS = ("check", "run", "rollback")
 STARTED = "started"
 
@@ -92,17 +93,24 @@ class DeployError(Exception):
         self.code = code
 
 
-def load_config() -> DeployConfig:
+def load_config(project: str) -> DeployConfig:
+    """The config of `project`; one that pins a project root of another name is refused."""
     sudo = under_sudo()
     try:
-        data = read_config_file(config_path())
-        if data is not None:
-            return config_from_data(data, sudo)
+        path = config_path(project)
+        data = read_config_file(path)
+        config = config_from_data(data, sudo) if data is not None else None
     except (OSError, yaml.YAMLError, DeployConfigError, LayoutError) as exc:
         raise DeployError(f"invalid deploy config: {exc}", EXIT_CONFIG) from exc
-    if sudo:
-        raise DeployError(f"{config_path()} is required when running through sudo", EXIT_CONFIG)
-    return dev_config(find_project_root())
+    if config is None and sudo:
+        raise DeployError(
+            f"deploy is not set up for project {project!r}: {path} is required when running through sudo",
+            EXIT_CONFIG,
+        )
+    config = config or dev_config(find_project_root())
+    if config.project_root.name != project:
+        raise DeployError(f"the deploy config is for {config.project_root.name!r}, not {project!r}", EXIT_CONFIG)
+    return config
 
 
 @dataclass(frozen=True)
@@ -598,11 +606,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("check", "run"):
         p = sub.add_parser(name)
+        p.add_argument("project", help=PROJECT_HELP)
         p.add_argument("environment")
         p.add_argument("version")
-    sub.add_parser("smoke").add_argument("environment")
-    sub.add_parser("rollback").add_argument("environment")
+    for name in ("smoke", "rollback"):
+        p = sub.add_parser(name)
+        p.add_argument("project", help=PROJECT_HELP)
+        p.add_argument("environment")
     prov = sub.add_parser("provision")
+    prov.add_argument("project", help=PROJECT_HELP)
     prov.add_argument("environment")
     prov.add_argument("ref")
     prov.add_argument("--check", action="store_true")
@@ -636,7 +648,7 @@ def deploy_lock(config: DeployConfig, command: str) -> Iterator[None]:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)  # argparse rejects unknown/extra arguments (exit 2)
     try:
-        config = load_config()
+        config = load_config(args.project)
         with deploy_lock(config, args.command), session(config, dry_run=dry_run_enabled(args.dry_run)) as deployer:
             return dispatch(deployer, args)
     except DeployError as exc:
