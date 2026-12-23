@@ -453,22 +453,30 @@ wait_for_pipeline() {
   log "pipeline: idle"
 }
 
-# The project part runs as the orchestrator, which may not be able to read this checkout: stage a copy.
-update_project_files() {
-  local stage out
+# The project part (install.sh with the given arguments) as the orchestrator, which may not be able to read
+# this checkout: stage a copy.
+run_project_part() {
+  local stage status=0
   stage="$(mktemp -d)"
-  out="$(mktemp)"
   cp -r "$KIT_DIR/agents" "$KIT_DIR/skills" "$KIT_DIR/settings" "$KIT_DIR/templates" "$KIT_DIR/scripts" "$stage/"
   cp "$KIT_DIR/install.sh" "$stage/"
   chmod -R u=rwX,go=rX "$stage"
+  as_orchestrator bash "$stage/install.sh" "$@" || status=$?
+  rm -rf "$stage"
+  return "$status"
+}
+
+update_project_files() {
+  local out
+  out="$(mktemp)"
   log ""
   log "== project files: $PROJECT"
-  if ! as_orchestrator bash "$stage/install.sh" --update-files "$PROJECT" | tee "$out"; then
-    rm -rf "$stage" "$out"
+  if ! run_project_part --update-files "$PROJECT" | tee "$out"; then
+    rm -f "$out"
     die "updating the project files failed"
   fi
   PROJECT_CHANGES="$(sed -n 's/^changed: \([0-9][0-9]*\) files$/\1/p' "$out" | tail -n 1)"
-  rm -rf "$stage" "$out"
+  rm -f "$out"
   [[ -n "$PROJECT_CHANGES" ]] || die "could not read the number of changed project files"
 }
 
@@ -503,6 +511,9 @@ resume_pipeline() {
 
 finish_update() {
   local reasons
+  if [[ "$INTERACTIVE" -eq 1 && "$PROJECT_CHANGES" -ne 0 ]] && publish_project_files; then
+    PROJECT_CHANGES=0
+  fi
   reasons="$(pause_reasons "$WAS_PAUSED" "$VALIDATE_OK" "$PROJECT_CHANGES")"
   log ""
   if [[ -z "$reasons" ]]; then
@@ -513,7 +524,9 @@ finish_update() {
   log "Update done ($(short_commit "$NEW_KIT_COMMIT")); the pipeline stays paused:"
   printf '%s\n' "$reasons" | sed 's/^/  - /'
   log "Next, as $ORCH_USER in $PROJECT:"
-  if [[ "$PROJECT_CHANGES" -ne 0 ]]; then
+  if [[ "$COMMITTED_NOT_PUSHED" -eq 1 ]]; then
+    log "  git push                            # or bring the commit to the default branch with a merge request"
+  elif [[ "$PROJECT_CHANGES" -ne 0 ]]; then
     log "  git status --short && git diff      # review the updated kit files"
     log "  git add -A && git commit -m 'Update agent-kit to $(short_commit "$NEW_KIT_COMMIT")' && git push"
   fi
@@ -559,20 +572,29 @@ run_update() {
     return 0
   fi
   confirm_update
+  if [[ "$INTERACTIVE" -eq 1 ]]; then
+    ASSUME_YES=1
+    plan_steps
+    check_publishable
+  fi
   trap update_exit EXIT
   UPDATE_STAGE="pausing the pipeline"
   log ""
+  step pause
   pause_pipeline
   wait_for_pipeline
   UPDATE_STAGE="backup"
+  step backup
   create_backup "$PROJECT" "$(user_home "$ORCH_USER")/agentkit-backups" "$NEW_KIT_COMMIT"
   UPDATE_STAGE="system part"
   log ""
   log "== system part"
   system_install
   UPDATE_STAGE="project files"
+  step files
   update_project_files
   UPDATE_STAGE="validation"
+  step validate
   validate_after_update
   UPDATE_STAGE="done"
   finish_update

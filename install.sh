@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # agent-kit installer.
 #
+#   sudo ./install.sh
+#       Interactive install or upgrade (scripts/wizard.sh): asks for the options below, explains each step and
+#       confirms once. Needs a terminal; every other form asks nothing beyond a confirmation.
+#
 #   sudo ./install.sh --system [--deploy-user deploy] [--orchestrator-user <user>]
 #                         [--project <path> --remote-url <git-url> [--admin-remote-url <git-url>]] [layout options]
 #       Root part, once per server: the orchestrator OS user (default "orchestrator"; created if missing,
@@ -66,6 +70,8 @@ source "$KIT_DIR/scripts/deps.sh"
 source "$KIT_DIR/scripts/runner-docker.sh"
 # shellcheck source=scripts/update.sh
 source "$KIT_DIR/scripts/update.sh"
+# shellcheck source=scripts/wizard.sh
+source "$KIT_DIR/scripts/wizard.sh"
 
 FORCE=0
 UPDATE=0
@@ -73,6 +79,7 @@ DRY_RUN=0
 ALLOW_DIRTY=0
 WAIT_SECONDS=1800
 UPDATE_FILES=0
+NEXT_STEPS=1
 CHANGED_FILES=0
 SYSTEM=0
 PRINT_LAYOUT=0
@@ -114,6 +121,7 @@ die() {
 usage() {
   cat <<'EOF'
 Usage:
+  sudo ./install.sh                    interactive install or upgrade, explains every step
   sudo ./install.sh --system [--deploy-user deploy] [--deploy-home DIR] [--orchestrator-user <user>]
                     [--project <path> --remote-url <git-url> [--admin-remote-url <git-url>]] [layout options]
   sudo ./install.sh --update [--dry-run] [--yes] [--allow-dirty] [--wait 30m] [--system options]
@@ -178,6 +186,7 @@ parse_args() {
       --system) SYSTEM=1 ;;
       --force) FORCE=1 ;;
       --update-files) UPDATE_FILES=1 ;;
+      --no-next-steps) NEXT_STEPS=0 ;; # internal: the interactive install prints its own checklist
       --update) UPDATE=1 ;;
       --dry-run) DRY_RUN=1 ;;
       --allow-dirty) ALLOW_DIRTY=1 ;;
@@ -755,27 +764,38 @@ system_install() {
     die "$PROJECT is an admin repo: pass --admin-remote-url <admin repo URL or hub path> too (the deploy user" \
       "mirrors both: the code repo for tags and playbooks, the admin repo for the profile and approvals)"
   fi
+  step dependencies
   ensure_dependencies
+  step orchestrator
   ensure_sudoers_includedir
   ensure_orchestrator_user
+  step program
   warn_about_previous_layout
   install_venv
   write_layout_file
   link_entry_points
+  fetch_project
+  step deploy
   if [[ "$DEPLOY" -eq 1 ]]; then
     ensure_deploy_user
   else
     warn_about_deploy_leftovers
   fi
+  step runner
   ensure_runner_user
+  step claude
   install_claude_for_runner
+  step docker
   setup_runner_docker
+  step exchange
   grant_orchestrator_traverse
   prepare_exchange
   write_runner_config
   check_runner_docker
+  step sudo
   write_sudoers
   if [[ -n "$PROJECT" ]]; then
+    step permissions
     [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
     PROJECT="$(cd "$PROJECT" && pwd -P)"
     STATE_DIR="$STATE_ROOT/$(basename "$PROJECT")"
@@ -792,9 +812,14 @@ system_install() {
     warn "  Clone the project as $ORCH_USER (e.g. into $(user_home "$ORCH_USER")/projects/<name>), then re-run"
     warn "  this command with --project <path> --remote-url <git-url>."
   fi
+  step save
   check_system_tools
   write_install_conf
   [[ "$UPDATE" -eq 0 ]] || return 0
+  if [[ "$INTERACTIVE" -eq 1 ]]; then
+    print_checklist
+    return 0
+  fi
   log ""
   log "System part done. Next (as $ORCH_USER): ./install.sh ${PROJECT:-<project-path>}"
   if [[ "$INSTALL_CLAUDE" -eq 1 ]]; then
@@ -1038,6 +1063,7 @@ project_install() {
     log "changed: $CHANGED_FILES files"
     return 0
   fi
+  [[ "$NEXT_STEPS" -eq 1 ]] || return 0
   log ""
   if [[ "$ADMIN_REPO" -eq 1 ]]; then
     log "Done. The orchestrator clones the code repo into $PROJECT/.agents/code on its first run."
@@ -1048,12 +1074,15 @@ project_install() {
 }
 
 main() {
-  if args_contain --update "$@"; then
+  if wizard_requested "$@"; then
+    run_wizard "$@"
+  elif args_contain --update "$@"; then
     [[ "$(id -u)" -eq 0 ]] || die "--update must run as root (sudo ./install.sh --update ...)"
     load_saved_options "$(etc_dir_from_args "$@")"
     snapshot_options
   fi
-  parse_args "$@"
+  # In interactive mode the only argument is --etc-dir, which the questions may have changed since.
+  [[ "$INTERACTIVE" -eq 1 ]] || parse_args "$@"
   finalize_layout
   if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
     layout_yaml
@@ -1070,6 +1099,7 @@ main() {
     run_update
   elif [[ "$SYSTEM" -eq 1 ]]; then
     [[ "$UPDATE_FILES" -eq 0 ]] || die "--update-files is for the project part (as the orchestrator user)"
+    [[ "$INTERACTIVE" -eq 0 ]] || confirm_install
     system_install
   else
     project_install

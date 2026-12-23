@@ -7,7 +7,8 @@ uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest
 ```
 
 `tests/docker` runs `install.sh --system --yes` in fresh Ubuntu 24.04, Debian 12, Rocky Linux 9 and Fedora 41
-containers (network needed, roughly 15 s to 2 min each) and checks that a second run installs nothing. It
+containers (network needed, roughly 15 s to 2 min each) and checks that a second run installs nothing. On
+Ubuntu it also drives the interactive install and upgrade (`scripts/wizard.sh`) through a pseudo-terminal. It
 is skipped without a working Docker or with `AGENTKIT_SKIP_DOCKER=1`; `-k ubuntu` selects one distribution.
 
 ## Bumping pinned tool versions
