@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import httpx
 
-from agentkit.forge.base import STATUS_STATES, ForgeError, MergeRequest
+from agentkit.forge.base import STATUS_STATES, ForgeError, MergeRequest, ReviewFeedback, mark_agent_comment
 from agentkit.profile import AuthMode, GitLabSection, Offering, Tier
 
 log = logging.getLogger(__name__)
@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 HTTP_TIMEOUT_SECONDS = 30
 STATUS_TEXT_MAX = 255
 CONFLICT_RETRIES = 3
+NOTE_MAX = 1_000_000
+PAGE_SIZE = 100
+MAX_PAGES = 20
 
 
 # --- offering / tier matrix (single source of truth) ------------------------------------------------
@@ -165,6 +168,16 @@ class HttpGitLab:
             return response.json() if response.content else None
         raise ForgeError(f"GitLab {method} {path}: retries exhausted")
 
+    def _pages(self, path: str) -> list[dict[str, Any]]:
+        """All items of a paginated list; fails rather than returning a part of it."""
+        items: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            batch = self._request("GET", path, params={"per_page": PAGE_SIZE, "page": page}) or []
+            items += batch
+            if len(batch) < PAGE_SIZE:
+                return items
+        raise ForgeError(f"GitLab GET {path}: more than {MAX_PAGES * PAGE_SIZE} items")
+
     def user_id(self, username: str) -> int | None:
         users = self._request("GET", "/users", params={"username": username})
         return int(users[0]["id"]) if users else None
@@ -195,7 +208,20 @@ class HttpGitLab:
         self._request("PUT", f"{self._project}/merge_requests/{iid}", json={"state_event": "close"})
 
     def comment_mr(self, iid: int, body: str) -> None:
-        self._request("POST", f"{self._project}/merge_requests/{iid}/notes", json={"body": body[:1_000_000]})
+        self._request(
+            "POST",
+            f"{self._project}/merge_requests/{iid}/notes",
+            json={"body": mark_agent_comment(body, NOTE_MAX)},
+        )
+
+    def review_feedback(self, iid: int) -> list[ReviewFeedback]:
+        discussions = self._pages(f"{self._project}/merge_requests/{iid}/discussions")
+        return [
+            _feedback(note)
+            for discussion in discussions
+            for note in discussion.get("notes") or []
+            if not note.get("system") and not note.get("resolved")
+        ]
 
     def set_status(
         self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
@@ -223,6 +249,19 @@ class HttpGitLab:
         data = self._request("POST", f"{self._project}/uploads", files={"file": (name, content)})
         markdown = data.get("markdown") if isinstance(data, dict) else None
         return str(markdown) if markdown else None
+
+
+def _feedback(note: dict[str, Any]) -> ReviewFeedback:
+    position = note.get("position") or {}
+    line = position.get("new_line") or position.get("old_line")
+    return ReviewFeedback(
+        id=f"note:{note['id']}",
+        author=str((note.get("author") or {}).get("username", "")),
+        body=str(note.get("body") or ""),
+        created_at=str(note["created_at"]),
+        path=str(position.get("new_path") or position.get("old_path") or ""),
+        line=int(line) if line else None,
+    )
 
 
 def _mr(data: dict[str, Any]) -> MergeRequest:

@@ -70,6 +70,8 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   role, the scopes `api` + `write_repository`, and an expiry date. GitHub: a separate account with the
   Write role and a token with an expiry date and **without the Workflows permission** (see
   [GitHub](integrations.md#github)).
+- **Review comments are agent input.** Comments on agent MRs reach the agents only when `human_reviewer`
+  wrote them, so protect that account. Anyone else's comments are ignored, also on public projects.
 - **Protect** the default branch and `v*` tags. GitLab: push and merge Maintainers only, no force push;
   tags created by Maintainers. GitHub: rulesets that require a pull request and block force pushes, with
   only you on the bypass list. The orchestrator pushes only `feat/*`, `release/*` and `infra/*`. Production approval

@@ -51,17 +51,19 @@ SHELL=/bin/sh
 ### What one run does
 
 1. `git fetch`, profile and backlog validation (failure: exit 2), `pm` decision (`stop`: exit).
-2. **Sync:** checks every task in `review`. A merged MR moves the task to `merged` and removes the
+2. **Sync:** checks every task with an open MR, also while it is reworked or stopped. A merged MR moves the task to `merged` and removes the
    runner's clone. An MR closed without merge sends a `needs_human` notification.
 3. **Resume blocked tasks:** a task resumes when its backlog file changes on the default branch in a commit
    that is not from `git.agent_email`.
-4. **Rebase** open agent MRs onto the default branch, then gate them, then force-push with lease. A
+4. **Review feedback:** your new comments on an open agent MR send the task back to the agents (see
+   [Review feedback](pipeline.md#review-feedback)).
+5. **Rebase** open agent MRs onto the default branch, then gate them, then force-push with lease. A
    conflict or a red gate goes back to the developer, then to `needs_human` with an MR comment. An MR
    that you pushed commits to is never rebased.
-5. **Release, build and deploy** steps, under `.agents/state/release.lock`.
-6. **Continue** tasks that are in progress, from their saved `step`. Every step is checkpointed, so a
+6. **Release, build and deploy** steps, under `.agents/state/release.lock`.
+7. **Continue** tasks that are in progress, from their saved `step`. Every step is checkpointed, so a
    killed run resumes where it stopped.
-7. **Start a new task**, only in `normal` mode and only while open agent MRs < `workflow.max_open_mrs`.
+8. **Start a new task**, only in `normal` mode and only while open agent MRs < `workflow.max_open_mrs`.
    Otherwise it sends `wip_limit_reached`, at most once a day.
 
 Each agent runs **as the runner user** (`agentkit-runner-exec agent`, see [Security model](security.md)) in the
@@ -110,6 +112,7 @@ request, story areas) with `git show` from its own repository.
 | `tag vX not found on the remote` | The tag exists only locally. Push it (`agentctl release tag` does) |
 | `... deploys only the artifact copy staged by an earlier successful deploy ...` | Production was requested for a version that never went through an `approval: auto` environment. Deploy to staging first |
 | A blocked task doesn't resume | The backlog edit must land on the **default branch** in a commit not authored by `git.agent_email`, and `workflow.auto_resume_on_backlog_edit` must be true. Otherwise run `agentctl resume <id>` |
+| The agents don't react to a review comment | Only comments by `human_reviewer` count, `review_settle_minutes` after the last one, and only while the task is in `review` (`agentctl status`). A stopped task needs `agentctl resume` first; then its open comments are picked up. `workflow.address_review_feedback` must be true |
 | An MR that can't be merged with "Pipelines must succeed" | It has no pipeline. Run `agentctl gate <ref>` (see [GitLab](integrations.md#gitlab-offering-and-tier-matrix)) |
 | A GitHub pull request waits for the required gate status | It has no status. Run `agentctl gate <ref>` (see [GitHub](integrations.md#github)) |
 | A task stops with "GitHub Actions workflows" in the reason | The agent branch changed `.github/workflows/` or `.github/actions/`. Make that change yourself on the default branch, remove it from the branch, then `agentctl resume <id>` |

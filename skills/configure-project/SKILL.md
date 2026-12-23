@@ -90,8 +90,9 @@ Go through these groups, one at a time:
    `deploy.targets.hosts` is a map environment -> list of `{host, roles}`; `deploy.targets.domain` is a map
    environment -> hostname.
 8. **Workflow and notifications:** `workflow.max_open_mrs`, `auto_rebase_open_mrs`,
-   `auto_resume_on_backlog_edit`; `notifications.channel` (`discord`, `slack` or `none`), the env var names for the two webhooks, the
-   Discord user ID or Slack member ID (step 7), event severities, daily summary time.
+   `auto_resume_on_backlog_edit`, `address_review_feedback`, `review_settle_minutes`; `notifications.channel`
+   (`discord`, `slack` or `none`), the env var names for the two webhooks, the Discord user ID or Slack member ID
+   (step 7), event severities, daily summary time.
 9. **Models and budget:** per-role models; `budget` thresholds, `usage_source` (`statusline`, or `none` if
    usage data never arrives in headless runs, see the README), `max_qa_retries`, `max_turns` overrides,
    `agent_timeout_minutes`.

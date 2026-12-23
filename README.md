@@ -4,7 +4,8 @@ A generic, headless development team for GitLab and GitHub projects. Cron runs `
 pipeline:
 
 ```
-backlog/ (you) -> po -> architect -> [infra] -> developer <-> qa -> test gate -> MR/PR (you merge)
+backlog/ (you) -> po -> architect -> [infra] -> developer <-> qa -> test gate -> MR/PR (you review, merge)
+                                               ^------ your comments -----'
 milestone done -> release-manager -> release MR/PR (you merge) -> tag (you) -> local build -> staging deploy
                -> production deploy (after your approval commit)
 ```

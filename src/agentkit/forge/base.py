@@ -26,6 +26,32 @@ class MergeRequest:
     merge_commit_sha: str = ""
 
 
+@dataclass(frozen=True)
+class ReviewFeedback:
+    """One comment on an MR, by anyone; the caller decides whose comments count."""
+
+    id: str  # unique within the MR, e.g. "inline:12"
+    author: str
+    body: str
+    created_at: str
+    path: str = ""  # inline comments: the file and line they are on
+    line: int | None = None
+
+
+# Ends every comment agent-kit posts (invisible when rendered), so it never takes its own words for feedback.
+AGENT_COMMENT_MARKER = "<!-- agent-kit -->"
+
+
+def mark_agent_comment(body: str, limit: int) -> str:
+    suffix = f"\n\n{AGENT_COMMENT_MARKER}"
+    room = limit - len(suffix)
+    return (body if len(body) <= room else body[: room - 1] + "…") + suffix
+
+
+def is_agent_comment(body: str) -> bool:
+    return body.rstrip().endswith(AGENT_COMMENT_MARKER)
+
+
 class ForgeError(RuntimeError):
     def __init__(self, message: str, status: int = 0) -> None:
         super().__init__(message)
@@ -38,6 +64,10 @@ class ForgeApi(Protocol):
     def find_open_mr(self, source: str) -> MergeRequest | None: ...
     def close_mr(self, iid: int) -> None: ...
     def comment_mr(self, iid: int, body: str) -> None: ...
+    def review_feedback(self, iid: int) -> list[ReviewFeedback]:
+        """Every open comment on the MR, without system notes, resolved threads and approvals."""
+        ...
+
     def set_status(
         self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
     ) -> None: ...
@@ -98,6 +128,10 @@ class DryRunForge:
 
     def comment_mr(self, iid: int, body: str) -> None:
         self._note(f"comment on {self.info.mr_ref(iid)}")
+
+    def review_feedback(self, iid: int) -> list[ReviewFeedback]:
+        self._note(f"read review comments of {self.info.mr_ref(iid)}")
+        return []
 
     def set_status(
         self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""

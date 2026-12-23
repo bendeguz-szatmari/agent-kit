@@ -11,7 +11,13 @@ import httpx
 import pytest
 
 from agentkit.forge import DryRunForge, dry_run_forge, forge_info, http_forge
-from agentkit.forge.base import STATUS_STATES, ForgeError
+from agentkit.forge.base import (
+    AGENT_COMMENT_MARKER,
+    STATUS_STATES,
+    ForgeError,
+    is_agent_comment,
+    mark_agent_comment,
+)
 from agentkit.forge.github import STATUS_STATE_MAP, GitHubInfo, HttpGitHub, api_base
 from agentkit.profile import GitHubSection, parse_profile
 
@@ -150,7 +156,7 @@ def test_close_and_comment() -> None:
 
     assert stub.calls() == [("PATCH", f"{REPO}/pulls/7"), ("POST", f"{REPO}/issues/7/comments")]
     assert stub.body(0) == {"state": "closed"}
-    assert stub.body(1) == {"body": "@alice please look"}
+    assert stub.body(1) == {"body": f"@alice please look\n\n{AGENT_COMMENT_MARKER}"}
 
 
 def test_every_pipeline_status_state_has_a_github_state() -> None:
@@ -298,3 +304,71 @@ def test_profile_selects_the_github_client(profile_raw: dict[str, Any], monkeypa
     assert isinstance(dry, DryRunForge)
     dry.close_mr(3)
     assert dry.calls == ["close #3"]
+
+
+def _comment(number: int, body: str = "please fix", **extra: Any) -> dict[str, Any]:
+    return {
+        "id": number,
+        "user": {"login": "alice"},
+        "body": body,
+        "created_at": "2026-12-17T10:00:00Z",
+        **extra,
+    }
+
+
+def test_review_feedback_reads_reviews_inline_and_general_comments() -> None:
+    stub = Stub()
+    review = {"id": 1, "user": {"login": "alice"}, "submitted_at": "2026-12-17T11:00:00Z"}
+    stub.on(
+        "GET",
+        f"{REPO}/pulls/7/reviews",
+        200,
+        [
+            {**review, "state": "CHANGES_REQUESTED", "body": "Rename it"},
+            {**review, "id": 2, "state": "APPROVED", "body": "LGTM"},
+            {**review, "id": 3, "state": "CHANGES_REQUESTED", "body": ""},
+            {**review, "id": 4, "state": "PENDING", "body": "draft", "submitted_at": None},
+        ],
+    )
+    stub.on(
+        "GET",
+        f"{REPO}/pulls/7/comments",
+        200,
+        [
+            _comment(1, path="src/a.py", line=12),
+            _comment(5, path="src/b.py", line=None, original_line=3),
+        ],
+    )
+    stub.on("GET", f"{REPO}/issues/7/comments", 200, [_comment(1), {**_comment(6), "user": None}])
+
+    found = api(stub).review_feedback(7)
+
+    assert [(f.id, f.author, f.path, f.line) for f in found] == [
+        ("review:1", "alice", "", None),
+        ("inline:1", "alice", "src/a.py", 12),
+        ("inline:5", "alice", "src/b.py", 3),
+        ("comment:1", "alice", "", None),
+        ("comment:6", "", "", None),
+    ]
+    assert found[0].created_at == "2026-12-17T11:00:00Z"
+
+
+def test_review_feedback_reads_every_page() -> None:
+    stub = Stub()
+    stub.on("GET", f"{REPO}/pulls/7/reviews", 200, [])
+    stub.on("GET", f"{REPO}/pulls/7/comments", 200, [])
+
+    def page(request: httpx.Request) -> httpx.Response:
+        start = 100 * (int(request.url.params["page"]) - 1)
+        return httpx.Response(200, json=[_comment(n) for n in range(start, min(start + 100, 130))])
+
+    stub.routes[("GET", f"{REPO}/issues/7/comments")] = page
+
+    assert len(api(stub).review_feedback(7)) == 130
+
+
+def test_a_truncated_comment_keeps_the_agent_marker() -> None:
+    body = mark_agent_comment("x" * 70000, 65536)
+
+    assert len(body) == 65536
+    assert is_agent_comment(body)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
@@ -121,6 +121,15 @@ MIGRATIONS: tuple[str, ...] = (
         sha TEXT NOT NULL,
         fingerprint TEXT NOT NULL,
         at TEXT NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE review_feedback (
+        task_id TEXT NOT NULL,
+        feedback_id TEXT NOT NULL,
+        picked_at TEXT NOT NULL,
+        replied_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (task_id, feedback_id)
     );
     """,
 )
@@ -284,6 +293,15 @@ def list_tasks(conn: sqlite3.Connection, steps: tuple[str, ...] | None = None) -
     return [t for t in tasks if steps is None or t.step in steps]
 
 
+def list_open_mrs(conn: sqlite3.Connection) -> list[TaskRow]:
+    """Tasks whose MR is open: in review, reworked after review feedback, or stopped meanwhile."""
+    return [
+        t
+        for t in list_tasks(conn)
+        if t.step == "review" or (t.mr_iid is not None and t.step not in ("merged", "dropped"))
+    ]
+
+
 def save_task(conn: sqlite3.Connection, task: TaskRow) -> TaskRow:
     if task.step not in TASK_STEPS:
         raise ValueError(f"unknown task step {task.step}")
@@ -298,6 +316,45 @@ def update_task(conn: sqlite3.Connection, task: TaskRow, now: str, **changes: An
 def delete_task(conn: sqlite3.Connection, task_id: str) -> None:
     with transaction(conn):
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+
+
+# --- review feedback ---------------------------------------------------------------------------------
+
+
+def handled_feedback(conn: sqlite3.Connection, task_id: str) -> set[str]:
+    rows = conn.execute("SELECT feedback_id FROM review_feedback WHERE task_id = ?", (task_id,)).fetchall()
+    return {str(r["feedback_id"]) for r in rows}
+
+
+def start_review_round(
+    conn: sqlite3.Connection, task_id: str, feedback_ids: Sequence[str], step: str, now: str
+) -> None:
+    """Record the feedback as picked up and send the task back to `step`, both or neither."""
+    if step not in ACTIVE_TASK_STEPS:
+        raise ValueError(f"not a working step: {step}")
+    with transaction(conn):
+        conn.executemany(
+            "INSERT INTO review_feedback(task_id, feedback_id, picked_at) VALUES (?, ?, ?)",
+            [(task_id, f, now) for f in feedback_ids],
+        )
+        conn.execute(
+            "UPDATE tasks SET step = ?, qa_round = 0, gate_result = '', updated_at = ? WHERE id = ?",
+            (step, now, task_id),
+        )
+
+
+def feedback_awaits_reply(conn: sqlite3.Connection, task_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM review_feedback WHERE task_id = ? AND replied_at = '' LIMIT 1", (task_id,)
+    ).fetchone()
+    return row is not None
+
+
+def mark_feedback_replied(conn: sqlite3.Connection, task_id: str, now: str) -> None:
+    with transaction(conn):
+        conn.execute(
+            "UPDATE review_feedback SET replied_at = ? WHERE task_id = ? AND replied_at = ''", (now, task_id)
+        )
 
 
 # --- runs / gate runs ---------------------------------------------------------------------------------

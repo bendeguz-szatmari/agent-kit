@@ -31,7 +31,7 @@ def test_wip_limit_stops_new_work_and_notifies_once(make_project: Callable[..., 
     wip = project.sent("WIP limit reached")
     assert len(wip) == 1
     assert wip[0].target == "log"
-    assert "1 agent MRs await review" in discord(wip[0])["embeds"][0]["description"]
+    assert "1 agent MRs are open" in discord(wip[0])["embeds"][0]["description"]
 
     # Act: the MR is merged → the limit frees up and T-0002 starts
     project.forge.set_state(1, "merged", project.merge_into_main("feat/T-0001"))

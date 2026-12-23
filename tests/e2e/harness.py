@@ -9,6 +9,7 @@ import subprocess
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +18,11 @@ import yaml
 from agentkit import cli, db
 from agentkit.agents import AgentRequest, AgentResult
 from agentkit.backlog import Status, with_status
+from agentkit.clock import iso
 from agentkit.context import Ctx
 from agentkit.deploy import DeployError, session
 from agentkit.deploystate import dev_config
-from agentkit.forge import MergeRequest
+from agentkit.forge import ForgeError, MergeRequest, ReviewFeedback
 from agentkit.notify import Delivery, RecordingChannel, discord_payload
 from agentkit.orchestrator import make_ctx, run_once
 from agentkit.paths import ProjectPaths
@@ -165,6 +167,8 @@ class FakeForge:
     releases: list[tuple[str, str, str]] = field(default_factory=list)
     release_updates: list[tuple[str, str]] = field(default_factory=list)
     uploads: list[tuple[str, bytes]] = field(default_factory=list)
+    feedback: list[tuple[int, ReviewFeedback]] = field(default_factory=list)
+    fail_comments: bool = False
 
     def create_mr(self, source: str, target: str, title: str, description: str, reviewer: str) -> MergeRequest:
         iid = len(self.mrs) + 1
@@ -186,7 +190,12 @@ class FakeForge:
         self.mrs[iid] = replace(self.mrs[iid], state="closed")
 
     def comment_mr(self, iid: int, body: str) -> None:
+        if self.fail_comments:
+            raise ForgeError("comment refused", 500)
         self.comments.append((iid, body))
+
+    def review_feedback(self, iid: int) -> list[ReviewFeedback]:
+        return [f for mr, f in self.feedback if mr == iid]
 
     def set_status(
         self, sha: str, state: str, name: str, description: str, ref: str = "", target_url: str = ""
@@ -204,6 +213,10 @@ class FakeForge:
         return f"![{name}](/uploads/{len(self.uploads)}/{name})"
 
     # test controls
+    def review(self, iid: int, body: str, *, author: str = "alice", minutes_ago: int = 60) -> None:
+        created = iso(datetime.now(UTC) - timedelta(minutes=minutes_ago))
+        self.feedback.append((iid, ReviewFeedback(f"note:{len(self.feedback) + 1}", author, body, created)))
+
     def set_state(self, iid: int, state: str, merge_commit_sha: str = "") -> None:
         self.mrs[iid] = replace(self.mrs[iid], state=state, merge_commit_sha=merge_commit_sha)
 
@@ -245,6 +258,7 @@ class StubAgents:
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
     po: deque[str] = field(default_factory=deque)  # ok | wrong_path
     deploy_hook: Callable[[AgentRequest], AgentResult] | None = None
+    during_rework: Callable[[], None] | None = None  # what the human does while the developer reworks
     calls: list[AgentRequest] = field(default_factory=list)
 
     def roles(self) -> list[str]:
@@ -306,6 +320,8 @@ class StubAgents:
             return AgentResult("FAIL", "cannot implement this")
         cwd = request.cwd
         _write(cwd / "app.txt", f"feature {request.task}\n")
+        if "REVIEW FEEDBACK" in request.prompt:
+            self._rework(request)
         _write(cwd / "src" / f"{request.task}.txt", f"implementation of {request.task}\n")
         if mode == "edit_design":
             _write(cwd / "design" / "T-0001" / "form.html", "<form>changed by the agent</form>\n")
@@ -323,6 +339,16 @@ class StubAgents:
             )
         self._commit(request, f"feat({request.task}): implement")
         return AgentResult("DONE", "implemented")
+
+    def _rework(self, request: AgentRequest) -> None:
+        spec = self._kit(request) / "specs" / request.task
+        assert not (spec / "review-response.md").exists() or "QA round 1" not in request.prompt
+        feedback = (spec / "review-feedback.md").read_text(encoding="utf-8")
+        _write(request.cwd / "src" / "reworked.txt", feedback)
+        _write(spec / "review-response.md", f"R-1: done in run {len(self.calls)}\n")
+        if self.during_rework is not None:
+            action, self.during_rework = self.during_rework, None
+            action()
 
     def _resolve_rebase(self, request: AgentRequest) -> AgentResult:
         mode = self.rebase.popleft() if self.rebase else "resolve"
@@ -350,6 +376,8 @@ class StubAgents:
         return AgentResult("DONE", f"qa {verdict}")
 
     def _infra(self, request: AgentRequest) -> AgentResult:
+        if "REVIEW FEEDBACK" in request.prompt:
+            self._rework(request)
         _write(self._kit(request) / "specs" / request.task / "infra-notes.md", "# Infra notes\n\nNothing.\n")
         return AgentResult("DONE", "infra-check green")
 

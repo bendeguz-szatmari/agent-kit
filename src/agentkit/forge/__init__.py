@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from agentkit.forge.base import DryRunForge, ForgeApi, ForgeError, ForgeInfo, MergeRequest
+from agentkit.forge.base import (
+    DryRunForge,
+    ForgeApi,
+    ForgeError,
+    ForgeInfo,
+    MergeRequest,
+    ReviewFeedback,
+    is_agent_comment,
+)
 from agentkit.forge.github import GitHubInfo, HttpGitHub
 from agentkit.forge.gitlab import GitLabInfo, HttpGitLab
 from agentkit.profile import Forge, Profile
@@ -37,7 +45,9 @@ __all__ = [
     "ForgeError",
     "ForgeInfo",
     "MergeRequest",
+    "ReviewFeedback",
     "dry_run_forge",
     "forge_info",
     "http_forge",
+    "is_agent_comment",
 ]
