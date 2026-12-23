@@ -259,7 +259,7 @@ docker_state() {
 # Rootless Docker for the runner user (on unless --no-docker): newuidmap/newgidmap, the user D-Bus session,
 # slirp4netns for container networking, and Docker with its rootless extras from Docker's repository.
 plan_docker() {
-  local pkg state
+  local state
   [[ "$RUNNER_DOCKER" -eq 1 ]] || return 0
   if ! has_command newuidmap || ! has_command newgidmap; then
     DEPS_MISSING+=("newuidmap/newgidmap (rootless Docker)")
