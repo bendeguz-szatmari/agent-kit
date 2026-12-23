@@ -1,8 +1,9 @@
-"""`agentkit-summary`: the morning digest sent to the Discord log channel (nothing sent if all quiet)."""
+"""`agentkit-summary`: the morning digest sent to the log channel (nothing sent if all quiet)."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -11,13 +12,11 @@ from pathlib import Path
 from agentkit import EXIT_CONFIG, EXIT_OK, db
 from agentkit.backlog import BacklogError, Task, load_backlog, select_candidates
 from agentkit.clock import Clock, SystemClock, iso, parse_iso
-from agentkit.notify import Delivery, channel_from_profile, truncate
+from agentkit.notify import Delivery, Message, channel_from_profile, render_for, route
 from agentkit.paths import ProjectPaths, find_project_root
 from agentkit.pm import Usage, read_usage
 from agentkit.procs import dry_run_enabled
-from agentkit.profile import ProfileError, load_profile
-
-COLOR_LOG = 0x9E9E9E
+from agentkit.profile import ProfileError, Severity, load_profile
 
 
 @dataclass(frozen=True)
@@ -100,21 +99,15 @@ def build_digest(
     return Digest(tuple(sections))
 
 
-def digest_payload(digest: Digest, project: str, now: datetime) -> Delivery:
-    fields = [
-        {"name": truncate(n, 256), "value": truncate(v, 1024), "inline": False} for n, v in digest.sections[:25]
-    ]
-    embed = {
-        "title": f"Daily summary · {project}",
-        "color": COLOR_LOG,
-        "fields": fields,
-        "timestamp": iso(now),
-        "footer": {"text": project},
-    }
-    return Delivery(
-        "log",
-        {"username": f"agent-kit ({project})"[:80], "embeds": [embed], "allowed_mentions": {"parse": []}},
+def digest_delivery(digest: Digest, project: str, now: datetime) -> Delivery:
+    message = Message(
+        event="daily_summary",
+        subject="summary",
+        title=f"Daily summary · {project}",
+        description="",
+        fields=digest.sections,
     )
+    return route(message, Severity.LOW, project, now)
 
 
 def run(paths: ProjectPaths, clock: Clock, dry_run: bool) -> int:
@@ -142,9 +135,9 @@ def run(paths: ProjectPaths, clock: Clock, dry_run: bool) -> int:
     )
     if digest.empty:
         return EXIT_OK
-    delivery = digest_payload(digest, profile.project.name, now)
+    delivery = digest_delivery(digest, profile.project.name, now)
     if dry_run:
-        print(delivery.payload)
+        print(json.dumps(render_for(profile.notifications, delivery), indent=2))
         return EXIT_OK
     channel_from_profile(profile.notifications).send(delivery)
     return EXIT_OK

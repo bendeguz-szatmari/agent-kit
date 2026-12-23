@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from harness import AGENT_EMAIL, AGENT_NAME, Project, agentctl, git, task_md
+from harness import AGENT_EMAIL, AGENT_NAME, Project, agentctl, discord, git, task_md
 
 pytestmark = pytest.mark.e2e
 
@@ -29,8 +29,8 @@ def test_blocked_task_resumes_only_after_human_backlog_edit(make_project: Callab
     assert row.blocked_file_sha == git("rev-parse", f"main:backlog/{BACKLOG_FILE}", cwd=project.origin)
     (delivery,) = project.sent("blocked")
     assert delivery.target == "alerts"
-    assert "content" not in delivery.payload  # normal severity: no @mention
-    embed = delivery.payload["embeds"][0]
+    assert "content" not in discord(delivery)  # normal severity: no @mention
+    embed = discord(delivery)["embeds"][0]
     assert embed["title"] == "T-0001 Greeting: blocked"
     assert "Which colour" in embed["description"]
     fields = {f["name"]: f["value"] for f in embed["fields"]}
@@ -78,7 +78,7 @@ def test_agentctl_pause_resume_retry_drop(make_project: Callable[..., Project]) 
     row = project.task("T-0001")
     assert row.step == "needs_human"
     (delivery,) = project.sent("needs human")
-    assert "agentctl resume T-0001" in delivery.payload["embeds"][0]["fields"][3]["value"]
+    assert "agentctl resume T-0001" in discord(delivery)["embeds"][0]["fields"][3]["value"]
 
     # resume: from the same step (developing) on the next run
     assert agentctl(project, "resume", "T-0001") == 0

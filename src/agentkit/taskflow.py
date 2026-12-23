@@ -128,12 +128,15 @@ def design_note(ctx: Ctx, file_name: str, content: str) -> str:
 
 def scrub_names(profile: Profile, existing: str = "") -> str:
     """Env var names the profile points at for credentials, merged with an existing scrub list."""
-    discord = profile.notifications.discord
+    notifications = profile.notifications
     names = [
         *existing.split(","),
         forge_info(profile).token_env,
-        discord.alerts_webhook_env,
-        discord.log_webhook_env,
+        *(
+            env
+            for section in (notifications.discord, notifications.slack)
+            for env in (section.alerts_webhook_env, section.log_webhook_env)
+        ),
     ]
     return ",".join(dict.fromkeys(n.strip() for n in names if n.strip()))
 

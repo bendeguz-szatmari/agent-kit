@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from harness import Project, task_md
+from harness import Project, discord, task_md
 
 from agentkit import runnerexec
 
@@ -30,7 +30,7 @@ def test_gate_waits_for_the_runner_and_notifies_once(
     assert project.agents.roles().count("developer") == 1
     alerts = project.sent("runner is unavailable")
     assert len(alerts) == 1
-    assert "docker unreachable at /run/user/1/docker.sock" in alerts[0].payload["embeds"][0]["description"]
+    assert "docker unreachable at /run/user/1/docker.sock" in discord(alerts[0])["embeds"][0]["description"]
 
     # Act: Docker is back
     monkeypatch.setattr(runnerexec, "docker_problem", lambda env: "")

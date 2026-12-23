@@ -133,6 +133,7 @@ def test_scrub_env_removes_gitlab_token_and_webhooks_but_keeps_claude_auth() -> 
     env = {
         "GITLAB_TOKEN": "glpat-x",
         "DISCORD_WEBHOOK_ALERTS": "https://discord/x",
+        "SLACK_WEBHOOK_LOG": "https://hooks.slack.com/services/T0/B0/x",
         "MY_SECRET": "s",
         "ANTHROPIC_API_KEY": "k",
         "CLAUDE_CODE_OAUTH_TOKEN": "o",
@@ -156,6 +157,7 @@ def test_scrub_env_extended_denylist_keeps_path_identity_and_claude_auth() -> No
         "NPM_AUTH": "a",
         "SSH_AUTH_SOCK": "/tmp/agent",
         "ALERTS_URL": "https://discord.com/api/webhooks/1/x",
+        "SLACK_ALERTS_URL": "https://hooks.slack.com/services/T0/B0/x",
         "DOCS_URL": "https://example.com",
         "PATH": "/usr/bin",
         "GIT_AUTHOR_EMAIL": "agent@example.com",
@@ -173,7 +175,14 @@ def test_scrub_names_lists_profile_credential_envs(profile_raw: dict[str, Any]) 
     profile_raw["notifications"]["discord"]["alerts_webhook_env"] = "ALERTS"
     names = scrub_names(parse_profile(profile_raw), "EXISTING, MY_GL")
 
-    assert names.split(",") == ["EXISTING", "MY_GL", "ALERTS", "DISCORD_WEBHOOK_LOG"]
+    assert names.split(",") == [
+        "EXISTING",
+        "MY_GL",
+        "ALERTS",
+        "DISCORD_WEBHOOK_LOG",
+        "SLACK_WEBHOOK_ALERTS",
+        "SLACK_WEBHOOK_LOG",
+    ]
 
 
 def test_build_command_keeps_the_repositorys_own_settings_and_claude_md() -> None:

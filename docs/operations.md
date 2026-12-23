@@ -4,7 +4,7 @@
 
 ### Secrets for cron
 
-Keep the GitLab or GitHub token and the Discord webhook URLs in one env file outside the repo. It is owned by
+Keep the GitLab or GitHub token and the Discord or Slack webhook URLs in one env file outside the repo. It is owned by
 root, so the orchestrator user cannot change it, and readable by the orchestrator user's group (never by
 `agentkit-runner`):
 
@@ -18,9 +18,13 @@ export GITLAB_TOKEN=glpat-...         # forge: gitlab
 export GITHUB_TOKEN=github_pat_...    # forge: github (instead of GITLAB_TOKEN)
 export DISCORD_WEBHOOK_ALERTS=https://discord.com/api/webhooks/...
 export DISCORD_WEBHOOK_LOG=https://discord.com/api/webhooks/...
+# notifications.channel: slack (instead of the two Discord lines)
+# export SLACK_WEBHOOK_ALERTS=https://hooks.slack.com/services/...
+# export SLACK_WEBHOOK_LOG=https://hooks.slack.com/services/...
 ```
 
-The variable names come from `gitlab.token_env` or `github.token_env` and `notifications.discord.*_webhook_env`.
+The variable names come from `gitlab.token_env` or `github.token_env` and `notifications.discord.*_webhook_env`
+or `notifications.slack.*_webhook_env`.
 
 ### Crontab (`crontab -e` as the orchestrator user)
 
@@ -30,7 +34,7 @@ SHELL=/bin/sh
 
 */30 * * * * cd /srv/myapp && . /etc/agentkit/agent.env && flock -n .agents/state/lock agentkit-orchestrate
 0 8 * * *    cd /srv/myapp && . /etc/agentkit/agent.env && agentkit-summary
-# optional: weekly milestone report to the Discord log channel (Monday 08:05)
+# optional: weekly milestone report to the log channel (Monday 08:05)
 5 8 * * 1    cd /srv/myapp && . /etc/agentkit/agent.env && agentctl report --post > /dev/null
 ```
 

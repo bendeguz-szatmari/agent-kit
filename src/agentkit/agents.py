@@ -22,7 +22,7 @@ SECRET_ENV_RE = re.compile(
     r"(TOKEN|WEBHOOK|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CREDENTIAL|^GLAB_|(^|_)(PAT|AUTH|OAUTH)(_|$))",
     re.IGNORECASE,
 )
-DISCORD_URL_PREFIX = "https://discord"
+WEBHOOK_URL_PREFIXES = ("https://discord", "https://hooks.slack.com")
 CLAUDE_AUTH_ENV = frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"})
 SCRUB_EXTRA_ENV = "AGENTKIT_SCRUB_ENV"  # comma-separated extra variable names to remove
 
@@ -32,11 +32,11 @@ def is_secret_env(name: str, value: str, extra: frozenset[str] = frozenset()) ->
         return False
     if name in extra or SECRET_ENV_RE.search(name):
         return True
-    return name.upper().endswith("_URL") and value.strip().lower().startswith(DISCORD_URL_PREFIX)
+    return name.upper().endswith("_URL") and value.strip().lower().startswith(WEBHOOK_URL_PREFIXES)
 
 
 def scrub_env(env: Mapping[str, str]) -> dict[str, str]:
-    """Drop credentials (GitLab token, Discord webhooks, ...) before spawning an agent; keep Claude's auth."""
+    """Drop credentials (GitLab token, Discord or Slack webhooks, ...) before spawning an agent; keep Claude's auth."""
     extra = frozenset(n.strip() for n in env.get(SCRUB_EXTRA_ENV, "").split(",") if n.strip())
     return {k: v for k, v in env.items() if not is_secret_env(k, v, extra)}
 

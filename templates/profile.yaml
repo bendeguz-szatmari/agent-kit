@@ -132,11 +132,15 @@ workflow:
   auto_resume_on_backlog_edit: true  # a blocked task resumes when I edit its backlog file on the default branch
 
 notifications:
-  channel: discord             # discord | none
+  channel: discord             # discord | slack | none
   discord:
     alerts_webhook_env: DISCORD_WEBHOOK_ALERTS  # env var with the webhook URL of e.g. #agent-alerts (secret, never in the repo)
     log_webhook_env: DISCORD_WEBHOOK_LOG        # env var with the webhook URL of e.g. #agent-log (secret, never in the repo)
     mention_user_id: TODO      # my Discord user ID (numeric), pinged on high-severity events
+  # slack:                     # with channel: slack, instead of the discord section
+  #   alerts_webhook_env: SLACK_WEBHOOK_ALERTS  # env var with the incoming-webhook URL of e.g. #agent-alerts (secret)
+  #   log_webhook_env: SLACK_WEBHOOK_LOG        # env var with the incoming-webhook URL of e.g. #agent-log (secret)
+  #   mention_user_id: TODO    # my Slack member ID (U...), pinged on high-severity events
   events:                      # event -> severity; events not listed are not sent
     deploy_failed_production: critical   # alerts channel, @mention, red embed
     deploy_failed_staging: high          # alerts channel, @mention, orange embed

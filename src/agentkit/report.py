@@ -1,7 +1,7 @@
 """Milestone progress report: what is done, what to test on staging (pure data and rendering, no LLM).
 
 reportcollect.py gathers the data (backlog, SQLite, spec files); this module only decides states and renders
-Markdown for `agentctl report`, the release MR and a compact Discord message.
+Markdown for `agentctl report`, the release MR and a compact chat message (Discord or Slack).
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ RESULT_MARK = {
 }
 STUCK_STATES = ("blocked", "needs human")
 REASON_MAX = 160
-DISCORD_CHECKLIST_MAX = 2500
-DISCORD_FIELD_MAX = 1000
+CHAT_CHECKLIST_MAX = 2500
+CHAT_FIELD_MAX = 1000
 
 
 @dataclass(frozen=True)
@@ -240,8 +240,8 @@ def staging_checklist(report: MilestoneReport) -> list[str]:
     return lines
 
 
-def compact_checklist(report: MilestoneReport, limit: int = DISCORD_CHECKLIST_MAX) -> str:
-    """Plain lines for Discord, cut at `limit` characters with a pointer to the full report."""
+def compact_checklist(report: MilestoneReport, limit: int = CHAT_CHECKLIST_MAX) -> str:
+    """Plain lines for the chat message, cut at `limit` characters with a pointer to the full report."""
     lines = [f"☐ {e.task.id} {c}" for e, criteria in checklist_items(report) for c in criteria]
     lines += [f"⚠ {e.task.id}: {h}" for e in report.done for h in e.deployment_hints]
     pointer = f"Full list: `agentctl report {report.milestone.version}`"
@@ -256,10 +256,10 @@ def compact_checklist(report: MilestoneReport, limit: int = DISCORD_CHECKLIST_MA
     return "\n".join([*kept, pointer]) if kept else pointer
 
 
-# --- Discord -----------------------------------------------------------------------------------------------
+# --- chat --------------------------------------------------------------------------------------------------
 
 
-def discord_message(reports: Iterable[MilestoneReport], project: str) -> Message:
+def chat_message(reports: Iterable[MilestoneReport], project: str) -> Message:
     """Compact summary for the log channel: counts per milestone and blocked items."""
     fields: list[tuple[str, str]] = []
     for report in reports:
@@ -268,7 +268,7 @@ def discord_message(reports: Iterable[MilestoneReport], project: str) -> Message
         if report.milestone.version:
             lines.append(f"Staging checklist: `agentctl report {report.milestone.version}`")
         value = "\n".join(lines)
-        fields.append((_title(report.milestone), value[:DISCORD_FIELD_MAX]))
+        fields.append((_title(report.milestone), value[:CHAT_FIELD_MAX]))
     return Message(
         event="milestone_report",
         subject="report",

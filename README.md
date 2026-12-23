@@ -11,7 +11,7 @@ milestone done -> release-manager -> release MR/PR (you merge) -> tag (you) -> l
 
 - **Backlog:** Markdown files in `backlog/`. You write them and set their priority. Mockups and design
   rules go in `design/`, which the agents read but never change.
-- **State:** SQLite at `.agents/state/pipeline.db`. You see it through `agentctl status`, Discord and the
+- **State:** SQLite at `.agents/state/pipeline.db`. You see it through `agentctl status`, Discord or Slack and the
   daily summary.
 - **Git host:** GitLab (GitLab.com or self-managed) or GitHub (github.com or Enterprise Server), named
   in the profile as `forge`. The kit uses branches, merge or pull requests, tags, releases and commit
@@ -24,7 +24,7 @@ milestone done -> release-manager -> release MR/PR (you merge) -> tag (you) -> l
   as a separate deploy OS user. Staging deploys automatically. Production needs your approval commit.
 - **Deployment code:** the infra agent writes it under `deploy.playbook_dir` through merge requests that
   you review. You never write Ansible.
-- **Notifications:** Discord webhooks.
+- **Notifications:** Discord or Slack webhooks: an alerts channel that mentions you, and a log channel.
 
 The agents are stack-agnostic. Everything about your project lives in `.agents/profile.yaml`. The
 pipeline refuses to start until `agentkit-validate` passes.
@@ -78,7 +78,7 @@ Each step depends on the one before; the details are in the linked docs.
 7. **Plan the work.** Put your product description in `.agents/product.md`, run `/plan-backlog`, review and
    push the proposed tasks, then `agentctl promote 0.1.0`
    ([From product description to backlog](docs/configure.md#from-product-description-to-backlog)).
-8. **Secrets and cron (orchestrator user).** Put `GITLAB_TOKEN` (or `GITHUB_TOKEN`) and the Discord webhook URLs in a root-owned
+8. **Secrets and cron (orchestrator user).** Put `GITLAB_TOKEN` (or `GITHUB_TOKEN`) and the Discord or Slack webhook URLs in a root-owned
    env file ([Secrets for cron](docs/operations.md#secrets-for-cron)). Run `agentkit-orchestrate --dry-run`,
    then one real `agentkit-orchestrate` by hand, then add the
    [crontab lines](docs/operations.md#crontab-crontab--e-as-the-orchestrator-user).
@@ -101,7 +101,7 @@ backs up the pipeline state and the agent files, and refreshes both parts (see [
 | [Release, build and deploy](docs/release-deploy.md) | release flow, `agentkit-deploy` guarantees, profile examples |
 | [`agentctl` reference](docs/agentctl.md) | every command and entry point |
 | [Security model](docs/security.md) | OS users, sudoers, bundle exchange, permissions, residual risks |
-| [Git hosts, Discord and rate limits](docs/integrations.md) | GitLab tier matrix, GitHub tokens and rulesets, Discord setup, the `pm` data source |
+| [Git hosts, Discord, Slack and rate limits](docs/integrations.md) | GitLab tier matrix, GitHub tokens and rulesets, Discord and Slack setup, the `pm` data source |
 | [Design notes](docs/design-notes.md) | differences from the original specification, future extensions |
 | [Development](docs/development.md) | lint, type check, tests, bumping pinned tool versions |
 

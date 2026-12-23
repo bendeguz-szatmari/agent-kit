@@ -100,6 +100,6 @@ optional free text. `agentctl report` shows the goal and exit criteria next to t
 
 ## When a task is blocked
 
-You get a Discord message (and a merge request comment if one exists) naming the questions, usually in
+You get a Discord or Slack message (and a merge request comment if one exists) naming the questions, usually in
 `specs/<id>/open-questions.md`. Answer them under `## Clarifications` in the task file and commit to the
 default branch. The task resumes automatically on the next run (or run `agentctl resume <id>`).

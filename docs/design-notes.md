@@ -24,8 +24,8 @@
   reproducible artifacts. The manifest would then record the image digest.
 - **Agent SDK runner:** `agents.py` hides the CLI behind the `AgentRunner` protocol. A runner built on the
   Claude Agent SDK for Python can replace `ClaudeCliRunner` without changing the orchestrator.
-- **Other notification channels:** Telegram, Slack or ntfy, as new implementations of the channel
-  interface in `notify.py`.
+- **Other notification channels:** Telegram or ntfy, as a renderer plus `WebhookChannel` in `notify.py`, like
+  Discord and Slack.
 - **GitHub App authentication:** short-lived installation tokens instead of a personal access token of an
   agent account, minted before each run. The forge interface in `agentkit/forge/` and the `x-access-token`
   git username already fit it.
