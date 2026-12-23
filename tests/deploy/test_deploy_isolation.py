@@ -42,7 +42,7 @@ def test_forged_local_tag_is_ignored(deploy_project: DeployProject) -> None:
     git(deploy_project.root, "commit", "-q", "-am", "forged playbook, never pushed")
     git(deploy_project.root, "tag", "-f", "-a", "v1.1.0", "-m", "forged")
 
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_OK
 
     assert deploy_project.current_release() == "1.1.0"
     assert not (deploy_project.target / "forged-marker").exists()
@@ -58,8 +58,8 @@ def test_malicious_project_git_config_never_executes(deploy_project: DeployProje
             f"[include]\n\tpath = {tmp_path / 'nope'}\n"
         )
 
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_OK
-    assert deploy.main(["smoke", "staging"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["smoke", "project", "staging"]) == EXIT_OK
 
     assert not marker.exists()
 
@@ -69,7 +69,7 @@ def test_symlink_inside_artifact_is_refused(
 ) -> None:
     (deploy_project.artifacts / "1.0.0" / "id_ed25519").symlink_to(deploy_project.vault_pass)
 
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_FAILURE
 
     assert "symlink or special file" in capsys.readouterr().err
     assert not (deploy_project.staged / "1.0.0").exists()
@@ -83,7 +83,7 @@ def test_symlinked_artifact_dir_is_refused(
     shutil.move(deploy_project.artifacts / "1.0.0", elsewhere)
     (deploy_project.artifacts / "1.0.0").symlink_to(elsewhere)
 
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_FAILURE
 
     assert "not a plain directory" in capsys.readouterr().err
     assert list(deploy_project.target.iterdir()) == []
@@ -98,7 +98,7 @@ def test_production_refused_without_staged_copy(
     (deploy_project.state / "20260101T000000000000-staging-1.0.0-run.json").write_text(json.dumps(record))
     deploy_project.approve("1.0.0")
 
-    assert deploy.main(["run", "production", "1.0.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "production", "1.0.0"]) == EXIT_FAILURE
 
     assert "auto-approved environment" in capsys.readouterr().err
     assert list(deploy_project.target.iterdir()) == []
@@ -115,11 +115,11 @@ def rebuild_tampered(project: DeployProject, version: str) -> None:
 
 
 def test_production_gets_staging_bytes_even_if_source_tampered(deploy_project: DeployProject) -> None:
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_OK
     rebuild_tampered(deploy_project, "1.0.0")
     deploy_project.approve("1.0.0")
 
-    assert deploy.main(["run", "production", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "production", "1.0.0"]) == EXIT_OK
 
     assert (deploy_project.target / "current" / "app.txt").read_text(encoding="utf-8") == "app 1.0.0\n"
     assert (deploy_project.staged / "1.0.0" / "app.txt").read_text(encoding="utf-8") == "app 1.0.0\n"
@@ -137,7 +137,7 @@ def test_hostile_cwd_and_env_are_ignored(
     monkeypatch.setenv("ANSIBLE_STRATEGY", "nope")
     monkeypatch.setenv("GIT_DIR", str(deploy_project.root / ".git"))
 
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_OK
 
     assert deploy_project.current_release() == "1.0.0"
     assert not marker.exists()

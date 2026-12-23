@@ -27,7 +27,8 @@ All commands accept `--project <path>` (by default the git root of the cwd) and 
 | `agentctl db init\|migrate` | creates or migrates the SQLite schema |
 
 Other entry points: `agentkit-validate`, `agentkit-orchestrate [--dry-run] [-v]`, `agentkit-summary
-[--dry-run]`, `agentkit-infra-check`, and `agentkit-deploy check|run|smoke|rollback|provision`. Exit
+[--dry-run]`, `agentkit-infra-check`, and `agentkit-deploy
+check|run|smoke|rollback|provision <project> <env> ...` (the project's directory name). Exit
 codes: 0 = success or nothing to do, 1 = handled failure, 2 = configuration error.
 
 `agentctl secrets set` and `agentctl provision` run `sudo -u deploy ...`, so **your** account needs

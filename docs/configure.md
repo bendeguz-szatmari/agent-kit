@@ -82,8 +82,9 @@ rejected) to let every task end at the merged MR. Then:
   `infra-bootstrap` stop with "deploy is off in the profile".
 
 On the server, install with `--no-deploy` (see [System part](install.md#system-part-root-once-per-server)):
-no deploy user, `deploy.yaml`, deploy state dir or deploy sudo rule. To turn deploy on later, add both
-sections and re-run the install with `--deploy`.
+no deploy config or deploy state dir for the project, and no deploy user or deploy sudo rule unless another
+project deploys. To turn deploy on later, add both sections and run
+`sudo ./install.sh --update --project <path> --deploy --remote-url <git-url>`.
 
 ## A separate admin repo
 

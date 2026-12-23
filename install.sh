@@ -70,6 +70,8 @@ source "$KIT_DIR/scripts/deps.sh"
 source "$KIT_DIR/scripts/runner-docker.sh"
 # shellcheck source=scripts/update.sh
 source "$KIT_DIR/scripts/update.sh"
+# shellcheck source=scripts/projects.sh
+source "$KIT_DIR/scripts/projects.sh"
 # shellcheck source=scripts/wizard.sh
 source "$KIT_DIR/scripts/wizard.sh"
 
@@ -82,6 +84,8 @@ UPDATE_FILES=0
 NEXT_STEPS=1
 CHANGED_FILES=0
 SYSTEM=0
+ADD_PROJECT=0
+REMOVE_PROJECT=""
 PRINT_LAYOUT=0
 PRINT_DEPS=0
 ASSUME_YES=0
@@ -125,6 +129,8 @@ Usage:
   sudo ./install.sh --system [--deploy-user deploy] [--deploy-home DIR] [--orchestrator-user <user>]
                     [--project <path> --remote-url <git-url> [--admin-remote-url <git-url>]] [layout options]
   sudo ./install.sh --update [--dry-run] [--yes] [--allow-dirty] [--wait 30m] [--system options]
+  sudo ./install.sh --add-project <path> (--remote-url <git-url> [--admin-remote-url <git-url>] | --no-deploy)
+  sudo ./install.sh --remove-project <name>
   ./install.sh [--force | --update-files] <project-path>
   ./install.sh --admin-repo --code-url <git-url> [--admin-url <git-url>] <admin-dir>
   ./install.sh [layout options] --print-layout
@@ -154,10 +160,17 @@ Update (--update; the options of the last --system run are saved in <etc-dir>/in
   --allow-dirty        install a kit checkout with uncommitted changes
   --wait DURATION      how long to wait for a running orchestrator, build or deploy (default 30m)
   Any --system option replaces its saved value; pass --etc-dir for a non-default etc dir.
+  It updates every project. --remote-url, --admin-remote-url and --[no-]deploy change one project: name it
+  with --project <path> when there are several.
+
+Several projects (the first comes with --system --project; each keeps its own options):
+  --add-project PATH   set up one more project on this install; the others and the options of the install
+                       stay as they are. The project's name is its directory's name
+  --remove-project NAME  forget a project and turn its deploy off; deletes none of its files
 
 Deploy (on by default):
-  --no-deploy          no deploy user, deploy.yaml, deploy state dir or deploy sudo rule; the profile then
-                       has no build/deploy sections and tasks end at the merged MR (--remote-url optional)
+  --no-deploy          no deploy config, deploy state dir or (without another project that deploys)
+                       deploy user and sudo rule; the profile then has no build/deploy sections and tasks end at the merged MR (--remote-url optional)
   --deploy             the opposite (default; overrides a saved --no-deploy with --update)
   --admin-remote-url URL  admin repo mode: the admin repo (remote or local hub path) the deploy user also
                        mirrors; the profile and production approvals come from it (--remote-url names
@@ -173,7 +186,7 @@ Rootless Docker for agentkit-runner (on by default; needs systemd):
 Layout options (absolute paths without spaces or glob characters):
   --prefix DIR         root-owned venv                     (default /opt/agentkit)
   --bin-dir DIR        entry point symlinks, sudoers paths (default /usr/local/bin)
-  --etc-dir DIR        deploy.yaml, runner.yaml, layout.yaml, agent.env (default /etc/agentkit)
+  --etc-dir DIR        install.conf, projects/, deploy.d/, runner.yaml, layout.yaml, agent.env (default /etc/agentkit)
   --state-dir DIR      deploy state dirs and the exchange  (default /var/lib/agentkit)
   --runner-root DIR    runner user's home and work root    (default /var/lib/agentkit-runner)
   --print-layout       print the effective layout and exit
@@ -199,6 +212,8 @@ parse_args() {
         warn "--agent-user is deprecated; use --orchestrator-user (agents now run as $RUNNER_USER)"
         ORCH_USER="${2:?--agent-user needs a value}"; shift ;;
       --project) PROJECT="${2:?--project needs a value}"; shift ;;
+      --add-project) ADD_PROJECT=1; PROJECT="${2:?--add-project needs a path}"; shift ;;
+      --remove-project) REMOVE_PROJECT="${2:?--remove-project needs a name}"; shift ;;
       --prefix) VENV_DIR="${2:?--prefix needs a value}"; shift ;;
       --bin-dir) BIN_DIR="${2:?--bin-dir needs a value}"; shift ;;
       --etc-dir) CONFIG_DIR="${2:?--etc-dir needs a value}"; shift ;;
@@ -391,10 +406,12 @@ user_home() { getent passwd "$1" | cut -d: -f6; }
 
 # --no-deploy on a server that had deploy: say what is left, delete nothing.
 warn_about_deploy_leftovers() {
+  local name
   local -a left=()
   if id -u "$DEPLOY_USER" >/dev/null 2>&1; then left+=("the deploy user $DEPLOY_USER"); fi
-  if [[ -f "$CONFIG_DIR/deploy.yaml" ]]; then left+=("$CONFIG_DIR/deploy.yaml"); fi
-  if [[ -n "$PROJECT" && -d "$STATE_ROOT/$(basename "$PROJECT")" ]]; then left+=("$STATE_ROOT/$(basename "$PROJECT")"); fi
+  for name in $(project_names); do
+    if [[ -d "$STATE_ROOT/$name" ]]; then left+=("$STATE_ROOT/$name"); fi
+  done
   ((${#left[@]} > 0)) || return 0
   warn "deploy is off (--no-deploy), but these are left from an earlier install: ${left[*]}."
   warn "  Nothing uses them now; remove them yourself if you do not turn deploy back on (--deploy)."
@@ -423,25 +440,28 @@ valid_remote_url() { [[ "$1" =~ ^[A-Za-z0-9@:/._~+-]+$ && "$1" != -* ]]; }
 
 # Keep a hand-added token_file line (HTTPS remotes) when rewriting the generated config.
 existing_token_line() {
-  [[ -f "$CONFIG_DIR/deploy.yaml" ]] || return 0
-  grep -E '^token_file: ' "$CONFIG_DIR/deploy.yaml" || true
+  local file
+  for file in "$1" "$1.disabled"; do
+    [[ -f "$file" ]] || continue
+    grep -E '^token_file: ' "$file" || true
+    return 0
+  done
 }
 
 write_deploy_config() {
-  local tmp token_line
-  install -d -o root -g root -m 0755 "$CONFIG_DIR"
-  token_line="$(existing_token_line)"
+  local tmp token_line config
+  config="$(deploy_config_file "$(current_project_name)")"
+  install -d -o root -g root -m 0755 "$CONFIG_DIR" "$CONFIG_DIR/deploy.d"
+  token_line="$(existing_token_line "$config")"
   tmp="$(mktemp)"
   printf 'project_root: %s\nremote_url: %s\nstate_dir: %s\n' "$PROJECT" "$REMOTE_URL" "$STATE_DIR" >"$tmp"
   [[ -z "$ADMIN_REMOTE_URL" ]] || printf 'admin_remote_url: %s\n' "$ADMIN_REMOTE_URL" >>"$tmp"
   [[ -z "$token_line" ]] || printf '%s\n' "$token_line" >>"$tmp"
-  if [[ -f "$CONFIG_DIR/deploy.yaml" ]] && cmp -s "$tmp" "$CONFIG_DIR/deploy.yaml"; then
-    rm -f "$tmp"
-  else
-    install -o root -g root -m 0644 "$tmp" "$CONFIG_DIR/deploy.yaml"
-    rm -f "$tmp"
+  if [[ ! -f "$config" ]] || ! cmp -s "$tmp" "$config"; then
+    install -o root -g root -m 0644 "$tmp" "$config"
   fi
-  log "deploy config: $CONFIG_DIR/deploy.yaml (project_root: $PROJECT, remote_url: $REMOTE_URL${ADMIN_REMOTE_URL:+, admin_remote_url: $ADMIN_REMOTE_URL})"
+  rm -f "$tmp" "$config.disabled"
+  log "deploy config: $config (project_root: $PROJECT, remote_url: $REMOTE_URL${ADMIN_REMOTE_URL:+, admin_remote_url: $ADMIN_REMOTE_URL})"
 }
 
 sudoers_text() {
@@ -449,12 +469,12 @@ sudoers_text() {
   printf '# agent-kit (generated by install.sh; re-run it instead of editing).\n'
   printf '# Both wrappers get a reset environment; callers may not pass variables through sudo.\n'
   printf 'Defaults!%s env_reset, !env_keep, secure_path="%s"\n' "$RUNNER_EXEC" "$SAFE_PATH"
-  [[ "$DEPLOY" -eq 0 ]] || printf 'Defaults!%s env_reset, !env_keep, secure_path="%s"\n' "$deploy" "$SAFE_PATH"
+  ! deploy_needed || printf 'Defaults!%s env_reset, !env_keep, secure_path="%s"\n' "$deploy" "$SAFE_PATH"
   printf 'Defaults:%s !setenv\n' "$ORCH_USER"
   printf 'Defaults:%s !setenv\n' "$RUNNER_USER"
   printf '# The orchestrator runs agents and repo code only as the runner user, only via the runner wrapper.\n'
   printf '%s ALL=(%s) NOPASSWD: %s *\n' "$ORCH_USER" "$RUNNER_USER" "$RUNNER_EXEC"
-  if [[ "$DEPLOY" -eq 1 ]]; then
+  if deploy_needed; then
     printf '# The deployer agent (runner user) may run only the deploy subcommands as the deploy user.\n'
     printf '%s ALL=(%s) NOPASSWD: %s check *, %s run *, %s smoke *, %s rollback *\n' \
       "$RUNNER_USER" "$DEPLOY_USER" "$deploy" "$deploy" "$deploy" "$deploy"
@@ -472,7 +492,7 @@ write_sudoers() {
   rm -f "$tmp"
   verify_sudoers_effective
   warn_runner_reaches_orchestrator_home
-  if [[ "$DEPLOY" -eq 1 ]]; then
+  if deploy_needed; then
     log "sudoers: $SUDOERS_FILE (0440): $ORCH_USER -> ($RUNNER_USER) agentkit-runner-exec;" \
       "$RUNNER_USER -> ($DEPLOY_USER) agentkit-deploy check|run|smoke|rollback"
   else
@@ -564,7 +584,7 @@ verify_sudoers_effective() {
   require_sudoers_includedir
   sudo -l -U "$ORCH_USER" 2>/dev/null | grep -qF "$RUNNER_EXEC" \
     || die "sudo does not apply $SUDOERS_FILE for $ORCH_USER (check: sudo -l -U $ORCH_USER)"
-  if [[ "$DEPLOY" -eq 0 ]]; then
+  if ! deploy_needed; then
     log "sudoers: verified with sudo -l -U $ORCH_USER (deploy is off: no deploy rule)"
     return 0
   fi
@@ -749,20 +769,19 @@ check_system_tools() {
 }
 
 system_install() {
+  local name
   [[ "$(id -u)" -eq 0 ]] || die "--system must run as root (sudo ./install.sh --system ...)"
   valid_user_name "$ORCH_USER" || die "invalid orchestrator user name: $ORCH_USER"
   valid_user_name "$DEPLOY_USER" || die "invalid deploy user name: $DEPLOY_USER"
   [[ "$ORCH_USER" != "$DEPLOY_USER" && "$ORCH_USER" != "root" && "$ORCH_USER" != "$RUNNER_USER" ]] \
     || die "the orchestrator user must be a non-root user different from the deploy and runner users"
-  if [[ -n "$PROJECT" && "$DEPLOY" -eq 1 ]]; then
-    [[ -n "$REMOTE_URL" ]] || die "--remote-url is required with --project (the deploy user mirrors it; or --no-deploy)"
-  fi
-  [[ -z "$REMOTE_URL" ]] || valid_remote_url "$REMOTE_URL" || die "invalid --remote-url: $REMOTE_URL"
-  [[ -z "$ADMIN_REMOTE_URL" ]] || valid_remote_url "$ADMIN_REMOTE_URL" \
-    || die "invalid --admin-remote-url: $ADMIN_REMOTE_URL"
-  if [[ -n "$PROJECT" && "$DEPLOY" -eq 1 && -z "$ADMIN_REMOTE_URL" ]] && project_in_admin_mode; then
-    die "$PROJECT is an admin repo: pass --admin-remote-url <admin repo URL or hub path> too (the deploy user" \
-      "mirrors both: the code repo for tags and playbooks, the admin repo for the profile and approvals)"
+  # --update has every project in the arrays already; --system adds or updates the one it is given.
+  if [[ "$UPDATE" -eq 0 ]]; then
+    load_projects
+    # The interactive install clones the project later (fetch_project).
+    [[ -z "$PROJECT" || ( "$INTERACTIVE" -eq 1 && ! -d "$PROJECT" ) ]] || resolve_project
+    check_project_options
+    [[ -z "$PROJECT" ]] || register_project
   fi
   step dependencies
   ensure_dependencies
@@ -776,7 +795,7 @@ system_install() {
   link_entry_points
   fetch_project
   step deploy
-  if [[ "$DEPLOY" -eq 1 ]]; then
+  if deploy_needed; then
     ensure_deploy_user
   else
     warn_about_deploy_leftovers
@@ -794,21 +813,18 @@ system_install() {
   check_runner_docker
   step sudo
   write_sudoers
-  if [[ -n "$PROJECT" ]]; then
-    step permissions
-    [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
-    PROJECT="$(cd "$PROJECT" && pwd -P)"
-    STATE_DIR="$STATE_ROOT/$(basename "$PROJECT")"
-    if [[ "$DEPLOY" -eq 1 ]]; then
-      write_deploy_config
-      prepare_state_dir
-      grant_project_read
-      grant_admin_hub_read
-    fi
-    protect_project
-    remove_stale_safe_directory
-  elif [[ "$DEPLOY" -eq 1 ]]; then
-    warn "no --project given: $CONFIG_DIR/deploy.yaml, the deploy state dir and ACLs were not set up"
+  write_project_confs # before the old deploy.yaml moves: an interrupted run still knows the projects
+  migrate_deploy_config
+  step permissions
+  if [[ "$UPDATE" -eq 1 ]]; then
+    for name in $(project_names); do
+      select_project "$name"
+      setup_project
+    done
+  elif [[ -n "$PROJECT" ]]; then
+    setup_project
+  elif [[ ${#PROJECT_PATHS[@]} -eq 0 ]] && deploy_needed; then
+    warn "no --project given: the deploy config, state dir and ACLs were not set up"
     warn "  Clone the project as $ORCH_USER (e.g. into $(user_home "$ORCH_USER")/projects/<name>), then re-run"
     warn "  this command with --project <path> --remote-url <git-url>."
   fi
@@ -835,7 +851,7 @@ system_install() {
   [[ "$DEPLOY" -eq 1 ]] || return 0
   log "Then as $DEPLOY_USER: put the SSH key in $(user_home "$DEPLOY_USER")/.ssh and the vault password file"
   log "at the profile's deploy.vault_password_file (owner $DEPLOY_USER, mode 0600). The deploy user also"
-  log "needs read access to ${REMOTE_URL:-the remote} (read-only deploy key, or token_file in deploy.yaml)."
+  log "needs read access to ${REMOTE_URL:-the remote} (read-only deploy key, or token_file in its deploy.d file)."
 }
 
 # --------------------------------------------------------------------------------------------------
@@ -1067,22 +1083,42 @@ project_install() {
   log ""
   if [[ "$ADMIN_REPO" -eq 1 ]]; then
     log "Done. The orchestrator clones the code repo into $PROJECT/.agents/code on its first run."
-    log "System part (root): sudo ./install.sh --system --no-deploy --project $PROJECT"
   fi
+  suggest_registration
   log "Done. Next step: Run \`claude\`, then \`/configure-project\`"
   log "Then put your product description into .agents/product.md and run \`/plan-backlog\`"
 }
 
-main() {
-  if wizard_requested "$@"; then
-    run_wizard "$@"
-  elif args_contain --update "$@"; then
-    [[ "$(id -u)" -eq 0 ]] || die "--update must run as root (sudo ./install.sh --update ...)"
-    load_saved_options "$(etc_dir_from_args "$@")"
-    snapshot_options
+# The project part ran before root knows the project: name the command. An existing install must not be
+# re-run with --system for it, which would reset the machine options.
+suggest_registration() {
+  [[ ! -f "$(project_conf_file "$(current_project_name)")" ]] || return 0
+  if [[ -f "$CONFIG_DIR/install.conf" ]]; then
+    log "Register it with this install (root; without --no-deploy: --remote-url <git-url>):"
+    log "  sudo ./install.sh --add-project $PROJECT --no-deploy"
+  elif [[ "$ADMIN_REPO" -eq 1 ]]; then
+    log "System part (root): sudo ./install.sh --system --no-deploy --project $PROJECT"
   fi
-  # In interactive mode the only argument is --etc-dir, which the questions may have changed since.
-  [[ "$INTERACTIVE" -eq 1 ]] || parse_args "$@"
+}
+
+main() {
+  local mode
+  if wizard_requested "$@"; then
+    # The only possible argument is --etc-dir, which the questions may change: nothing is left to parse.
+    run_wizard "$@"
+  else
+    for mode in --update --add-project --remove-project; do
+      args_contain "$mode" "$@" || continue
+      [[ "$(id -u)" -eq 0 ]] || die "$mode must run as root (sudo ./install.sh $mode ...)"
+      load_saved_options "$(etc_dir_from_args "$@")"
+      snapshot_options
+      load_projects
+      clear_project
+      [[ "$mode" != --update ]] || DEPLOY="" # empty: not given on the command line
+      break
+    done
+    parse_args "$@"
+  fi
   finalize_layout
   if [[ "$PRINT_LAYOUT" -eq 1 ]]; then
     layout_yaml
@@ -1092,7 +1128,14 @@ main() {
     print_dependency_plan
     exit 0
   fi
-  if [[ "$UPDATE" -eq 1 ]]; then
+  [[ $((UPDATE + ADD_PROJECT + SYSTEM + (${#REMOVE_PROJECT} > 0))) -le 1 ]] \
+    || die "--system, --update, --add-project and --remove-project exclude each other"
+  if [[ "$ADD_PROJECT" -eq 1 || -n "$REMOVE_PROJECT" ]]; then
+    [[ "$UPDATE_FILES" -eq 0 && "$FORCE" -eq 0 && "$POSITIONAL_PROJECT" -eq 0 && "$ADMIN_REPO" -eq 0 ]] \
+      || die "--add-project and --remove-project take no project part options"
+    mark_overrides
+    if [[ "$ADD_PROJECT" -eq 1 ]]; then add_project; else remove_project "$REMOVE_PROJECT"; fi
+  elif [[ "$UPDATE" -eq 1 ]]; then
     [[ "$SYSTEM" -eq 0 && "$UPDATE_FILES" -eq 0 && "$FORCE" -eq 0 && "$POSITIONAL_PROJECT" -eq 0 ]] \
       || die "--update takes the --system options only (the project is --project <path>)"
     mark_overrides

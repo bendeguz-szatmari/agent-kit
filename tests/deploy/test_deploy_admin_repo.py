@@ -19,7 +19,7 @@ pytestmark = [
 
 
 def test_staging_deploy_records_the_admin_commit(deploy_project: DeployProject, admin_repo: AdminRepo) -> None:
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_OK
 
     assert deploy_project.current_release() == "1.1.0"
     [record] = records(deploy_project)
@@ -31,25 +31,25 @@ def test_production_approval_counts_only_in_the_admin_repo(
     deploy_project: DeployProject, admin_repo: AdminRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Arrange: staged, and approved in the code repo only
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_OK
     deploy_project.approve("1.1.0")
 
     # Act / Assert: the code repo's approval does not count
-    assert deploy.main(["run", "production", "1.1.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "production", "1.1.0"]) == EXIT_FAILURE
     assert "not approved" in capsys.readouterr().err
 
     admin_repo.approve("1.1.0")
-    assert deploy.main(["run", "production", "1.1.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "production", "1.1.0"]) == EXIT_OK
     assert deploy_project.current_release() == "1.1.0"
 
 
 def test_agent_approval_in_the_admin_repo_is_refused(
     deploy_project: DeployProject, admin_repo: AdminRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_OK
     admin_repo.approve("1.1.0", email=AGENT_EMAIL)
 
-    assert deploy.main(["run", "production", "1.1.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "production", "1.1.0"]) == EXIT_FAILURE
 
     assert "agent-authored" in capsys.readouterr().err
 
@@ -59,7 +59,7 @@ def test_agent_edited_profile_is_not_trusted(
 ) -> None:
     admin_repo.edit_profile(AGENT_EMAIL, project={"description": "Edited by an agent."})
 
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_CONFIG
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_CONFIG
 
     err = capsys.readouterr().err
     assert "not trusted" in err
@@ -77,6 +77,6 @@ def test_code_repo_profile_is_ignored(
     )
     admin_repo.commit_and_push("staging needs approval")
 
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_FAILURE
 
     assert "not approved" in capsys.readouterr().err

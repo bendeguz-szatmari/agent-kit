@@ -14,9 +14,9 @@ import pytest
 
 SETTINGS = Path(__file__).resolve().parents[2] / "settings" / "settings.json"
 DEPLOYER_COMMANDS = [
-    "sudo -n -u deploy /usr/local/bin/agentkit-deploy run staging 1.0.0",
-    "sudo -n -u deploy /opt/custom/bin/agentkit-deploy check production 2.3.4",
-    "sudo -n -u deploy /usr/local/bin/agentkit-deploy rollback staging",
+    "sudo -n -u deploy /usr/local/bin/agentkit-deploy run app staging 1.0.0",
+    "sudo -n -u deploy /opt/custom/bin/agentkit-deploy check app production 2.3.4",
+    "sudo -n -u deploy /usr/local/bin/agentkit-deploy rollback app staging",
 ]
 
 

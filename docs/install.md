@@ -1,7 +1,8 @@
 # Install
 
 Installation has two parts: the **system part** (root, once per server) and the **project part** (the
-orchestrator user, once per project). The
+orchestrator user, once per project). One install runs any number of projects, see
+[Adding another project](#adding-another-project). The
 [quickstart](../README.md#quickstart-from-a-fresh-server-to-a-running-pipeline) shows the order of all steps.
 For an existing install, see [Updating](#updating).
 
@@ -59,11 +60,11 @@ sudo ./install.sh --system [options]
 |---|---|
 | `--orchestrator-user USER` | the OS user that runs cron and `agentctl` and holds the GitLab or GitHub token and webhooks. Default `orchestrator`, created if missing; must not be an admin (see [Server preparation](#server-preparation-done-by---system)). `--agent-user` is a deprecated alias |
 | `--deploy-user USER` | the OS user that runs Ansible. Default `deploy`, created if missing |
-| `--project PATH` | the project checkout; writes `deploy.yaml` and sets up the project's permissions. Requires `--remote-url` |
+| `--project PATH` | the project checkout; registers it, writes its deploy config and sets up its permissions. Requires `--remote-url` (or `--no-deploy`). Other registered projects stay as they are |
 | `--remote-url URL` | the git URL the deploy user mirrors from (it needs read access, see [Credentials](#credentials-after-the-system-part)) |
 | `--install-claude` | after the runner user exists, run the official Claude Code installer (`curl -fsSL https://claude.ai/install.sh \| bash`) **as `agentkit-runner`**, never as root. Skipped if `claude` already resolves for that user |
 | `--extra-packages "a b c"` | extra distro packages (your project's toolchain, e.g. `"openjdk-21-jdk maven"`), installed with the same package manager. Names must match `^[A-Za-z0-9.+:_-]+$` and may not start with `-` |
-| `--no-deploy` | no deploy user, `deploy.yaml`, deploy state dir, deploy ACLs or deploy sudo rule, and `--remote-url` becomes optional. For profiles without `build`/`deploy` (tasks end at the merged MR, see [Deploy is optional](configure.md#deploy-is-optional)). Switching an install to it names what is left over and deletes nothing; `--deploy` turns it back on |
+| `--no-deploy` | for this project no deploy config, deploy state dir or deploy ACLs, and `--remote-url` becomes optional. Without any project that deploys there is no deploy user and no deploy sudo rule either. For profiles without `build`/`deploy` (tasks end at the merged MR, see [Deploy is optional](configure.md#deploy-is-optional)). Switching a project to it renames its deploy config to `<name>.yaml.disabled` and deletes nothing; `--deploy` turns it back on |
 | `--no-docker` | no rootless Docker for the runner (no Docker packages, no daemon) |
 | `--docker-data-dir DIR` | where the runner's Docker keeps images, containers and volumes (default: Docker's, `<runner-root>/.local/share/docker`). Use it to move them to a larger disk. Created owned by `agentkit-runner`, 0710; an existing non-empty directory of another user is refused |
 | `--runner-memory SIZE` | memory limit for everything the runner starts, containers included (systemd `MemoryMax` on its user slice): `75%` (default), `8G`, `infinity` |
@@ -92,7 +93,8 @@ you added by hand. The options are saved in `<etc-dir>/install.conf`, so an exis
 | `/etc/agentkit/runner.yaml` | `root:root 0644`: `runner_user`, `runner_root`, `exchange_root` and `env_file:` (the runner's env file with `DOCKER_HOST`; an `env_file:` line you added is kept on re-runs). Its presence switches the orchestrator to the sudo transport |
 | `/var/lib/agentkit/exchange/` | owned by the orchestrator user, 0755: the git bundles it hands to the runner |
 | `/etc/agentkit/install.conf` | `root:root 0644`: the options of this run and the kit commit, reused by [`--update`](#updating) |
-| `/etc/agentkit/deploy.yaml` | `root:root 0644`, with `project_root: /srv/myapp`, `remote_url: <--remote-url>` and `state_dir: /var/lib/agentkit/myapp` (only with `--project`; `--remote-url` is then required) |
+| `/etc/agentkit/projects/myapp.conf` | `root:root 0644`, one per project, named after its directory: `project`, `remote_url`, `admin_remote_url`, `deploy` |
+| `/etc/agentkit/deploy.d/myapp.yaml` | `root:root 0644`, with `project_root: /srv/myapp`, `remote_url: <--remote-url>` and `state_dir: /var/lib/agentkit/myapp` (only with `--project`; `--remote-url` is then required) |
 | `/etc/sudoers.d/agentkit` | `root:root 0440`, checked with `visudo -cf` before it is installed (the rules are in [Security model](security.md#security-model)) |
 | project protection | `chmod o-rwx <project>`; any ACL entry for `agentkit-runner` is removed; the script fails if the runner user can still enter the project |
 | `/var/lib/agentkit/myapp/` | the deploy state dir, owned by `deploy`, 0755: deploy records, deploy logs, the bare git mirror `mirror.git` and the staged artifact copies `artifacts/<version>/` |
@@ -171,7 +173,7 @@ glob characters. The tables in these docs use the defaults.
 |---|---|---|
 | `--prefix DIR` | `/opt/agentkit` | the root-owned venv (a managed Python, if needed, goes to `<prefix>-python`) |
 | `--bin-dir DIR` | `/usr/local/bin` | the entry point symlinks; also the paths in the sudoers rules, sudo's `secure_path`, the deployer's command and the runner transport |
-| `--etc-dir DIR` | `/etc/agentkit` | `layout.yaml`, `runner.yaml`, `deploy.yaml`, `agent.env` |
+| `--etc-dir DIR` | `/etc/agentkit` | `layout.yaml`, `install.conf`, `projects/`, `deploy.d/`, `runner.yaml`, `agent.env` |
 | `--state-dir DIR` | `/var/lib/agentkit` | the exchange dir (`exchange/`) and the deploy state dirs (`<project>/`) |
 | `--runner-root DIR` | `/var/lib/agentkit-runner` | the runner user's home and work root. Its parent must be root-owned and not group/world-writable |
 | `--deploy-home DIR` | `useradd` default | home of a newly created deploy user |
@@ -207,7 +209,7 @@ The deploy user also needs **read access to the remote** (`remote_url`), because
   (`sudo -iu deploy ssh -T git@gitlab.example.com`, or `git@github.com`).
 - HTTPS remote: put a read-only token (GitLab: `read_repository`; GitHub: fine-grained with Contents
   read) in a file owned by `deploy` (mode 0600) and add
-  `token_file: /home/deploy/.gitlab-read-token` to `/etc/agentkit/deploy.yaml`. `agentkit-deploy` reads
+  `token_file: /home/deploy/.gitlab-read-token` to `/etc/agentkit/deploy.d/<project>.yaml`. `agentkit-deploy` reads
   it and hands it to git through `agentkit-askpass`.
 
 **Runner user** (it runs every agent; Claude Code needs its own login, once):
@@ -277,6 +279,9 @@ cd /opt/src/agent-kit
 sudo ./install.sh --system --yes --no-deploy --project /home/orchestrator/projects/app-admin
 ```
 
+If agent-kit already runs another project on this machine, replace the second command with
+[`--add-project`](#adding-another-project).
+
 With deploy, the system part names both repositories: the deploy user mirrors the code repo (tags,
 playbooks, vault files) and the admin repo (the profile and the production approvals). A local hub is a path;
 `install.sh` gives the deploy user read access to it. For a remote admin repo, give the deploy user a
@@ -327,11 +332,39 @@ specs. `install.sh --update` puts a bundle of it into its backup (`admin-hub.bun
 remote of your own (`git -C ~/projects/app-admin remote set-url origin <url>` after pushing the hub there, and
 with deploy `sudo ./install.sh --update --admin-remote-url <url>`), or back it up with the server.
 
+## Adding another project
+
+One install runs any number of projects. Each has its own checkout, pipeline state, locks, runner clones,
+backlog and deploy config, and its own crontab lines. A project's **name** is its directory's name, so the
+directories need different names (letters, digits, `.`, `_`, `-`; not `exchange`).
+
+```bash
+# 1. As the orchestrator user: clone the project, or create an admin repo, and run the project part.
+/opt/src/agent-kit/install.sh ~/projects/second
+# 2. As root: register it. Deploy is on by default and needs --remote-url (and --admin-remote-url in admin
+#    repo mode); --no-deploy leaves it off.
+sudo /opt/src/agent-kit/install.sh --add-project /home/orchestrator/projects/second --no-deploy
+```
+
+Then configure it like the first one (`/configure-project`, credentials) and add its
+[crontab lines](operations.md#several-projects).
+
+`--add-project` changes nothing of the other projects or of the install's own options, and doesn't reinstall
+the kit: the checkout must be the installed version (otherwise run `--update` first). Don't use `--system`
+for this: it resets every option of the install that you don't repeat.
+
+- **Change a project's options:** `sudo ./install.sh --update --project <path>` with `--remote-url`,
+  `--admin-remote-url`, `--deploy` or `--no-deploy`. This also updates the kit.
+- **Remove a project:** `sudo ./install.sh --remove-project <name>`. It forgets the project and turns its
+  deploy off, deletes none of its files and lists what is left. Remove its crontab lines yourself.
+- **Shared by all projects:** the OS users, the Claude login, the runner's memory limit and Docker daemon, and
+  `agent.env`. What that means for projects that deploy is in the [Security model](security.md).
+
 ## Updating
 
 Editing or pulling the kit checkout changes nothing by itself: the other users run the root-owned copy in
 `/opt/agentkit`, and every project has its own copies of the agents, skills and templates. One command
-updates both, with the options of the last install:
+updates both, for every project, with the options of the last install:
 
 ```bash
 git -C /opt/src/agent-kit pull --ff-only
@@ -354,8 +387,8 @@ the commits since the last install, and asks for confirmation (`--yes` skips it)
 
 | Step | What happens |
 |---|---|
-| pause | `.agents/state/paused` is created (by the orchestrator user), and the update waits for a running orchestrator, build or deploy to finish: up to 30 minutes, `--wait 2h` for longer. It holds the pipeline's locks until it ends |
-| backup | `~<orchestrator>/agentkit-backups/<project>-<UTC time>/` (orchestrator-owned, 0700): `state/` (the database copied with SQLite's backup API), `project-files.tar.gz` (`.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.agents/kit`), in [admin repo mode](#admin-repo-mode) with a local hub `admin-hub.bundle` (all of it), the old `install.conf` and `kit.txt` with the old and new kit commits. Old backups are not removed: delete them yourself |
+| pause | in every project, `.agents/state/paused` is created (by the orchestrator user), and the update waits for a running orchestrator, build or deploy to finish: up to 30 minutes, `--wait 2h` for longer. It holds the pipeline's locks until it ends |
+| backup | `~<orchestrator>/agentkit-backups/<project>-<UTC time>/` (orchestrator-owned, 0700): `state/` (the database copied with SQLite's backup API), `project-files.tar.gz` (`.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.agents/kit`), in [admin repo mode](#admin-repo-mode) with a local hub `admin-hub.bundle` (all of it), the old `install.conf` and the project's `project.conf`, and `kit.txt` with the old and new kit commits. Old backups are not removed: delete them yourself |
 | system part | `install.sh --system` with the saved options (see below) |
 | project files | `install.sh --update-files <project>` as the orchestrator user: the kit's own files (agents, skills, `.agents/kit/`) are replaced, missing files are added, `settings.json` is merged keeping your values. Your profile, domain, product, backlog and design notes are never touched. Files the kit no longer ships are reported, not deleted. Nothing is committed |
 | validate | `agentkit-validate`; if the profile template changed, a hint to compare your profile with it |
@@ -371,12 +404,16 @@ git add -A && git commit -m "Update agent-kit" && git push
 agentctl unpause
 ```
 
-If a step fails, the pipeline stays paused and the message names the step and the backup. Fix the cause
+Each project resumes on its own: one that needs you doesn't hold back the others.
+
+If a step fails, the pipelines stay paused and the message names the step, the projects and their backups. Fix the cause
 and run `--update` again: it takes over its own pause.
 
 **Saved options.** Every `--system` run writes `<etc-dir>/install.conf` (`root:root 0644`, `key=value`) with
 the options it ran with and the kit commit; the layout comes from `<etc-dir>/layout.yaml`. `--update` reads
-both. Any `--system` option given to `--update` replaces the saved value and is saved for the next update,
+both. Each project's own options (`--project`, `--remote-url`, `--admin-remote-url`, `--[no-]deploy`) are in
+`<etc-dir>/projects/<name>.conf`; to change one with several projects, name the project with `--project`. Any
+`--system` option given to `--update` replaces the saved value and is saved for the next update,
 e.g. `sudo ./install.sh --update --runner-memory 8G`. To undo a saved flag, use the opposite option:
 `--docker` / `--no-docker`, `--install-claude` / `--no-install-claude`, `--extra-packages ""`. With a
 non-default etc dir, pass `--etc-dir` so the saved options are found.
@@ -386,6 +423,11 @@ behind (`deploy.yaml`, `/etc/sudoers.d/agentkit`, the runner's `daemon.json` and
 `derived` in the plan. Check them, and pass anything that is missing or wrong, such as `--extra-packages` or
 `--install-claude`, which cannot be derived.
 
+**Installs from before `projects/`** (one project per install): the first `--update` or `--system` moves the
+project's options from `install.conf` to `projects/<name>.conf` and `deploy.yaml` to `deploy.d/<name>.yaml`,
+with its `token_file` line. The old file stays as `deploy.yaml.migrated`. The deployer agent's commands
+changed too: commit and push the updated kit files before you unpause.
+
 **Not updated by this:** tools that are already installed, i.e. `uv`, `ansible` and `ansible-lint` (see
 [Bumping pinned tool versions](development.md#bumping-pinned-tool-versions)) and Claude Code
 (`sudo -u agentkit-runner -i claude update`).
@@ -394,6 +436,9 @@ behind (`deploy.yaml`, `/etc/sudoers.d/agentkit`, the runner's `daemon.json` and
 `--update` again. Then, as the orchestrator user with the pipeline paused, copy the backup's `state/` over
 `.agents/state/` if the update migrated the database (work done since the backup is then missing from it),
 and unpack `project-files.tar.gz` into the project (or `git checkout` the old kit files).
+A kit from before `projects/` knows only one project and doesn't find it by itself: rename
+`deploy.yaml.migrated` back to `deploy.yaml` and pass `--project` and `--remote-url` (and `--admin-remote-url`
+if you use it).
 
 ### Manual update
 
@@ -409,7 +454,7 @@ Without `--update`, the same steps by hand. The examples use the paths from the 
    cp -a .agents/state ~/myapp-state-$(date +%F)
    ```
 2. **Update the checkout and the system part (root).** Use the **same options as before**, including the
-   layout options, `--orchestrator-user` and `--deploy-user` (they are in `<etc-dir>/install.conf`).
+   layout options, `--orchestrator-user` and `--deploy-user` (they are in `<etc-dir>/install.conf` and `<etc-dir>/projects/`).
    ```bash
    sudo git -C /opt/src/agent-kit rev-parse HEAD      # note it for a rollback
    sudo git -C /opt/src/agent-kit pull --ff-only
