@@ -186,13 +186,24 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   as the approvals). The orchestrator never commits the profile, so an agent commit touching it is an
   incident: deploys stop until the admin repo's history no longer has it. Deploy records name the admin
   commit they used.
-- **Several projects share the runner and the deploy user.** One project's code can read the others' runner
-  clones. The guard lets a deployer agent name only its own project, but code that the gate or a build runs
-  is not behind the guard: it could call `agentkit-deploy` for another project that deploys. That project's
-  own checks still hold (release tag, verified artifact, a human's approval for production), so it can
-  redeploy or roll back released versions, not ship anything new. Playbooks run as the shared deploy user and
-  can read every project's vault password file and SSH key: review playbook MRs with that in mind. Put
-  projects that must not trust each other on separate machines.
+- **Several projects share the runner and the deploy user.** That is fine for projects you trust alike, for
+  example all your own. Normal runs don't mix projects up: the orchestrator passes its own project to every
+  call, and the guard lets a deployer agent name only that one. The risk is hostile code, such as a compromised
+  dependency or an agent misled by text it read. It needs no login on the machine, and in one project it can
+  reach the others:
+  - It can read and **change** their runner clones, including a build before its artifact is collected. A
+    tampered artifact passes the checksum checks, so your staging review is what stops it.
+  - Code that the gate or a build runs is not behind the guard, so it can call `agentkit-deploy` for another
+    project that deploys. The release tag, artifact and approval checks still hold: it can redeploy or roll
+    back, also to an older production version you approved before, but a new production version needs your
+    approval. `--no-deploy` for one project doesn't prevent this while another project deploys.
+  - Playbooks run as the shared deploy user and can read every project's vault password file and SSH key:
+    review playbook MRs with that in mind. The runner user can't read these, nor `agent.env`.
+
+  Give a project its own VM, with its own agent-kit install, Claude login, git token and deploy key, when it has
+  outside contributors or code you don't trust, or when a compromise would be very costly. A plain Docker
+  container is a poor substitute: the runner's rootless Docker needs systemd, and mounting the host's Docker
+  socket gives project code root on the host.
 - **Without deploy** (`--no-deploy` for every project) there is no deploy user and no deploy sudo rule, so the runner has
   no way to start anything as another user; the rest of this model is unchanged.
 - **The deploy user reads the whole project** via its ACL (as before), and the orchestrator keeps the
