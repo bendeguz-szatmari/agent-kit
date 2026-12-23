@@ -48,6 +48,26 @@ SHELL=/bin/sh
   the git host's API base, the agent identity, the pm decision, the task and release steps, the eligible
   candidates and the WIP count, and changes nothing.
 
+### Several projects
+
+Every project has its own crontab lines. Offset them, so that the runs don't all start together:
+
+```cron
+0,30 * * * *  cd ~/projects/first  && . /etc/agentkit/agent.env && flock -n .agents/state/lock agentkit-orchestrate
+15,45 * * * * cd ~/projects/second && . /etc/agentkit/agent.env && flock -n .agents/state/lock agentkit-orchestrate
+```
+
+Runs of different projects can still overlap. They share the Claude login and its rate limits, the runner's
+memory limit and its Docker daemon, and tests that publish fixed ports can collide. To run only one project
+at a time, let every line also wait for one shared lock:
+
+```cron
+... && flock -n .agents/state/lock flock ~/agent-kit.lock agentkit-orchestrate
+```
+
+All projects read the same `agent.env`. When they need different tokens or webhooks, give each its own
+variable and name it in the project's profile, e.g. `token_env: GITLAB_TOKEN_SECOND`.
+
 ### What one run does
 
 1. `git fetch`, profile and backlog validation (failure: exit 2), `pm` decision (`stop`: exit).
@@ -104,7 +124,8 @@ request, story areas) with `git show` from its own repository.
 | Task waits in `gating`, `runner_unavailable` alert, log `gate for ... could not run, will retry` | The runner could not run the gate at all, e.g. `docker unreachable at /run/user/<uid>/docker.sock`. Run `sudo scripts/runner-docker-check.sh` from the agent-kit checkout, then look at the daemon as the runner: `sudo -u agentkit-runner XDG_RUNTIME_DIR=/run/user/$(id -u agentkit-runner) systemctl --user status docker` (and `journalctl --user -u docker`). After a reboot, check that lingering is on: `loginctl show-user agentkit-runner -p Linger`. The next run retries by itself |
 | Disk fills up with Docker images | The daily `agentkit-docker-prune.timer` of `agentkit-runner` removes unused images after 7 days (`systemctl --user list-timers` as the runner). To move the data to a larger disk, re-run `install.sh --system --docker-data-dir DIR` with a new, empty directory |
 | Testcontainers can't start Ryuk, or can't connect to its containers | Run `sudo scripts/runner-docker-check.sh`. If only the socket check fails, add `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/<uid>/docker.sock` to the runner's env file. `TESTCONTAINERS_RYUK_DISABLED=true` works too, but then the prune timer is the only cleanup |
-| `agentkit-deploy: /etc/agentkit/deploy.yaml is required when running through sudo` | Re-run `install.sh --system --project <path>` |
+| `agentkit-deploy: deploy is not set up for project ...` | Turn it on: `sudo ./install.sh --update --project <path> --deploy --remote-url <git-url>` |
+| `agentkit-deploy` reports invalid arguments (exit 2) after an update | The project still has the old deployer agent: commit and push the updated kit files |
 | `agentkit-deploy: cannot sync the deploy mirror of ...` | The deploy user can't read `remote_url`. Check its deploy key / known_hosts (`sudo -iu deploy git ls-remote <url>`) or `token_file` |
 | `no built artifact recorded for version` (as deploy) | The deploy user can't read `.agents/state/pipeline.db`. Check the ACLs (`getfacl`). SQLite in WAL mode opened read-only also needs the `-wal`/`-shm` files to exist and be readable, which they are while the orchestrator holds the database open |
 | `artifact verification failed` / `symlink or special file` | Something changed `.agents/artifacts/<version>` (or the build produced a symlink). Investigate before you rebuild. Never "fix" the manifest |

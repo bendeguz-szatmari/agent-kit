@@ -1,8 +1,9 @@
 """Where `agentkit-deploy` keeps its own state, and how it finds its configuration.
 
-Under sudo everything comes from the root-owned `<etc_dir>/deploy.yaml` (see agentkit.syslayout); the state directory (deploy
-records, logs, the git mirror and the staged artifact copies) is owned by the deploy user, outside the
-project the agent OS user controls. Layout of `state_dir`:
+Under sudo everything comes from the root-owned `<etc_dir>/deploy.d/<project>.yaml` (see agentkit.syslayout),
+one file per project, named after the project root's directory. The state directory (deploy records, logs, the
+git mirror and the staged artifact copies) is owned by the deploy user, outside the project the agent OS user
+controls. Layout of `state_dir`:
 
     *.json              deploy records (read by the orchestrator, written only by agentkit-deploy)
     logs/               masked ansible logs
@@ -13,6 +14,7 @@ project the agent OS user controls. Layout of `state_dir`:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,8 @@ from agentkit.syslayout import LayoutError, load_layout
 
 CONFIG_ENV = "AGENTKIT_DEPLOY_CONFIG"
 DEV_RESULTS = Path(".agents") / "deploy-results"
+# A project's name: its root directory's name. Same rule as runnerproto.NAME_RE and install.sh.
+PROJECT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
 def sanitized_git_env() -> dict[str, str]:
@@ -70,9 +74,12 @@ def under_sudo() -> bool:
     return "SUDO_USER" in os.environ
 
 
-def config_path() -> Path:
-    """Under sudo only the root-owned system file counts; otherwise $AGENTKIT_DEPLOY_CONFIG may override."""
-    system = load_layout().deploy_config
+def config_path(project: str) -> Path:
+    """Under sudo only the project's root-owned system file counts; otherwise $AGENTKIT_DEPLOY_CONFIG may
+    override. The name comes from the caller, so it must not reach any other file."""
+    if not PROJECT_NAME_RE.fullmatch(project):
+        raise DeployConfigError(f"invalid project name: {project!r}")
+    system = load_layout().deploy_config(project)
     return system if under_sudo() else Path(os.environ.get(CONFIG_ENV, str(system)))
 
 
@@ -131,7 +138,7 @@ def results_dir(project_root: Path) -> Path:
     """Directory holding deploy records for this project, as the orchestrator and agentctl see it."""
     root = project_root.resolve()
     try:
-        data = read_config_file(config_path())
+        data = read_config_file(config_path(root.name))
     except (OSError, yaml.YAMLError, DeployConfigError, LayoutError):
         data = None
     if data and Path(str(data["project_root"])).resolve() == root:

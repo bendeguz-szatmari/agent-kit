@@ -42,7 +42,7 @@ def test_sudoers_without_deploy_has_no_deploy_rule() -> None:
 def test_deploy_flag_is_saved_and_overridable(tmp_path: Path) -> None:
     out = ok(f"""
 parse_args --no-deploy
-install_conf_text >"{tmp_path}/install.conf"
+project_conf_text >"{tmp_path}/install.conf"
 DEPLOY=1
 load_saved_options "{tmp_path}"
 printf 'saved=%s\\n' "$DEPLOY"

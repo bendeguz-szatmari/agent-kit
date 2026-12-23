@@ -122,6 +122,7 @@ class Context:
     # Admin repo mode: agent-kit's files (specs, design, backlog, profile) are under this folder of the clone,
     # a snapshot that is never committed; only its specs/ may be written. "" in-repo.
     admin_prefix: str = ""
+    project_name: str = ""  # as agentkit-deploy knows it; the clone's directory has another name
 
     def kit(self, rel: str) -> str:
         """An agent-kit path (specs, design, ...) relative to the clone."""
@@ -388,8 +389,10 @@ def _check_deployer(ctx: Context, tokens: list[str]) -> Verdict:
     rest = tokens[5:]
     if not rest or rest[0] not in DEPLOY_SUBCOMMANDS:
         return deny(f"allowed subcommands: {', '.join(sorted(DEPLOY_SUBCOMMANDS))}")
+    if not ctx.project_name or rest[1:2] != [ctx.project_name]:
+        return deny(f"the argument after {rest[0]} must be this project's name ({ctx.project_name or 'unknown'})")
     if not all(SAFE_TOKEN.match(t) and not t.startswith("-") for t in rest[1:]):
-        return deny("agentkit-deploy arguments must be plain environment/version tokens")
+        return deny("agentkit-deploy arguments must be plain project/environment/version tokens")
     return OK
 
 
@@ -411,7 +414,9 @@ def evaluate(ctx: Context, tool: str, tool_input: dict[str, Any]) -> Verdict:
     return OK
 
 
-def load_context(role: str, project: Path, worktree: Path, admin_prefix: str = "") -> Context:
+def load_context(
+    role: str, project: Path, worktree: Path, admin_prefix: str = "", project_name: str = ""
+) -> Context:
     admin_prefix = admin_prefix.strip("/")
     if admin_prefix and (PurePosixPath(admin_prefix).is_absolute() or ".." in PurePosixPath(admin_prefix).parts):
         raise ValueError(f"invalid admin dir {admin_prefix!r}")
@@ -433,6 +438,7 @@ def load_context(role: str, project: Path, worktree: Path, admin_prefix: str = "
         vault_password_file=str(deploy.get("vault_password_file", "")),
         command_heads=frozenset(h for h in heads if h and h != "TODO"),
         admin_prefix=admin_prefix,
+        project_name=project_name,
     )
 
 
@@ -444,7 +450,13 @@ def main() -> int:
         event = json.load(sys.stdin)
         project = Path(os.environ["AGENTKIT_PROJECT"])
         worktree = Path(os.environ.get("AGENTKIT_WORKTREE") or event.get("cwd") or str(Path.cwd()))
-        ctx = load_context(role.replace("-", "_"), project, worktree, os.environ.get("AGENTKIT_ADMIN_DIR", ""))
+        ctx = load_context(
+            role.replace("-", "_"),
+            project,
+            worktree,
+            os.environ.get("AGENTKIT_ADMIN_DIR", ""),
+            os.environ.get("AGENTKIT_PROJECT_NAME", ""),
+        )
         verdict = evaluate(ctx, str(event.get("tool_name", "")), event.get("tool_input") or {})
     except Exception as exc:  # fail closed for agent runs
         print(f"agentkit-guard: policy error, blocking: {type(exc).__name__}: {exc}", file=sys.stderr)

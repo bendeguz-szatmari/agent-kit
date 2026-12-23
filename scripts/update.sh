@@ -1,12 +1,13 @@
 # shellcheck shell=bash
-# Saved install options (<etc-dir>/install.conf) for install.sh --update.
+# Saved install options (<etc-dir>/install.conf; each project's are in scripts/projects.sh) for install.sh
+# --update.
 #
 # Sourced by install.sh; uses its globals and helpers (log, warn, die, valid_user_name, valid_layout_path,
 # valid_remote_url, valid_memory_limit, valid_package_name, layout_value). Defines functions only.
 
 readonly INSTALL_CONF_KEYS=(
-  orchestrator_user deploy_user deploy_home project remote_url admin_remote_url deploy
-  docker docker_data_dir runner_memory install_claude extra_packages kit_commit
+  orchestrator_user deploy_user deploy_home docker docker_data_dir runner_memory install_claude extra_packages
+  kit_commit
 )
 
 # Where each option's value came from: default | saved | derived | override.
@@ -138,9 +139,9 @@ yaml_value() { sed -n "s/^$1: //p" "$2" | head -n 1; }
 
 # Installs from before install.conf: rebuild the options from what they left behind. Only values that
 # are found are set; everything else keeps its default.
-#   derive_install_options <deploy.yaml> <sudoers file> <daemon.json> <slice drop-in>
-derive_install_options() {
-  local deploy_yaml="$1" sudoers="$2" daemon_json="$3" slice="$4" value
+#   derive_project_options <deploy.yaml> <sudoers file>
+derive_project_options() {
+  local deploy_yaml="$1" sudoers="$2" value
   if [[ -r "$deploy_yaml" ]]; then
     value="$(yaml_value project_root "$deploy_yaml")"
     [[ -z "$value" ]] || apply_saved_option "$deploy_yaml" 0 project "$value" derived
@@ -149,15 +150,22 @@ derive_install_options() {
     value="$(yaml_value admin_remote_url "$deploy_yaml")"
     [[ -z "$value" ]] || apply_saved_option "$deploy_yaml" 0 admin_remote_url "$value" derived
   fi
+  # an install without the deploy rule
+  if [[ -r "$sudoers" ]] && grep -q "ALL=($RUNNER_USER)" "$sudoers" \
+    && ! grep -qE "^$RUNNER_USER ALL=\([a-z_][a-z0-9_-]*\) NOPASSWD: " "$sudoers"; then
+    apply_saved_option "$sudoers" 0 deploy 0 derived
+  fi
+}
+
+#   derive_install_options <deploy.yaml> <sudoers file> <daemon.json> <slice drop-in>
+derive_install_options() {
+  local deploy_yaml="$1" sudoers="$2" daemon_json="$3" slice="$4" value
+  derive_project_options "$deploy_yaml" "$sudoers"
   if [[ -r "$sudoers" ]]; then
     value="$(sed -n "s/^\([a-z_][a-z0-9_-]*\) ALL=($RUNNER_USER) NOPASSWD: .*/\1/p" "$sudoers" | head -n 1)"
     [[ -z "$value" ]] || apply_saved_option "$sudoers" 0 orchestrator_user "$value" derived
     value="$(sed -n "s/^$RUNNER_USER ALL=(\([a-z_][a-z0-9_-]*\)) NOPASSWD: .*/\1/p" "$sudoers" | head -n 1)"
-    if [[ -n "$value" ]]; then
-      apply_saved_option "$sudoers" 0 deploy_user "$value" derived
-    elif grep -q "ALL=($RUNNER_USER)" "$sudoers"; then
-      apply_saved_option "$sudoers" 0 deploy 0 derived # an install without the deploy rule
-    fi
+    [[ -z "$value" ]] || apply_saved_option "$sudoers" 0 deploy_user "$value" derived
   fi
   if [[ -r "$daemon_json" ]]; then
     value="$(sed -n 's/.*"data-root"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$daemon_json" | head -n 1)"
@@ -202,8 +210,8 @@ load_saved_options() {
 }
 
 readonly SHOWN_OPTIONS=(
-  orchestrator_user deploy_user deploy_home project remote_url admin_remote_url deploy docker docker_data_dir
-  runner_memory install_claude extra_packages prefix bin_dir etc_dir state_dir runner_root
+  orchestrator_user deploy_user deploy_home docker docker_data_dir runner_memory install_claude extra_packages
+  prefix bin_dir etc_dir state_dir runner_root
 )
 
 declare -A OPTION_SNAPSHOT=()
@@ -297,23 +305,28 @@ backup_admin_hub() {
   log "backup: admin hub $origin -> $(basename "$dest")"
 }
 
-# Creates <backup root>/<project>-<UTC time>/ (orchestrator-owned, 0700) and sets BACKUP_DIR.
+# Creates <backup root>/<project>-<UTC time>/ (orchestrator-owned, 0700) and sets BACKUP_DIR[<project>].
 #   create_backup <project> <backup root> <new kit commit>
 create_backup() {
-  local project="$1" root="$2" new_commit="$3"
-  BACKUP_DIR="$root/$(basename "$project")-$(date -u +%Y%m%dT%H%M%SZ)"
+  local project="$1" root="$2" new_commit="$3" name dir
+  name="$(basename "$project")"
+  dir="$root/$name-$(date -u +%Y%m%dT%H%M%SZ)"
   as_orchestrator mkdir -p "$root"
   as_orchestrator chmod 0700 "$root"
-  as_orchestrator mkdir -m 0700 "$BACKUP_DIR"
-  backup_state "$project/.agents/state" "$BACKUP_DIR/state"
-  backup_project_files "$project" "$BACKUP_DIR/project-files.tar.gz"
-  backup_admin_hub "$project" "$BACKUP_DIR/admin-hub.bundle"
+  as_orchestrator mkdir -m 0700 "$dir"
+  BACKUP_DIR[$name]="$dir"
+  backup_state "$project/.agents/state" "$dir/state"
+  backup_project_files "$project" "$dir/project-files.tar.gz"
+  backup_admin_hub "$project" "$dir/admin-hub.bundle"
   if [[ -f "$CONFIG_DIR/install.conf" ]]; then
-    as_orchestrator tee "$BACKUP_DIR/install.conf" <"$CONFIG_DIR/install.conf" >/dev/null
+    as_orchestrator tee "$dir/install.conf" <"$CONFIG_DIR/install.conf" >/dev/null
+  fi
+  if [[ -f "$(project_conf_file "$name")" ]]; then
+    as_orchestrator tee "$dir/project.conf" <"$(project_conf_file "$name")" >/dev/null
   fi
   printf 'project=%s\nold_kit_commit=%s\nnew_kit_commit=%s\ncreated=%s\n' "$project" "$SAVED_KIT_COMMIT" \
-    "$new_commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | as_orchestrator tee "$BACKUP_DIR/kit.txt" >/dev/null
-  log "backup: $BACKUP_DIR ($(du -sh "$BACKUP_DIR" | cut -f1))"
+    "$new_commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | as_orchestrator tee "$dir/kit.txt" >/dev/null
+  log "backup: $dir ($(du -sh "$dir" | cut -f1))"
 }
 
 # --------------------------------------------------------------------------------------------------
@@ -326,11 +339,8 @@ readonly PIPELINE_LOCKS=(lock orchestrator.lock release.lock)
 
 UPDATE_STAGE="plan"
 NEW_KIT_COMMIT="unknown"
-WAS_PAUSED=0
-PAUSED_BY_UPDATE=0
-BACKUP_DIR=""
-PROJECT_CHANGES=""
-VALIDATE_OK=0
+# Per project, keyed by its name.
+declare -A WAS_PAUSED=() PAUSED_BY_UPDATE=() BACKUP_DIR=() PROJECT_CHANGES=() VALIDATE_OK=() UPDATE_FAILED=()
 
 args_contain() {
   local wanted="$1"
@@ -379,7 +389,7 @@ known_old_commit() {
 }
 
 print_update_plan() {
-  local key value old new="${NEW_KIT_COMMIT%-dirty}"
+  local key value name old new="${NEW_KIT_COMMIT%-dirty}"
   old="$(known_old_commit || true)"
   log "agent-kit update"
   log "  kit:      $KIT_DIR"
@@ -397,14 +407,22 @@ print_update_plan() {
     value="$(option_value "$key")"
     printf '    %-18s %-44s %s\n' "$key" "${value:-<none>}" "(${OPTION_SOURCE[$key]:-default})"
   done
-  log "  project:  $PROJECT (files updated as $ORCH_USER)"
-  log "  backup:   $(user_home "$ORCH_USER")/agentkit-backups/$(basename "$PROJECT")-<UTC time>/"
+  log "  projects: (files updated as $ORCH_USER; options in $CONFIG_DIR/projects/)"
+  for name in $(project_names); do
+    log "    $name"
+    select_project "$name"
+    for key in "${PROJECT_CONF_KEYS[@]}"; do
+      value="$(option_value "$key")"
+      printf '      %-16s %-44s %s\n' "$key" "${value:-<none>}" "(${OPTION_SOURCE[$name/$key]:-saved})"
+    done
+    log "      backup           $(user_home "$ORCH_USER")/agentkit-backups/$name-<UTC time>/"
+  done
   log "  steps:"
-  log "    1. pause the pipeline and wait up to ${WAIT_SECONDS}s for a running orchestrator"
-  log "    2. back up .agents/state and the kit's project files"
+  log "    1. pause every project's pipeline and wait up to ${WAIT_SECONDS}s for each running orchestrator"
+  log "    2. back up each project's .agents/state and kit files"
   log "    3. install.sh --system with the options above"
-  log "    4. replace the kit's own project files (agents, skills, .agents/kit), left uncommitted"
-  log "    5. agentkit-validate; resume the pipeline unless something needs your attention"
+  log "    4. replace the kit's own files in each project (agents, skills, .agents/kit), left uncommitted"
+  log "    5. agentkit-validate; resume each pipeline unless something needs your attention"
   if [[ "$DERIVED_OPTIONS" -eq 1 ]]; then
     warn "no $CONFIG_DIR/install.conf yet: the values marked 'derived' were read from the earlier install."
     warn "  Check them; anything missing or wrong can be given as an option (it is saved for the next update)."
@@ -420,21 +438,24 @@ confirm_update() {
 }
 
 pause_pipeline() {
-  local state="$PROJECT/.agents/state"
+  local state="$PROJECT/.agents/state" name
+  name="$(current_project_name)"
+  WAS_PAUSED[$name]=0
+  PAUSED_BY_UPDATE[$name]=0
   as_orchestrator mkdir -p "$state"
   if [[ -e "$state/paused" ]]; then
     if [[ "$(cat "$state/paused")" == "$UPDATE_PAUSE_NOTE" ]]; then
-      PAUSED_BY_UPDATE=1
-      log "pipeline: still paused by an earlier install.sh --update"
+      PAUSED_BY_UPDATE[$name]=1
+      log "pipeline: $name: still paused by an earlier install.sh --update"
     else
-      WAS_PAUSED=1
-      log "pipeline: already paused (it stays paused after the update)"
+      WAS_PAUSED[$name]=1
+      log "pipeline: $name: already paused (it stays paused after the update)"
     fi
     return 0
   fi
   printf '%s\n' "$UPDATE_PAUSE_NOTE" | as_orchestrator tee "$state/paused" >/dev/null
-  PAUSED_BY_UPDATE=1
-  log "pipeline: paused ($state/paused)"
+  PAUSED_BY_UPDATE[$name]=1
+  log "pipeline: $name: paused ($state/paused)"
 }
 
 # Holds the pipeline's locks until install.sh exits, so no run starts during the update.
@@ -450,12 +471,12 @@ wait_for_pipeline() {
         || die "the pipeline is still busy after ${WAIT_SECONDS}s ($lock); re-run later or with a longer --wait"
     fi
   done
-  log "pipeline: idle"
+  log "pipeline: $(current_project_name): idle"
 }
 
 # The project part runs as the orchestrator, which may not be able to read this checkout: stage a copy.
 update_project_files() {
-  local stage out
+  local stage out changes
   stage="$(mktemp -d)"
   out="$(mktemp)"
   cp -r "$KIT_DIR/agents" "$KIT_DIR/skills" "$KIT_DIR/settings" "$KIT_DIR/templates" "$KIT_DIR/scripts" "$stage/"
@@ -465,18 +486,24 @@ update_project_files() {
   log "== project files: $PROJECT"
   if ! as_orchestrator bash "$stage/install.sh" --update-files "$PROJECT" | tee "$out"; then
     rm -rf "$stage" "$out"
-    die "updating the project files failed"
+    warn "updating the project files of $PROJECT failed"
+    return 1
   fi
-  PROJECT_CHANGES="$(sed -n 's/^changed: \([0-9][0-9]*\) files$/\1/p' "$out" | tail -n 1)"
+  changes="$(sed -n 's/^changed: \([0-9][0-9]*\) files$/\1/p' "$out" | tail -n 1)"
   rm -rf "$stage" "$out"
-  [[ -n "$PROJECT_CHANGES" ]] || die "could not read the number of changed project files"
+  if [[ -z "$changes" ]]; then
+    warn "could not read the number of changed project files of $PROJECT"
+    return 1
+  fi
+  PROJECT_CHANGES[$(current_project_name)]="$changes"
 }
 
 validate_after_update() {
-  local old
+  local old name
+  name="$(current_project_name)"
   log ""
-  log "== validate"
-  if as_orchestrator agentkit-validate --project "$PROJECT"; then VALIDATE_OK=1; else VALIDATE_OK=0; fi
+  log "== validate: $name"
+  if as_orchestrator agentkit-validate --project "$PROJECT"; then VALIDATE_OK[$name]=1; else VALIDATE_OK[$name]=0; fi
   old="$(known_old_commit || true)"
   if [[ -z "$old" ]] || ! kit_git diff --quiet "$old" -- templates/profile.yaml; then
     log "The profile template changed (or the old version is unknown): look for new or renamed keys with"
@@ -498,56 +525,126 @@ resume_pipeline() {
   if [[ -f "$paused" && "$(cat "$paused")" == "$UPDATE_PAUSE_NOTE" ]]; then
     as_orchestrator rm -f "$paused"
   fi
-  log "pipeline: running again"
+  PAUSED_BY_UPDATE[$(current_project_name)]=0
+  log "pipeline: $(current_project_name): running again"
 }
 
-finish_update() {
-  local reasons
-  reasons="$(pause_reasons "$WAS_PAUSED" "$VALIDATE_OK" "$PROJECT_CHANGES")"
+# Resume the current project's pipeline, or say why it stays paused and what to do.
+finish_project() {
+  local reasons name changes
+  name="$(current_project_name)"
+  changes="${PROJECT_CHANGES[$name]}"
+  reasons="$(pause_reasons "${WAS_PAUSED[$name]}" "${VALIDATE_OK[$name]}" "$changes")"
   log ""
   if [[ -z "$reasons" ]]; then
     resume_pipeline
-    log "Update done ($(short_commit "$NEW_KIT_COMMIT")). Backup: $BACKUP_DIR"
+    log "$name: updated to $(short_commit "$NEW_KIT_COMMIT"). Backup: ${BACKUP_DIR[$name]}"
     return 0
   fi
-  log "Update done ($(short_commit "$NEW_KIT_COMMIT")); the pipeline stays paused:"
+  log "$name: updated to $(short_commit "$NEW_KIT_COMMIT"); the pipeline stays paused:"
   printf '%s\n' "$reasons" | sed 's/^/  - /'
   log "Next, as $ORCH_USER in $PROJECT:"
-  if [[ "$PROJECT_CHANGES" -ne 0 ]]; then
+  if [[ "$changes" -ne 0 ]]; then
     log "  git status --short && git diff      # review the updated kit files"
     log "  git add -A && git commit -m 'Update agent-kit to $(short_commit "$NEW_KIT_COMMIT")' && git push"
   fi
-  if [[ "$VALIDATE_OK" -ne 1 ]]; then
+  if [[ "${VALIDATE_OK[$name]}" -ne 1 ]]; then
     log "  agentkit-validate                   # fix what it reports"
   fi
   log "  agentctl unpause"
-  log "Backup: $BACKUP_DIR"
+  log "Backup: ${BACKUP_DIR[$name]}"
 }
 
 update_exit() {
-  local status=$? old
+  local status=$? old name
   [[ "$status" -ne 0 && "$UPDATE_STAGE" != done ]] || return 0
+  old="$(short_commit "$SAVED_KIT_COMMIT")"
   warn "the update stopped during: $UPDATE_STAGE"
-  if [[ "$PAUSED_BY_UPDATE" -eq 1 || "$WAS_PAUSED" -eq 1 ]]; then
-    warn "  The pipeline stays paused. Fix the problem and re-run install.sh --update"
-    warn "  (or, as $ORCH_USER in $PROJECT: agentctl unpause)."
+  for name in $(project_names); do
+    if [[ "${PAUSED_BY_UPDATE[$name]:-0}" -eq 1 || "${WAS_PAUSED[$name]:-0}" -eq 1 ]]; then
+      warn "  $name: The pipeline stays paused. Fix the problem and re-run install.sh --update"
+      warn "  (or, as $ORCH_USER in ${PROJECT_PATHS[$name]}: agentctl unpause)."
+    fi
+    if [[ -n "${BACKUP_DIR[$name]:-}" ]]; then
+      warn "  $name: Backup: ${BACKUP_DIR[$name]}. To roll back: check out the old kit commit ($old) in $KIT_DIR"
+      warn "  and re-run install.sh --update, then, as $ORCH_USER, restore its state/ into"
+      warn "  ${PROJECT_PATHS[$name]}/.agents/state and unpack project-files.tar.gz into ${PROJECT_PATHS[$name]}."
+    fi
+  done
+}
+
+# Project options on the command line change one project: the one --project names, or the only one.
+apply_project_overrides() {
+  local name path="$PROJECT" remote="$REMOTE_URL" admin="$ADMIN_REMOTE_URL" deploy="$DEPLOY"
+  if [[ -n "$PROJECT" ]]; then
+    resolve_project
+    path="$PROJECT"
+    name="$(current_project_name)"
+    if ((${#PROJECT_PATHS[@]} == 0)); then
+      # an older install that saved no project
+      REMOTE_URL="" ADMIN_REMOTE_URL="" DEPLOY=1
+      register_project
+      OPTION_SOURCE[$name/project]=override
+    fi
+    [[ "${PROJECT_PATHS[$name]:-}" == "$path" ]] \
+      || die "$path is not a project of this install: add it with install.sh --add-project $path"
+  elif [[ -n "$remote$admin$deploy" ]]; then
+    ((${#PROJECT_PATHS[@]} == 1)) \
+      || die "--remote-url, --admin-remote-url and --[no-]deploy need --project <path>: this install has" \
+        "${#PROJECT_PATHS[@]} projects ($(project_names | tr '\n' ' '))"
+    name="$(project_names)"
+  else
+    return 0
   fi
-  if [[ -n "$BACKUP_DIR" ]]; then
-    old="$(short_commit "$SAVED_KIT_COMMIT")"
-    warn "  Backup: $BACKUP_DIR. To roll back: check out the old kit commit ($old) in $KIT_DIR and"
-    warn "  re-run install.sh --update, then, as $ORCH_USER, restore its state/ into $PROJECT/.agents/state"
-    warn "  and unpack project-files.tar.gz into $PROJECT."
+  select_project "$name"
+  if [[ -n "$remote" && "$remote" != "$REMOTE_URL" ]]; then
+    REMOTE_URL="$remote"
+    OPTION_SOURCE[$name/remote_url]=override
   fi
+  if [[ -n "$admin" && "$admin" != "$ADMIN_REMOTE_URL" ]]; then
+    ADMIN_REMOTE_URL="$admin"
+    OPTION_SOURCE[$name/admin_remote_url]=override
+  fi
+  if [[ -n "$deploy" && "$deploy" != "$DEPLOY" ]]; then
+    DEPLOY="$deploy"
+    OPTION_SOURCE[$name/deploy]=override
+  fi
+  register_project
+}
+
+# Run a function for every project, with the project's options as the current ones.
+for_each_project() {
+  local each
+  for each in $(project_names); do
+    select_project "$each"
+    "$@"
+  done
+}
+
+check_update_project() {
+  [[ -d "$PROJECT" ]] \
+    || die "project path does not exist: $PROJECT (gone for good? install.sh --remove-project $(current_project_name))"
+  check_project_options
+}
+
+backup_current_project() { create_backup "$PROJECT" "$1" "$NEW_KIT_COMMIT"; }
+
+# One project's failure does not keep the others from being updated and resumed.
+update_current_project() {
+  if ! update_project_files; then
+    UPDATE_FAILED[$(current_project_name)]=1
+    return 0
+  fi
+  validate_after_update
+  finish_project
 }
 
 run_update() {
   [[ "$(id -u)" -eq 0 ]] || die "--update must run as root (sudo ./install.sh --update ...)"
-  [[ -n "$PROJECT" ]] \
+  apply_project_overrides
+  ((${#PROJECT_PATHS[@]} > 0)) \
     || die "no project is known for this install: pass --project <path> --remote-url <git-url> (saved for the next update)"
-  [[ -n "$REMOTE_URL" || "$DEPLOY" -eq 0 ]] \
-    || die "no remote URL is known for the deploy user: pass --remote-url <git-url> (or --no-deploy)"
-  [[ -d "$PROJECT" ]] || die "project path does not exist: $PROJECT"
-  PROJECT="$(cd "$PROJECT" && pwd -P)"
+  for_each_project check_update_project
   id -u "$ORCH_USER" >/dev/null 2>&1 \
     || die "orchestrator user $ORCH_USER does not exist; pass --orchestrator-user <user>"
   NEW_KIT_COMMIT="$(current_kit_commit)"
@@ -560,20 +657,18 @@ run_update() {
   fi
   confirm_update
   trap update_exit EXIT
-  UPDATE_STAGE="pausing the pipeline"
+  UPDATE_STAGE="pausing the pipelines"
   log ""
-  pause_pipeline
-  wait_for_pipeline
+  for_each_project pause_pipeline
+  for_each_project wait_for_pipeline
   UPDATE_STAGE="backup"
-  create_backup "$PROJECT" "$(user_home "$ORCH_USER")/agentkit-backups" "$NEW_KIT_COMMIT"
+  for_each_project backup_current_project "$(user_home "$ORCH_USER")/agentkit-backups"
   UPDATE_STAGE="system part"
   log ""
   log "== system part"
   system_install
   UPDATE_STAGE="project files"
-  update_project_files
-  UPDATE_STAGE="validation"
-  validate_after_update
+  for_each_project update_current_project
+  ((${#UPDATE_FAILED[@]} == 0)) || die "updating the project files failed for: ${!UPDATE_FAILED[*]}"
   UPDATE_STAGE="done"
-  finish_update
 }

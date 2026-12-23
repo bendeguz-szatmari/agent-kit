@@ -47,7 +47,7 @@ def test_run_prints_only_a_summary_and_logs_are_deploy_only(
     add_leaky_release(deploy_project, "1.2.0")
 
     # Act
-    result = deploy.main(["run", "staging", "1.2.0"])
+    result = deploy.main(["run", "project", "staging", "1.2.0"])
 
     # Assert: the caller sees task names, the recap and the exit code, never module output
     out = capsys.readouterr().out
@@ -66,7 +66,7 @@ def test_run_prints_only_a_summary_and_logs_are_deploy_only(
 def test_check_output_has_no_diff_bodies(
     deploy_project: DeployProject, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert deploy.main(["check", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["check", "project", "staging", "1.0.0"]) == EXIT_OK
 
     out = capsys.readouterr().out
     assert "--- before" not in out
@@ -75,7 +75,7 @@ def test_check_output_has_no_diff_bodies(
 
 
 def test_run_writes_started_then_final_record_with_the_same_id(deploy_project: DeployProject) -> None:
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_OK
 
     started, final = all_records(deploy_project)
     assert (started["result"], final["result"]) == ("started", "success")
@@ -90,7 +90,7 @@ def test_ansible_crash_still_writes_a_failed_final_record(
 
     monkeypatch.setattr(deploy.Deployer, "ansible", crash)
 
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_FAILURE
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_FAILURE
 
     assert [r["result"] for r in all_records(deploy_project)] == ["started", "failed"]
 
@@ -98,9 +98,9 @@ def test_ansible_crash_still_writes_a_failed_final_record(
 def test_busy_lock_fails_fast(deploy_project: DeployProject, capsys: pytest.CaptureFixture[str]) -> None:
     deploy_project.state.mkdir(parents=True, exist_ok=True)
     with exclusive(deploy_project.state / "deploy.lock"):
-        assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_FAILURE
-        assert deploy.main(["check", "staging", "1.0.0"]) == EXIT_FAILURE
-        assert deploy.main(["rollback", "staging"]) == EXIT_FAILURE
+        assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_FAILURE
+        assert deploy.main(["check", "project", "staging", "1.0.0"]) == EXIT_FAILURE
+        assert deploy.main(["rollback", "project", "staging"]) == EXIT_FAILURE
 
     assert "in progress" in capsys.readouterr().err
     assert all_records(deploy_project) == []
@@ -112,27 +112,27 @@ def test_production_run_of_an_older_version_is_refused(
 ) -> None:
     # Arrange: 1.0.0 then 1.1.0 on production, both approved
     for version in ("1.0.0", "1.1.0"):
-        assert deploy.main(["run", "staging", version]) == EXIT_OK
+        assert deploy.main(["run", "project", "staging", version]) == EXIT_OK
         deploy_project.approve(version)
-        assert deploy.main(["run", "production", version]) == EXIT_OK
+        assert deploy.main(["run", "project", "production", version]) == EXIT_OK
 
     # Act: replaying the old approval
-    result = deploy.main(["run", "production", "1.0.0"])
+    result = deploy.main(["run", "project", "production", "1.0.0"])
 
     # Assert
     assert result == EXIT_FAILURE
     assert "older than 1.1.0" in capsys.readouterr().err
     assert deploy_project.current_release() == "1.1.0"
     # rollback is still the way back
-    assert deploy.main(["rollback", "production"]) == EXIT_OK
+    assert deploy.main(["rollback", "project", "production"]) == EXIT_OK
     assert deploy_project.current_release() == "1.0.0"
     assert records(deploy_project)[-1]["action"] == "rollback"
 
 
 def test_staging_may_run_an_older_version(deploy_project: DeployProject) -> None:
-    assert deploy.main(["run", "staging", "1.1.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.1.0"]) == EXIT_OK
 
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_OK
     assert deploy_project.current_release() == "1.0.0"
 
 
@@ -140,7 +140,7 @@ def test_approval_merged_from_a_side_branch_is_refused(
     deploy_project: DeployProject, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Arrange: a human-authored approval commit that reached main through a merge commit
-    assert deploy.main(["run", "staging", "1.0.0"]) == EXIT_OK
+    assert deploy.main(["run", "project", "staging", "1.0.0"]) == EXIT_OK
     root = deploy_project.root
     git(root, "checkout", "-q", "-b", "side")
     approval = root / "releases" / "approvals" / "1.0.0-production"
@@ -153,7 +153,7 @@ def test_approval_merged_from_a_side_branch_is_refused(
     git(root, "push", "-q", "origin", "HEAD:refs/heads/main")
 
     # Act
-    result = deploy.main(["run", "production", "1.0.0"])
+    result = deploy.main(["run", "project", "production", "1.0.0"])
 
     # Assert
     assert result == EXIT_FAILURE
