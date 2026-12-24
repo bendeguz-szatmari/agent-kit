@@ -288,12 +288,16 @@ class BudgetSection(Frozen):
     agent_timeout_minutes: int = Field(default=60, gt=0)
 
 
+MrDescription = Literal["summary", "goal", "full"]
+
+
 class WorkflowSection(Frozen):
     max_open_mrs: int = Field(default=3, ge=1)
     auto_rebase_open_mrs: bool = True
     auto_resume_on_backlog_edit: bool = True
     address_review_feedback: bool = True
     review_settle_minutes: int = Field(default=10, ge=0)
+    mr_description: MrDescription = "full"
 
 
 class DiscordSection(Frozen):

@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 SECTION_MAX = 6000
 CHECKLIST_MAX = 20000
 HEADING_UP_RE = re.compile(r"^#(#+ )", re.MULTILINE)
 MAX_LISTED_PATHS = 50
+MAX_INLINE_PATHS = 3
 MAX_SCREENSHOTS = 20
 SCREENSHOT_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+FRONT_MATTER_RE = re.compile(r"\A\s*---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+SUMMARY_RE = re.compile(r"^summary:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
+GOAL_RE = re.compile(r"^## +Goal[ \t]*\n(.*?)(?=^##? |\Z)", re.MULTILINE | re.DOTALL | re.IGNORECASE)
+SENTENCE_RE = re.compile(r".+?[.!?](?=\s|\Z)")
 SpecReader = Callable[[str], str | None]  # spec file name -> content (from `git show`), None if missing
 GATE_BANNER = (
     "> ℹ️ The test gate ran on the agent runner (the same OS user that runs the agents), so its commit status "
@@ -121,6 +127,63 @@ def task_mr_description(
     parts += design_section(design, screenshots)
     parts += ["## Test gate", "", f"`{gate_summary}`", "", f"/cc @{reviewer}" if reviewer else ""]
     return "\n".join(parts).strip() + "\n"
+
+
+def story_summary(story: str | None) -> str:
+    """The po's one-line `summary` from the story's front matter ('' when missing or left as the template's
+    placeholder). Not parsed as YAML: a stray colon or quote in the sentence must not lose it."""
+    front = FRONT_MATTER_RE.match((story or "").replace("\r\n", "\n"))
+    line = SUMMARY_RE.search(front.group(1)) if front else None
+    text = line.group(1) if line else ""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        quote = text[0]
+        text = text[1:-1].replace('\\"' if quote == '"' else "''", quote).strip()
+    return "" if text.startswith("<") and text.endswith(">") else text
+
+
+def story_goal(story: str | None) -> str:
+    """The text under the story's `## Goal` heading ('' when missing)."""
+    found = GOAL_RE.search(_clean((story or "").replace("\r\n", "\n")))
+    return found.group(1).strip() if found else ""
+
+
+def _first_sentence(text: str) -> str:
+    flat = " ".join(text.split("\n\n", 1)[0].split())
+    sentence = SENTENCE_RE.match(flat)
+    return sentence.group(0) if sentence else flat
+
+
+def _warning_lines(read: SpecReader, task_id: str, build_config: Sequence[str]) -> list[str]:
+    """What the human must know before merging, one line each (the full description has whole sections)."""
+    lines = []
+    if build_config:
+        listed = ", ".join(f"`{p}`" for p in build_config[:MAX_INLINE_PATHS])
+        hidden = len(build_config) - MAX_INLINE_PATHS
+        more = f" and {hidden} more" if hidden > 0 else ""
+        lines.append(f"⚠️ Build/test configuration changed: check {listed}{more} before trusting the gate result.")
+    if _clean(read("infra-notes.md")):
+        lines.append(
+            f"⚠️ Deployment changes: read `specs/{task_id}/infra-notes.md` before merging (secrets, provisioning)."
+        )
+    elif _clean(read("infra-request.md")):
+        lines.append(f"Deployment changes deferred: see `specs/{task_id}/infra-request.md`.")
+    return lines
+
+
+def short_task_mr_description(
+    level: Literal["summary", "goal"],
+    read: SpecReader,
+    task_id: str,
+    title: str,
+    build_config: Sequence[str] = (),
+) -> str:
+    """`workflow.mr_description` below `full`: the summary line or the Goal section, plus warning lines."""
+    story = read("story.md")
+    summary, goal = story_summary(story), story_goal(story)
+    text = summary or _first_sentence(goal) or title
+    if level == "goal" and goal:
+        text = f"## Goal\n\n{goal}"
+    return "\n\n".join([text, *_warning_lines(read, task_id, build_config)]) + "\n"
 
 
 def release_mr_description(

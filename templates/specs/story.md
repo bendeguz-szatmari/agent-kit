@@ -1,5 +1,6 @@
 ---
 task: T-XXXX            # backlog task ID
+summary: "<one sentence: what this change does>"
 depends_on: []          # copied from the backlog file
 areas: []               # modules/folders this story will likely touch
 design: []              # copied from the backlog file (paths under design/)

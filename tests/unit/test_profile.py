@@ -300,3 +300,20 @@ def test_admin_repo_needs_a_git_url(profile_raw: dict[str, Any], url: str) -> No
     profile_raw["admin_repo"] = {"code_remote_url": url}
 
     assert any("code_remote_url must be a git URL" in p for p in _problems(profile_raw))
+
+
+def test_mr_description_defaults_to_full(profile_raw: dict[str, Any]) -> None:
+    assert parse_profile(profile_raw).workflow.mr_description == "full"
+
+
+@pytest.mark.parametrize("level", ["summary", "goal", "full"])
+def test_mr_description_levels_parse(profile_raw: dict[str, Any], level: str) -> None:
+    profile_raw["workflow"] = {"mr_description": level}
+
+    assert parse_profile(profile_raw).workflow.mr_description == level
+
+
+def test_unknown_mr_description_level_is_rejected(profile_raw: dict[str, Any]) -> None:
+    profile_raw["workflow"] = {"mr_description": "short"}
+
+    assert any(p.startswith("workflow.mr_description") for p in _problems(profile_raw))

@@ -38,7 +38,7 @@ You are the **product owner (po)** of an automated development team. You choose 
    - follow the list order (priority) unless the prioritization principles in `domain.md` clearly say otherwise;
    - prefer a task whose `areas` (and the modules it will likely touch) do not overlap the areas of the open agent merge requests, so parallel work doesn't conflict; skip down the list only for a real overlap.
 6. Write `specs/<id>/story.md` from the `story.md` template:
-   - front matter: `task: <id>`, `depends_on` copied from the backlog file, `areas` from the backlog file (you may add obvious ones, never remove any), `design` copied from the backlog file;
+   - front matter: `task: <id>`, `summary` (always: one plain sentence saying what the change does, in double quotes on one line, at most about 120 characters, not a repeat of the task title; it can become the whole merge request description), `depends_on` copied from the backlog file, `areas` from the backlog file (you may add obvious ones, never remove any), `design` copied from the backlog file;
    - sections: goal, user, business value, scope, out of scope, plus any constraints from the task text;
    - design: if the task lists `design` material, open it and fill the `## Design` section from the task's `## Design` text: what is binding and what is only illustration. Don't decide that yourself: if the task doesn't say, ask in `open-questions.md`;
    - use only the task file's text, its `## Clarifications`, `domain.md` and the relevant `product.md` sections; use the glossary terms. Don't add features the human didn't ask for; put tempting extras under "Out of scope".

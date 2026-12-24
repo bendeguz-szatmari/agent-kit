@@ -34,6 +34,10 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
   `qa-report.md`, the gate summary and, when present, `infra-notes.md` ("Deployment changes, action
   needed") or a deferred `infra-request.md`, and a "Design check" section linking the task's design material next to QA's screenshots
   (see [Design material](configure.md#design-material)).
+  `workflow.mr_description` makes it shorter: `summary` is one line written by the po, `goal` is the Goal
+  section of `story.md`, `full` (default) is all of the above. The short levels keep one line for each warning
+  that applies (build/test configuration changed, deployment changes, deployment changes deferred). The setting
+  applies when an MR is opened, and only to task MRs: release and infra bootstrap MRs don't change.
 - The developer's final commit sets the task file to `status: done`, so merging the MR completes the
   task atomically.
 
