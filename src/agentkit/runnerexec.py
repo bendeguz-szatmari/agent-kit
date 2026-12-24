@@ -161,6 +161,7 @@ def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
         "AGENTKIT_TASK": call.task,
         "AGENTKIT_PROJECT": str(clone),
         "AGENTKIT_WORKTREE": str(clone),
+        "AGENTKIT_PROJECT_NAME": call.project,
         "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR": "1",
     }
     agents_file = settings_file = None

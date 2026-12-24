@@ -93,6 +93,8 @@ To update later, run `sudo ./install.sh` again and choose Upgrade: it pulls the 
 options and offers to commit and push the changed project files. For scripts, pull the kit checkout and run
 `sudo ./install.sh --update --yes`. Both reuse the install's options, back up the pipeline state and the agent files, and refresh both parts (see [Updating](docs/install.md#updating)).
 
+To run more projects on the same install, see [Adding another project](docs/install.md#adding-another-project).
+
 ## Documentation
 
 | Topic | Contents |
