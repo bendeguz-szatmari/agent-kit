@@ -29,8 +29,8 @@ agentkit-runner ALL=(deploy) NOPASSWD: /usr/local/bin/agentkit-deploy check *, /
   prefix (with the layout's bin dir) into the deployer's prompt, and the guard accepts only that prefix with
   the agent's own project. The
   orchestrator itself has **no** deploy rule any more.
-- The kit's `.claude/settings.json` denies the entry points by name and as `*/<name>`, so the deny rules
-  hold for any `--bin-dir`.
+- The kit's `.claude/settings.json` lists the entry points by name and as `*/<name>`, so its deny and ask
+  rules hold for any `--bin-dir`.
 - In sudoers `*` also matches extra arguments. Both wrappers reject them (argparse, strict patterns), so
   the binaries are the boundary, not the sudoers patterns.
 
@@ -114,13 +114,20 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 
 1. **Agent `tools:` lists.** po and architect have no Bash.
 2. **`settings.json` deny rules:** `rm -rf`, `git tag`, `sqlite3`, `glab`, `ansible*`,
-   `agentctl`, `agentkit-*`, `env`/`printenv`, bare shells, `.agents/state` and `.agents/artifacts`,
+   the sensitive `agentctl` commands (`approve-production`, `release`, `provision`, `secrets`,
+   `infra-bootstrap`), `agentkit-*` except `agentkit-validate`, `env`/`printenv`, bare shells,
+   `.agents/state` and `.agents/artifacts`,
    `.env*`, keys, vault files and vault passwords, `releases/approvals/`, `~/.ssh`, `/home/deploy`,
    sudoers. **Deny always beats allow**, so the kit doesn't attempt a "deny sudo but allow one sudo form"
    trick, which Claude Code can't express. These rules also apply to your own sessions, so `git push` is
-   not among them: the guard blocks it for every agent role, and you can let Claude push for you. An update
-   never removes rules from a project: if its `settings.json` still has `Bash(git push *)`, delete that line
-   by hand.
+   not among them: the guard blocks it for every agent role, and you can let Claude push for you.
+   Every other `agentctl` command (`promote`, `status`, `report`, ...) is an **`ask` rule**: Claude may run it
+   in your session, but Claude Code asks you each time, in every permission mode, and an allow rule can't skip
+   that. `agentkit-validate` only reads and is an **`allow` rule**, so it runs without a prompt. The guard blocks
+   both for every agent role.
+   An update never removes rules from a project: if its `settings.json` still denies `Bash(git push *)`,
+   `Bash(agentctl *)`, `Bash(*/agentctl *)`, `Bash(agentkit-validate *)` or `Bash(*/agentkit-validate *)`,
+   delete those lines from `deny` by hand.
 3. **`agentkit-guard`**, a root-owned PreToolUse hook. It enforces per-role rules keyed on
    `AGENTKIT_ROLE` (project and worktree are both the runner's clone):
    - **Writes:** infra writes only `playbook_dir/` and `specs/`. qa writes only test paths and `specs/`.
@@ -132,8 +139,8 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
      and under `/proc` are blocked for every tool. The deployer may run only the exact sudo form above.
      Command substitution is blocked for infra, deployer and release-manager.
    - **Fails closed:** any error in the hook blocks the call.
-   - **Human sessions:** with no `AGENTKIT_ROLE` set, the hook allows everything and only the deny rules
-     apply.
+   - **Human sessions:** with no `AGENTKIT_ROLE` set, the hook allows everything and only the
+     `settings.json` rules apply.
 
 **Residual risks** (know them, then decide):
 
