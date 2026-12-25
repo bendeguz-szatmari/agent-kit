@@ -132,6 +132,7 @@ workflow:
   auto_resume_on_backlog_edit: true  # a blocked task resumes when I edit its backlog file on the default branch
   address_review_feedback: true  # my comments on an open agent MR send the task back to the agents
   review_settle_minutes: 10    # wait this long after my last comment, so a review is taken as a whole
+  mr_description: full         # task MR text: summary (one line) | goal (the story's Goal section) | full
 
 notifications:
   channel: discord             # discord | slack | none

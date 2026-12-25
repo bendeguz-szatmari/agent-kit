@@ -26,7 +26,7 @@ from agentkit.context import Ctx
 from agentkit.forge import ForgeError, forge_info
 from agentkit.gate import GateResult, infra_check_command, status_text
 from agentkit.handoff import Handoff, action_for, hand_off
-from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, task_mr_description
+from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, short_task_mr_description, task_mr_description
 from agentkit.notify import Message
 from agentkit.pm import Decision
 from agentkit.profile import Profile
@@ -631,17 +631,9 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
     info = ctx.forge_info
     if existing is None:
         prefix = "[infra] " if row.type == TaskType.INFRA.value else ""
-        title = f"{prefix}{row.id}: {task.title if task else row.title}"
-        description = task_mr_description(
-            lambda name: branch_file(ctx, row, name),
-            row.id,
-            gate_summary,
-            backlog_link(ctx, task),
-            info.human_reviewer,
-            build_config_paths(ctx, changed),
-            design=design_links(ctx, task),
-            screenshots=screenshot_links(ctx, row),
-        )
+        task_title = task.title if task else row.title
+        title = f"{prefix}{row.id}: {task_title}"
+        description = _task_description(ctx, row, task, task_title, gate_summary, changed)
         existing = ctx.forge.create_mr(
             row.branch, ctx.profile.default_branch, title, description, info.human_reviewer
         )
@@ -660,6 +652,30 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
     )
     post_response(ctx, updated)
     return updated
+
+
+def _task_description(
+    ctx: Ctx, row: db.TaskRow, task: Task | None, title: str, gate_summary: str, changed: list[str]
+) -> str:
+    """The MR text at the profile's level of detail (`workflow.mr_description`)."""
+
+    def read(name: str) -> str | None:
+        return branch_file(ctx, row, name)
+
+    build_config = build_config_paths(ctx, changed)
+    level = ctx.profile.workflow.mr_description
+    if level != "full":
+        return short_task_mr_description(level, read, row.id, title, build_config)
+    return task_mr_description(
+        read,
+        row.id,
+        gate_summary,
+        backlog_link(ctx, task),
+        ctx.forge_info.human_reviewer,
+        build_config,
+        design=design_links(ctx, task),
+        screenshots=screenshot_links(ctx, row),  # may upload files, so only when they are shown
+    )
 
 
 def backlog_link(ctx: Ctx, task: Task | None) -> str:

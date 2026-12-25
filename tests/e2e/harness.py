@@ -290,7 +290,8 @@ class StubAgents:
         spec_dir = request.task if (self.po.popleft() if self.po else "ok") == "wrong_path" else task_id
         _write(
             self._kit(request) / "specs" / spec_dir / "story.md",
-            f"# Story {task_id}\n\nareas: core\n\nselection run {len(self.calls)}\n",
+            f'---\ntask: {task_id}\nsummary: "Adds a greeting: hello."\nareas: [core]\n---\n\n# Story {task_id}\n\n'
+            f"## Goal\nUsers are greeted by name.\n\n## Scope\n- selection run {len(self.calls)}\n",
         )
         return AgentResult("DONE", "story written", selected=task_id)
 
