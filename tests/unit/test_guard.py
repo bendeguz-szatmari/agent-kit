@@ -186,6 +186,13 @@ def test_dangerous_commands_are_blocked_for_developer(project: Path, command: st
     assert not bash(ctx_for(project, "developer"), command)
 
 
+@pytest.mark.parametrize("role", ["po", "architect", "developer", "qa", "infra", "release_manager", "deployer"])
+@pytest.mark.parametrize("command", ["git push", "git push origin HEAD", "ls && git push", "bash -c 'git push'"])
+def test_no_role_may_push(project: Path, role: str, command: str) -> None:
+    """The project settings have no deny rule for git push (it would hit human sessions too)."""
+    assert not bash(ctx_for(project, role), command)
+
+
 def test_profile_command_heads_and_basic_tools_allowed_for_developer(project: Path) -> None:
     ctx = ctx_for(project, "developer", command_heads=frozenset({"./gradlew", "npm"}))
 

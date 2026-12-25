@@ -279,7 +279,7 @@ def test_update_files_replaces_kit_files_and_keeps_the_users(project: Path) -> N
     merged = json.loads(settings.read_text(encoding="utf-8"))
     assert merged["model"] == "my-choice"
     assert "Bash(mine *)" in merged["permissions"]["deny"]
-    assert "Bash(git push *)" in merged["permissions"]["deny"]
+    assert "Bash(git tag *)" in merged["permissions"]["deny"]
     assert "  update  .claude/agents/developer.md" in result.stdout
     assert "  keep    .agents/profile.yaml (yours)" in result.stdout
     assert re.search(r"^changed: [1-9]\d* files$", result.stdout, re.MULTILINE), result.stdout

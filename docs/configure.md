@@ -35,7 +35,7 @@ with the runner's rootless Docker, which `install.sh --system` sets up (see
 runner's env file, so the profile commands need no Docker settings. Put extra variables such as
 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` in that env file, not in the profile.
 
-The project's `settings.json` denies `agentctl`, `agentkit-*`, `git push` and `ansible*` to Claude, so
+The project's `settings.json` denies `agentctl`, `agentkit-*` and `ansible*` to Claude, so
 the skill asks you to run those commands yourself with the `!` prefix.
 
 ## From product description to backlog
