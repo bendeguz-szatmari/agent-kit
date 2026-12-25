@@ -10,7 +10,7 @@ decides on its own.
 2. Asks about the rest in small groups: stack, database, testing, commands, gate, release build,
    deployment targets (servers, OS, domains, TLS, SSH user, all plain questions, no Ansible), workflow,
    notifications, models and budget.
-3. Writes `.agents/profile.yaml` and `.agents/domain.md`, then has you run `! agentkit-validate`.
+3. Writes `.agents/profile.yaml` and `.agents/domain.md`, then runs `agentkit-validate`.
 4. Deployment bootstrap. If `playbook_dir` is missing or empty, it has you run `! agentctl infra-bootstrap`.
    The infra agent generates the full Ansible set from `.agents/kit/ansible/` on branch `infra/bootstrap`,
    `agentkit-infra-check` runs on it, and an MR is opened for you. After you merge it, the skill walks
@@ -35,8 +35,10 @@ with the runner's rootless Docker, which `install.sh --system` sets up (see
 runner's env file, so the profile commands need no Docker settings. Put extra variables such as
 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` in that env file, not in the profile.
 
-The project's `settings.json` denies `agentctl`, `agentkit-*` and `ansible*` to Claude, so
-the skill asks you to run those commands yourself with the `!` prefix.
+The project's `settings.json` denies `agentkit-*` (except the read-only `agentkit-validate`), `ansible*` and
+the sensitive `agentctl` commands (`approve-production`, `release`, `provision`, `secrets`,
+`infra-bootstrap`) to Claude, so the skill asks you to run those yourself with the `!` prefix. Claude can run
+the other `agentctl` commands, and Claude Code asks for your permission every time.
 
 ## From product description to backlog
 
@@ -56,9 +58,11 @@ tasks, you approve them, and you get one view of what is done and what to check 
    `type: infra` where deployment work is needed) as a table, and writes them after your approval, always
    with `status: idea`. It never changes tasks that are not `idea` and commits nothing. Re-run it for the
    next milestone.
-3. **Review** the files, run `! agentkit-validate`, then commit and push them to the default branch.
+3. **Review** the files, run `agentkit-validate` (or let Claude run it), then commit and push them
+   to the default branch.
 4. **Approve:** `agentctl promote 0.1.0` (or task IDs) sets the `idea` tasks to `todo`, shows the list,
-   asks, and commits and pushes as you. Named tasks that are not `idea` are skipped.
+   asks, and commits and pushes as you. Named tasks that are not `idea` are skipped. You can also ask Claude
+   to promote tasks: the permission prompt is then your approval.
 5. **Pipeline:** the orchestrator works through the `todo` tasks; you review and merge their MRs.
 6. **Report:** `agentctl report [<milestone>]` prints Markdown per milestone: goal and exit criteria,
    counts, a table of tasks (done / in review with the MR / in progress at a step / blocked or needs human

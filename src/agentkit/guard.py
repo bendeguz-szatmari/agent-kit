@@ -1,7 +1,7 @@
 """`agentkit-guard`: Claude Code PreToolUse hook enforcing per-role tool, path and command policy.
 
 The orchestrator sets AGENTKIT_ROLE / AGENTKIT_PROJECT for every agent run. Without a role (a human's
-interactive session) the hook allows everything and only the settings.json deny rules apply.
+interactive session) the hook allows everything and only the settings.json rules apply.
 Exit 0 = allow, exit 2 = block (stderr is shown to the agent). Fails closed for agent runs.
 """
 

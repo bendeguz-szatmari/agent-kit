@@ -29,11 +29,14 @@ next. The human may stop after any step and re-run the skill later (for example 
   if its `status` is `idea`, and only after the human approves that edit. Never edit or delete a task whose
   status is `todo`, `done` or `dropped`, never delete any task file, and never touch the profile.
 - **Every new task gets `status: idea`.** Never write `status: todo`: only the human approves work, with
-  `agentctl promote`.
+  `agentctl promote`. Run that command for them only when they ask you to promote specific tasks or a
+  milestone: first list the task IDs and titles, then run `agentctl promote <task-id> ... --yes` with those
+  IDs (not the milestone), so the permission prompt shows exactly what they approve.
 - **Commit nothing.** The human reviews, commits and pushes to the default branch. The project's
-  `.claude/settings.json` denies Claude `agentctl` and `agentkit-*`; when a step needs one of
-  them, ask the human to run it in this session with the `!` prefix (e.g. `! agentkit-validate`), then read
-  the output together.
+  `.claude/settings.json` denies Claude `agentkit-*` (except `agentkit-validate`) and the release,
+  deploy and secrets commands of `agentctl`; when a step needs one of them, ask the human to run it in this session with the `!` prefix
+  (e.g. `! agentctl approve-production 0.1.0`), then read the output together. Run `agentkit-validate`
+  yourself; it only reads.
 - **Don't invent requirements.** Use only what `product.md`, `domain.md` and the human say. When something
   is undecided, ask, or keep it out of the tasks and list it as an open question.
 - **Stay stack-neutral in the task text.** Describe the need and the observable outcome; the architect
@@ -166,15 +169,16 @@ Then offer the next milestone, or stop when the human wants to review first.
 
 ## Finish
 
-Summarize the files written (milestones, task IDs per milestone, domain.md if changed) and tell the human:
+Run `agentkit-validate` and fix what it reports (front matter, file names, unknown milestones, dependency
+cycles), within the editing rules above. Then summarize the files written (milestones, task IDs per milestone,
+domain.md if changed) and tell the human:
 
-1. Run `! agentkit-validate` and fix what it reports together (front matter, file names, unknown
-   milestones, dependency cycles).
-2. Review the task files, then commit and push them to the default branch yourself; this skill commits
+1. Review the task files, then commit and push them to the default branch yourself; this skill commits
    nothing.
-3. Approve work with `! agentctl promote <milestone-or-task-id> ...` (for example
+2. Approve work with `! agentctl promote <milestone-or-task-id> ...` (for example
    `! agentctl promote 0.1.0`): it sets the listed `idea` tasks to `todo`, shows them, asks, and commits
-   and pushes as you. Only `todo` tasks are picked by the pipeline.
-4. Follow progress with `agentctl report [<milestone>]`; it ends with the checklist to verify on staging
+   and pushes as you. Or ask Claude to promote them and confirm the permission prompt. Only `todo` tasks are
+   picked by the pipeline.
+3. Follow progress with `agentctl report [<milestone>]`; it ends with the checklist to verify on staging
    before `agentctl approve-production <version>`.
-5. Re-run `/plan-backlog` for the next milestone when this one is under way.
+4. Re-run `/plan-backlog` for the next milestone when this one is under way.

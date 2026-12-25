@@ -187,9 +187,21 @@ def test_dangerous_commands_are_blocked_for_developer(project: Path, command: st
 
 
 @pytest.mark.parametrize("role", ["po", "architect", "developer", "qa", "infra", "release_manager", "deployer"])
-@pytest.mark.parametrize("command", ["git push", "git push origin HEAD", "ls && git push", "bash -c 'git push'"])
-def test_no_role_may_push(project: Path, role: str, command: str) -> None:
-    """The project settings have no deny rule for git push (it would hit human sessions too)."""
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git push origin HEAD",
+        "ls && git push",
+        "bash -c 'git push'",
+        "agentctl promote T-0001 --yes",
+        "/usr/local/bin/agentctl promote T-0001 --yes",
+        "ls && agentctl status",
+        "agentkit-validate",
+    ],
+)
+def test_no_role_may_run_human_commands(project: Path, role: str, command: str) -> None:
+    """The project settings don't deny these: deny rules would hit human sessions too."""
     assert not bash(ctx_for(project, role), command)
 
 

@@ -32,10 +32,12 @@ order. After each step, say briefly what you did and what comes next.
   URL. Don't read `.env*` files or env files, and never print environment variables. Secrets live in env vars
   outside the repo (see the README for where the cron wrapper loads them) and, for deployments, in the
   vault files written by `agentctl secrets set`.
-- **Commands only the human may run.** The project's `.claude/settings.json` denies Claude `agentctl`,
-  `agentkit-*`, `git tag`, `glab` and `ansible*` (deny rules beat any allow). Whenever a step
-  needs one of them, ask the human to run it in this session with the `!` prefix (e.g.
-  `! agentkit-validate`), then read the output together.
+- **Commands only the human may run.** The project's `.claude/settings.json` denies Claude
+  `agentkit-*` (except `agentkit-validate`), `git tag`, `glab`, `ansible*` and
+  `agentctl approve-production`, `release`, `provision`, `secrets` and `infra-bootstrap` (deny rules beat any
+  allow). Whenever a step needs one of them, ask the human to run it in this session with the `!` prefix (e.g.
+  `! agentkit-infra-check`), then read the output together. Run `agentkit-validate` yourself; it only reads.
+  You may also run the other `agentctl` commands yourself; the human is asked for permission each time.
 - Write everything in English.
 - Files you edit: `.agents/profile.yaml`, `.agents/domain.md`, and (step 8, if asked) `backlog/*.md`.
   Commit and push nothing yourself unless the human asks.
@@ -107,7 +109,7 @@ step 5.
 2. Fill `.agents/domain.md` with the human: product goal, user roles, business rules, glossary,
    prioritization principles, non-goals. Draft from what the code and README reveal, then let the human
    correct it. No `TODO` may remain.
-3. Ask the human to run `! agentkit-validate`. Fix every reported field path and repeat until it passes.
+3. Run `agentkit-validate`. Fix every reported field path and repeat until it passes.
 
 ## Step 3a: Deployment bootstrap
 
@@ -182,8 +184,8 @@ Ask where the repository lives (`git remote -v` usually tells): GitLab or GitHub
    `name=agentkit/token-test`, `description=agent-kit token test`; expect HTTP 201. Then delete the branch
    (`DELETE /projects/<id>/repository/branches/agentkit-status-test`).
 7. Set `git.agent_name` and `git.agent_email` (the e-mail every agent commit uses; it must differ from the
-   human's own git e-mail, because it is how agent commits are told apart). Ask the human to run
-   `! agentkit-validate` again.
+   human's own git e-mail, because it is how agent commits are told apart). Run
+   `agentkit-validate` again.
 
 ### Step 5B: GitHub
 
@@ -225,8 +227,8 @@ Ask where the repository lives (`git remote -v` usually tells): GitLab or GitHub
    (`DELETE /repos/<owner>/<name>/git/refs/heads/agentkit-status-test`).
 7. Set `git.agent_name` and `git.agent_email`. Suggest the agent account's noreply address
    (`<id>+<login>@users.noreply.github.com`, with the `id` from `GET /user`) so commits link to it; it must
-   differ from the human's own git e-mail, because it is how agent commits are told apart. Ask the human to
-   run `! agentkit-validate` again.
+   differ from the human's own git e-mail, because it is how agent commits are told apart. Run
+   `agentkit-validate` again.
 
 ## Step 6A: GitLab project settings
 
@@ -315,8 +317,8 @@ never expand or print it. Ask the human to confirm that the critical message pin
 
 If `backlog/` has no task files (only `README.md` and `task.md`), offer to help the human write the first few
 tasks, or to convert a list they paste in. One file per task `backlog/T-0001-short-slug.md` following
-`backlog/README.md`; new tasks get `status: idea` unless the human approves them as `todo`. Then ask the
-human to run `! agentkit-validate` one last time.
+`backlog/README.md`; new tasks get `status: idea` unless the human approves them as `todo`. Then run
+`agentkit-validate` one last time.
 
 ## Finish
 
