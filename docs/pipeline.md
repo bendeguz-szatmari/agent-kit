@@ -13,7 +13,8 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
 
 - **planning:** the po picks one candidate (status `todo`, dependencies `done`, not already in the
   pipeline, sorted by priority, then ID) on `agent/select-<ts>`. The branch is renamed to `feat/<id>` and
-  `story.md` is committed.
+  `story.md` is committed. If the po has a question about the task it picked, the task goes to `blocked` and
+  you are notified; the next run can start another task. After your answer the po plans it again.
 - **designing:** the architect writes `design.md`, `acceptance.md` (`AC-n`) and, if needed,
   `infra-request.md`. If there is an infra request, or the task is `type: infra`, the infra agent runs
   next and `agentkit-infra-check` must pass. A red check goes back to infra, up to `max_qa_retries` rounds.

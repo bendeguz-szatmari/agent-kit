@@ -322,12 +322,13 @@ def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskR
     ctx.client.cleanup(name)
     result = run.result
     by_id = {t.id: t for t in candidates}
-    if result.status != "DONE" or result.selected not in by_id:
+    has_question = result.status == "BLOCKED"
+    if (result.status != "DONE" and not has_question) or result.selected not in by_id:
         ctx.git.delete_branch(selection)
         log.info("po selected nothing workable: %s %s", result.status, result.reason)
         return None
     task = by_id[result.selected]
-    if ctx.admin.spec(task.id, "story.md", selection) is None:
+    if not has_question and ctx.admin.spec(task.id, "story.md", selection) is None:
         ctx.git.delete_branch(selection)
         log.warning("po selected %s but wrote no specs/%s/story.md; not starting it", task.id, task.id)
         return None
@@ -338,13 +339,15 @@ def start_task(ctx: Ctx, decision: Decision, candidates: list[Task]) -> db.TaskR
         id=task.id,
         title=task.title,
         type=task.type.value,
-        step="designing",
+        step="planning" if has_question else "designing",
         branch=branch,
         worktree="",
         created_at=now,
         updated_at=now,
     )
-    return db.save_task(ctx.conn, row)
+    row = db.save_task(ctx.conn, row)
+    # Stopped tasks are no candidates, so the next run starts another task while this one waits.
+    return _stop(ctx, row, task, result) if has_question else row
 
 
 # --- continuing a task -----------------------------------------------------------------------------
@@ -758,6 +761,10 @@ def reset_for_retry(ctx: Ctx, row: db.TaskRow) -> None:
 
 
 def resume_row(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
+    if row.blocked_from_step == "planning":
+        # The po asked before the story was final: it selects the task again and writes the story with the answer.
+        reset_for_retry(ctx, row)
+        return replace(row, step="planning")
     step = row.blocked_from_step or "designing"
     step = step if step in STEP_HANDLERS or step == "review" else "developing"
     return db.update_task(
