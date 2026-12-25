@@ -45,4 +45,10 @@ def test_deny_rules_still_block_direct_tool_calls() -> None:
 
     assert any(matches(p, "agentctl status") for p in patterns)
     assert any(matches(p, "/usr/local/bin/agentctl status") for p in patterns)
-    assert any(matches(p, "git push origin main") for p in patterns)
+    assert any(matches(p, "git tag v1.0.0") for p in patterns)
+
+
+@pytest.mark.parametrize("command", ["git push", "git push origin HEAD"])
+def test_git_push_is_left_to_the_guard(command: str) -> None:
+    """Deny rules also apply to human sessions, which may push; agentkit-guard blocks it for every agent role."""
+    assert [p for p in bash_deny_patterns() if matches(p, command)] == []

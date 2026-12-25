@@ -31,7 +31,7 @@ next. The human may stop after any step and re-run the skill later (for example 
 - **Every new task gets `status: idea`.** Never write `status: todo`: only the human approves work, with
   `agentctl promote`.
 - **Commit nothing.** The human reviews, commits and pushes to the default branch. The project's
-  `.claude/settings.json` denies Claude `agentctl`, `agentkit-*` and `git push`; when a step needs one of
+  `.claude/settings.json` denies Claude `agentctl` and `agentkit-*`; when a step needs one of
   them, ask the human to run it in this session with the `!` prefix (e.g. `! agentkit-validate`), then read
   the output together.
 - **Don't invent requirements.** Use only what `product.md`, `domain.md` and the human say. When something

@@ -10,7 +10,6 @@
       "Bash(rm -f -r *)",
       "Bash(rm --recursive --force *)",
       "Bash(rm --force --recursive *)",
-      "Bash(git push *)",
       "Bash(git tag *)",
       "Bash(sqlite3 *)",
       "Bash(glab *)",

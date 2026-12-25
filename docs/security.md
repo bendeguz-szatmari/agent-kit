@@ -113,11 +113,14 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 **Defense in depth inside Claude Code** (useful, but **not** a security boundary):
 
 1. **Agent `tools:` lists.** po and architect have no Bash.
-2. **`settings.json` deny rules:** `rm -rf`, `git push`, `git tag`, `sqlite3`, `glab`, `ansible*`,
+2. **`settings.json` deny rules:** `rm -rf`, `git tag`, `sqlite3`, `glab`, `ansible*`,
    `agentctl`, `agentkit-*`, `env`/`printenv`, bare shells, `.agents/state` and `.agents/artifacts`,
    `.env*`, keys, vault files and vault passwords, `releases/approvals/`, `~/.ssh`, `/home/deploy`,
    sudoers. **Deny always beats allow**, so the kit doesn't attempt a "deny sudo but allow one sudo form"
-   trick, which Claude Code can't express.
+   trick, which Claude Code can't express. These rules also apply to your own sessions, so `git push` is
+   not among them: the guard blocks it for every agent role, and you can let Claude push for you. An update
+   never removes rules from a project: if its `settings.json` still has `Bash(git push *)`, delete that line
+   by hand.
 3. **`agentkit-guard`**, a root-owned PreToolUse hook. It enforces per-role rules keyed on
    `AGENTKIT_ROLE` (project and worktree are both the runner's clone):
    - **Writes:** infra writes only `playbook_dir/` and `specs/`. qa writes only test paths and `specs/`.

@@ -33,12 +33,12 @@ order. After each step, say briefly what you did and what comes next.
   outside the repo (see the README for where the cron wrapper loads them) and, for deployments, in the
   vault files written by `agentctl secrets set`.
 - **Commands only the human may run.** The project's `.claude/settings.json` denies Claude `agentctl`,
-  `agentkit-*`, `git push`, `git tag`, `glab` and `ansible*` (deny rules beat any allow). Whenever a step
+  `agentkit-*`, `git tag`, `glab` and `ansible*` (deny rules beat any allow). Whenever a step
   needs one of them, ask the human to run it in this session with the `!` prefix (e.g.
   `! agentkit-validate`), then read the output together.
 - Write everything in English.
 - Files you edit: `.agents/profile.yaml`, `.agents/domain.md`, and (step 8, if asked) `backlog/*.md`.
-  Commit nothing yourself unless the human asks; pushing is always the human's job.
+  Commit and push nothing yourself unless the human asks.
 
 ## Step 1: Inspect the codebase
 
