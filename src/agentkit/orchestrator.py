@@ -160,7 +160,8 @@ def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
                     row.mr_url,
                     "review",
                     (("Action needed", "Nothing; the task is back to todo unless you drop it."),),
-                )
+                ),
+                dedup=False,  # the row is gone: sent once per closed MR
             )
 
 

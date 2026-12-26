@@ -107,7 +107,8 @@ Routing (Discord and Slack):
 | `low` | log | no | grey |
 
 - Mentions use `allowed_mentions`, so only you get pinged.
-- The same event for the same subject is sent at most once per 6 hours.
+- The same event for the same subject is sent at most once per 6 hours. Stops are the exception: every time a task
+  needs you, an agent MR is closed without merging, or a release fails, you get a message.
 - On HTTP 429 the notifier waits `retry_after` once and retries.
 - Notification errors never fail the pipeline.
 - The channel logic sits behind one interface (`notify.py`). `notifications.channel: none` turns

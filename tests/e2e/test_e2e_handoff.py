@@ -162,3 +162,36 @@ def test_agentctl_pause_resume_retry_drop(make_project: Callable[..., Project]) 
     assert project.task("T-0001").step == "dropped"
     assert project.forge.closed == [row.mr_iid]
     assert not project.paths.worktree("T-0001").exists()
+
+
+def test_every_new_stop_sends_a_message(make_project: Callable[..., Project]) -> None:
+    """Blocked, answered and blocked again within the 6-hour repeat limit: the second question is sent too."""
+    project = make_project(BACKLOG)
+    project.agents.architect.append("blocked")
+    project.agents.developer.append("blocked")
+    path = f"backlog/{BACKLOG_FILE}"
+
+    assert project.run() == 0
+    assert project.run() == 0  # still waiting: no repeat
+    assert len(project.sent("blocked")) == 1
+    project.commit_on_main({path: project.read_main(path) + "\nGreen.\n"}, "clarify T-0001")
+    assert project.run() == 0
+
+    first, second = project.sent("blocked")
+    assert "Which colour" in discord(first)["embeds"][0]["description"]
+    assert "Which file format" in discord(second)["embeds"][0]["description"]
+    assert project.run() == 0
+    assert len(project.sent("blocked")) == 2
+
+
+def test_closed_mr_is_reported_after_a_recent_stop(make_project: Callable[..., Project]) -> None:
+    project = make_project(BACKLOG)
+    project.agents.developer.append("fail")
+    assert project.run() == 0
+    assert agentctl(project, "resume", "T-0001") == 0
+    assert project.run() == 0
+    project.forge.set_state(1, "closed")
+
+    assert project.run() == 0
+
+    assert len(project.sent("closed without merge")) == 1

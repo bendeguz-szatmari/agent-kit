@@ -167,3 +167,22 @@ def test_secret_set_after_tagging_unblocks_held_release(make_project: Callable[.
     # Assert: vault state is read from the default branch, so the release proceeds to staging
     assert project.release(VERSION).step in ("awaiting_production", "on_staging")
     assert "deployer" in project.agents.roles()
+
+
+def test_every_failed_build_sends_a_message(make_project: Callable[..., Project]) -> None:
+    """Resumed and failed again within the 6-hour repeat limit: the second failure is sent too."""
+    project = make_project(BACKLOG)
+    _drive_to_tagged(project)
+    assert project.profile.build is not None
+    broken = project.profile.build.model_copy(update={"command": "exit 1"})
+    project.profile = project.profile.model_copy(update={"build": broken})
+
+    assert project.run() == 0
+    assert project.release(VERSION).step == "build_failed"
+    assert project.run() == 0  # still failed: no repeat
+    assert len(project.sent("build failed")) == 1
+
+    assert agentctl(project, "resume", "release", VERSION) == 0
+    assert project.run() == 0
+
+    assert len(project.sent("build failed")) == 2
