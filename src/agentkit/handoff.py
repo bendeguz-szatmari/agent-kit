@@ -111,7 +111,9 @@ def hand_off(ctx: Ctx, row: db.TaskRow, task: Task | None, handoff: Handoff) -> 
         )
         fields += (("Not pushed", note),)
     url = next((link for link in links if link.startswith("http")), "")
-    ctx.notifier.notify(Message(handoff.event, row.id, title, handoff.reason, url, handoff.step, fields))
+    # Never dropped as a repeat: a task stops again only after a human resumed it, maybe with a new question.
+    message = Message(handoff.event, row.id, title, handoff.reason, url, handoff.step, fields)
+    ctx.notifier.notify(message, dedup=False)
     if mr_iid:
         body = (
             f"@{info.human_reviewer} agent-kit stopped this task at **{handoff.step}**.\n\n"

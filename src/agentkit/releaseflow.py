@@ -73,14 +73,19 @@ def ingest_deploy_results(ctx: Ctx) -> None:
         )
 
 
-def _notify(ctx: Ctx, event: str, rel: db.ReleaseRow, title: str, text: str, step: str) -> None:
-    ctx.notifier.notify(Message(event, f"release:{rel.version}:{step}", title, text, rel.mr_url, step))
+def _notify(
+    ctx: Ctx, event: str, rel: db.ReleaseRow, title: str, text: str, step: str, *, dedup: bool = True
+) -> None:
+    message = Message(event, f"release:{rel.version}:{step}", title, text, rel.mr_url, step)
+    ctx.notifier.notify(message, dedup=dedup)
 
 
 def _fail(ctx: Ctx, rel: db.ReleaseRow, step: str, event: str, reason: str) -> db.ReleaseRow:
     updated = db.update_release(ctx.conn, rel, ctx.now(), step=step, failed_reason=reason[:2000])
     action = f"Fix the cause, then run `agentctl resume release {rel.version}`."
-    _notify(ctx, event, updated, f"Release {rel.version}: {step.replace('_', ' ')}", f"{reason}\n\n{action}", step)
+    title = f"Release {rel.version}: {step.replace('_', ' ')}"
+    # Never dropped as a repeat: it fails again only after a human resumed it.
+    _notify(ctx, event, updated, title, f"{reason}\n\n{action}", step, dedup=False)
     return updated
 
 
@@ -216,6 +221,7 @@ def on_mr_open(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
             f"Release {rel.version}: {ctx.forge_info.mr_term} closed",
             f"Release {ctx.forge_info.mr_term} closed without merge.",
             "release_mr_open",
+            dedup=False,
         )
     return rel
 
