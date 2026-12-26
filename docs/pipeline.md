@@ -79,6 +79,18 @@ production approval triggers a Discord or Slack message with the exact action ne
 exists, the same text is posted as an MR comment that @mentions you. To unblock a task, answer under
 `## Clarifications` in its backlog file on the default branch. It then resumes on the next run.
 
+A task that stops before it has an MR gets its branch pushed, so you can read the agents' questions and notes:
+the message links to `open-questions.md` on it. This is unfinished work without a gate status.
+
+- The branch stays unpushed if it touches [protected paths](security.md) or the push fails. The message then
+  says so and has no link to it.
+- An open MR never gets unchecked work: its branch isn't pushed, and the MR comment contains the questions.
+- Commits you push to the branch are kept. The agents continue from them, or the task stops if they conflict
+  with newer agent work. They don't resume the task; the backlog edit or `agentctl resume <id>` does.
+- `agentctl drop` leaves the pushed branch on the git server; delete it there. `agentctl retry` starts over and
+  overwrites it, including your commits.
+- If your project has CI that runs on every push, it also runs for these branches.
+
 ## The test gate (why it replaces GitLab CI)
 
 `gate.py` runs `stack.commands.install`, then each `gate.steps` command, in a **fresh checkout of the
