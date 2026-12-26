@@ -325,10 +325,10 @@ mark_overrides
 select_project app
 echo "$RUNNER_MEMORY ${OPTION_SOURCE[runner_memory]} $RUNNER_DOCKER $REMOTE_URL"
 """,
-        "99\n6\nlots\n8G\n4\nno\n9\nhttps://token@example.com/a.git\n\n\n",
+        "99\n6\nlots\n8G\n4\nno\n10\nhttps://token@example.com/a.git\n\n\n",
     )
 
-    assert "enter a number from 1 to 11" in out
+    assert "enter a number from 1 to 12" in out
     assert "Not valid for runner_memory: 'lots'" in out
     assert "the URL holds a user name or token" in out
     assert out.endswith("8G override 0 git@example.com:me/app.git\n")
@@ -347,11 +347,11 @@ for name in $(project_names); do
   echo "=$name $REMOTE_URL $DEPLOY ${{OPTION_SOURCE[$name/deploy]:-saved}}"
 done
 """,
-        "14\nyes\n12\n/srv/two.git\n\n",
+        "15\nyes\n13\n/srv/two.git\n\n",
     )
 
     assert "Project one (/srv/one)" in out
-    assert "14) deploy             1 (changed)" in out
+    assert "15) deploy             1 (changed)" in out
     assert out.endswith("=one /srv/one.git 1 saved\n=two /srv/two.git 1 override\n")
 
 

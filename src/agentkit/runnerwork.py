@@ -13,14 +13,16 @@ from __future__ import annotations
 import contextlib
 import functools
 import glob
+import logging
 import os
 import secrets
 import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,10 +42,14 @@ from agentkit.runnerproto import (
     StepSpec,
 )
 
+log = logging.getLogger(__name__)
 GIT_TIMEOUT = 600
 KILL_GRACE_SECONDS = 5
 DIR_MODES = {"root": 0o711, "work": 0o700, "outbox": 0o755}
 MAX_REPORTS = 20
+# Below the runner root, next to the project directories (a project name never starts with a dot).
+TEMP_DIR = ".tmp"
+TEMP_MAX_AGE_SECONDS = 2 * 24 * 3600  # longer than any run
 INCOMING_REF = "refs/agentkit/incoming"
 ADMIN_REF = "refs/agentkit/admin"
 SPECS_PREFIX = "specs/"
@@ -126,6 +132,43 @@ def remove_tree(path: Path) -> None:
             if not child.is_symlink():
                 child.chmod(stat.S_IRWXU)
     shutil.rmtree(path)
+
+
+@contextlib.contextmanager
+def run_temp_dir(runner_root: Path, env: Mapping[str, str]) -> Iterator[dict[str, str]]:
+    """`env` with a temp dir of this run's own below the runner root, removed at the end.
+
+    Agents and builds download and unpack a lot: that belongs on the disk chosen for the runner root, not in
+    /tmp on the system disk. A TMPDIR that is set already (the admin's env_file) wins. Cleaning up never fails
+    the run: containers may leave files that only their own users can delete.
+    """
+    if "TMPDIR" in env:
+        yield dict(env)
+        return
+    parent = runner_root / TEMP_DIR
+    parent.mkdir(mode=0o700, exist_ok=True)
+    _remove_stale_temp_dirs(parent)
+    path = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
+    try:
+        yield {**env, "TMPDIR": str(path), "CLAUDE_CODE_TMPDIR": env.get("CLAUDE_CODE_TMPDIR", str(path))}
+    finally:
+        _remove_temp_dir(path)
+
+
+def _remove_stale_temp_dirs(parent: Path) -> None:
+    """What killed runs left behind."""
+    limit = time.time() - TEMP_MAX_AGE_SECONDS
+    for path in parent.glob("run-*"):
+        with contextlib.suppress(FileNotFoundError):
+            if path.lstat().st_mtime < limit:
+                _remove_temp_dir(path)
+
+
+def _remove_temp_dir(path: Path) -> None:
+    try:
+        remove_tree(path)
+    except OSError as exc:
+        log.warning("could not remove all of the temp dir %s: %s", path, exc)
 
 
 @dataclass(frozen=True)

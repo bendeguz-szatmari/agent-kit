@@ -54,6 +54,7 @@ from agentkit.runnerwork import (
     remove_paths,
     remove_tree,
     run_steps,
+    run_temp_dir,
     tail,
 )
 from agentkit.syslayout import load_layout
@@ -333,8 +334,12 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CONFIG
     raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
     os.umask(0o022)
-    rt = Runtime(layout_for=config.layout, env=child_env(os.environ, extra))
-    code, error = handle_safely(rt, args[0], raw, _emit_stdout)
+    try:
+        with run_temp_dir(config.runner_root, child_env(os.environ, extra)) as env:
+            rt = Runtime(layout_for=config.layout, env=env)
+            code, error = handle_safely(rt, args[0], raw, _emit_stdout)
+    except OSError as exc:  # no temp dir, e.g. the disk is full
+        code, error = EXIT_FAILURE, f"runner failure: {exc}"
     if error:
         print(f"agentkit-runner-exec: {error}", file=sys.stderr)
     return code
