@@ -256,7 +256,7 @@ class StubAgents:
     )  # ok|fail_lint|fail|kill|forge_approval|build_config|edit_design
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
-    po: deque[str] = field(default_factory=deque)  # ok | wrong_path
+    po: deque[str] = field(default_factory=deque)  # ok | wrong_path | blocked | blocked_no_story
     deploy_hook: Callable[[AgentRequest], AgentResult] | None = None
     during_rework: Callable[[], None] | None = None  # what the human does while the developer reworks
     calls: list[AgentRequest] = field(default_factory=list)
@@ -287,12 +287,19 @@ class StubAgents:
         if match is None:
             return AgentResult("BLOCKED", "no candidates")
         task_id = match.group(1)
-        spec_dir = request.task if (self.po.popleft() if self.po else "ok") == "wrong_path" else task_id
+        mode = self.po.popleft() if self.po else "ok"
+        specs = self._kit(request) / "specs"
+        if mode.startswith("blocked"):
+            _write(specs / task_id / "open-questions.md", "# Open questions\n\n1. Formal or casual greeting?\n")
+        if mode == "blocked_no_story":
+            return AgentResult("BLOCKED", "Formal or casual greeting?", selected=task_id)
         _write(
-            self._kit(request) / "specs" / spec_dir / "story.md",
+            specs / (request.task if mode == "wrong_path" else task_id) / "story.md",
             f'---\ntask: {task_id}\nsummary: "Adds a greeting: hello."\nareas: [core]\n---\n\n# Story {task_id}\n\n'
             f"## Goal\nUsers are greeted by name.\n\n## Scope\n- selection run {len(self.calls)}\n",
         )
+        if mode == "blocked":
+            return AgentResult("BLOCKED", "Formal or casual greeting?", selected=task_id)
         return AgentResult("DONE", "story written", selected=task_id)
 
     def _architect(self, request: AgentRequest) -> AgentResult:

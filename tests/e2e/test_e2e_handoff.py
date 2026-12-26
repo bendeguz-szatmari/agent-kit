@@ -63,6 +63,57 @@ def test_blocked_task_resumes_only_after_human_backlog_edit(make_project: Callab
     assert project.task("T-0001").step == "review"
 
 
+@pytest.mark.parametrize("mode", ["blocked", "blocked_no_story"])
+def test_question_at_selection_blocks_only_that_task(make_project: Callable[..., Project], mode: str) -> None:
+    """The po selects T-0001 but needs an answer: the human is asked and T-0002 goes ahead meanwhile."""
+    # Arrange
+    project = make_project({**BACKLOG, "T-0002-farewell.md": task_md("T-0002", "Farewell")})
+    project.agents.po.append(mode)
+    original = project.read_main(f"backlog/{BACKLOG_FILE}")
+
+    # Act
+    assert project.run() == 0
+
+    # Assert: stopped before the architect, and the human gets the question
+    row = project.task("T-0001")
+    assert (row.step, row.blocked_from_step) == ("blocked", "planning")
+    assert project.agents.roles() == ["po"]
+    (delivery,) = project.sent("blocked")
+    embed = discord(delivery)["embeds"][0]
+    assert embed["title"] == "T-0001 Greeting: blocked"
+    assert "Formal or casual greeting?" in embed["description"]
+
+    # Act: the next run, still without an answer
+    assert project.run() == 0
+
+    # Assert: the other task is done, the blocked one isn't offered or reported again
+    assert "- T-0001 " not in project.agents.calls[1].prompt
+    assert project.task("T-0002").step == "review"
+    assert project.task("T-0001").step == "blocked"
+    assert len(project.sent("blocked")) == 1
+
+    # Act: the human answers
+    project.commit_on_main({f"backlog/{BACKLOG_FILE}": original + "\nCasual.\n"}, "clarify T-0001")
+    calls = len(project.agents.calls)
+    assert project.run() == 0
+
+    # Assert: planned again, so the story is written with the answer, and on to review
+    assert project.agents.roles()[calls:] == ["po", "architect", "developer", "qa"]
+    assert project.task("T-0001").step == "review"
+
+
+def test_agentctl_resume_after_a_question_at_selection(make_project: Callable[..., Project]) -> None:
+    project = make_project(BACKLOG)
+    project.agents.po.append("blocked")
+    assert project.run() == 0
+
+    assert agentctl(project, "resume", "T-0001") == 0
+    assert project.run() == 0
+
+    assert project.agents.roles()[:3] == ["po", "po", "architect"]
+    assert project.task("T-0001").step == "review"
+
+
 def test_agentctl_pause_resume_retry_drop(make_project: Callable[..., Project]) -> None:
     project = make_project(BACKLOG)
 
