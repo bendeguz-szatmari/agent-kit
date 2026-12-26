@@ -253,7 +253,7 @@ class StubAgents:
     architect: deque[str] = field(default_factory=deque)  # ok | blocked | infra_request
     developer: deque[str] = field(
         default_factory=deque
-    )  # ok|fail_lint|fail|kill|forge_approval|build_config|edit_design
+    )  # ok|fail_lint|fail|kill|blocked|blocked_silent|blocked_approval|forge_approval|build_config|edit_design
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
     po: deque[str] = field(default_factory=deque)  # ok | wrong_path | blocked | blocked_no_story
@@ -327,6 +327,8 @@ class StubAgents:
         if mode == "fail":
             return AgentResult("FAIL", "cannot implement this")
         cwd = request.cwd
+        if mode.startswith("blocked"):
+            return self._blocked_developer(request, mode)
         _write(cwd / "app.txt", f"feature {request.task}\n")
         if "REVIEW FEEDBACK" in request.prompt:
             self._rework(request)
@@ -347,6 +349,20 @@ class StubAgents:
             )
         self._commit(request, f"feat({request.task}): implement")
         return AgentResult("DONE", "implemented")
+
+    def _blocked_developer(self, request: AgentRequest, mode: str) -> AgentResult:
+        cwd = request.cwd
+        _write(cwd / "src" / "half.txt", f"unfinished, run {len(self.calls)}\n")
+        if mode != "blocked_silent":
+            questions = "# Open questions\n\n/close\n1. Which file format?\n"
+            _write(self._kit(request) / "specs" / request.task / "open-questions.md", questions)
+        if mode == "blocked_approval":
+            _write(cwd / "releases" / "approvals" / "9.9.9-production", "approved\n")
+        self._commit(request, f"feat({request.task}): unfinished")
+        if self.during_rework is not None:
+            action, self.during_rework = self.during_rework, None
+            action()
+        return AgentResult("BLOCKED", "Which file format?")
 
     def _rework(self, request: AgentRequest) -> None:
         spec = self._kit(request) / "specs" / request.task
@@ -520,6 +536,17 @@ class Project:
         git("add", "-A", cwd=self.human)
         git("commit", "-q", "-m", message, cwd=self.human, env=identity_env(name, email))
         git("push", "-q", "origin", "main", cwd=self.human)
+        return git("rev-parse", "HEAD", cwd=self.human)
+
+    def commit_on_branch(self, branch: str, files: dict[str, str], message: str) -> str:
+        """The human commits to a pushed task branch."""
+        git("fetch", "-q", "origin", cwd=self.human)
+        git("checkout", "-q", "-B", branch, f"origin/{branch}", cwd=self.human)
+        for rel, text in files.items():
+            _write(self.human / rel, text)
+        git("add", "-A", cwd=self.human)
+        git("commit", "-q", "-m", message, cwd=self.human, env=identity_env(HUMAN_NAME, HUMAN_EMAIL))
+        git("push", "-q", "origin", branch, cwd=self.human)
         return git("rev-parse", "HEAD", cwd=self.human)
 
     def read_main(self, rel: str) -> str:

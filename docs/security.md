@@ -84,6 +84,8 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
   `**/vault.index`, `.github/workflows/**`, `.github/actions/**` or `design/**` (the task goes to `needs_human`). Where
   your GitLab tier or GitHub plan allows it, also protect `releases/approvals/` (and the vault files) with
   CODEOWNERS approval or push rules.
+- **Stopped tasks are pushed too.** The branch of a task that needs you is pushed before QA and the gate have
+  passed, after the same protected-path check, unless it has an open MR.
 - **GitHub Actions run before review.** GitHub runs a pushed branch's workflows with the repository's
   secrets. Agents can't change workflow files (the token lacks the Workflows permission and agent-kit
   refuses such branches), but existing workflows still run agent-written code on every agent push, for

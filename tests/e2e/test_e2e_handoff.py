@@ -38,7 +38,9 @@ def test_blocked_task_resumes_only_after_human_backlog_edit(make_project: Callab
     assert fields["QA round"] == "0"
     assert "## Clarifications" in fields["Action needed"]
     assert "backlog/T-0001-greeting.md" in fields["Links"]
-    assert embed["url"] == "https://gitlab.example.com/group/demo/-/tree/feat/T-0001"
+    questions = "specs/T-0001/open-questions.md"
+    assert embed["url"] == f"https://gitlab.example.com/group/demo/-/blob/feat/T-0001/{questions}"
+    assert "Which colour" in git("show", f"feat/T-0001:{questions}", cwd=project.origin)  # the link works
 
     # Act: an agent-authored commit edits the backlog file on main
     project.commit_on_main(

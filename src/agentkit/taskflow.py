@@ -34,6 +34,7 @@ from agentkit.reviewfeedback import FEEDBACK_FILE, RESPONSE_FILE, post_response
 from agentkit.runnerclient import AgentRun, RunnerError, git_identity
 from agentkit.runnerproto import ADMIN_DIR, AgentCall, StepSpec
 from agentkit.specparse import read_verdict
+from agentkit.stoppedbranch import adopt_human_commits, forget_pushed, was_pushed
 
 log = logging.getLogger(__name__)
 SELECT_PREFIX = "select-"
@@ -282,6 +283,8 @@ def ensure_branch(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
 def forget_workspace(ctx: Ctx, row: db.TaskRow) -> None:
     if row.worktree:
         ctx.git.worktree_remove(Path(row.worktree))
+    if row.branch:
+        forget_pushed(ctx, row.branch)
     ctx.client.cleanup(row.id)
 
 
@@ -598,10 +601,12 @@ def notify_runner_unavailable(ctx: Ctx, subject: str, gate: GateResult) -> None:
 
 
 def _reviewed_meanwhile(ctx: Ctx, row: db.TaskRow, task: Task | None) -> db.TaskRow | None:
-    """Before pushing to an open MR: what the human did during the rework, if it changes the next step."""
+    """Before pushing to an open MR, or to a branch that was pushed when the task stopped: what the human did
+    meanwhile, if it changes the next step."""
     if row.mr_iid is None:
-        return None
-    if ctx.forge.get_mr(row.mr_iid).state in ("merged", "closed"):
+        if not was_pushed(ctx, row.branch):
+            return None
+    elif ctx.forge.get_mr(row.mr_iid).state in ("merged", "closed"):
         # Pushing now would recreate the branch and open a second MR; the next run's sync finishes the task.
         log.info("%s was merged or closed during the rework; not pushing", ctx.forge_info.mr_ref(row.mr_iid))
         return row
@@ -735,6 +740,7 @@ def advance(ctx: Ctx, d: Decision, row: db.TaskRow, tasks: dict[str, Task], qa_o
             log.info("qa_only mode: %s waits at designing", current.id)
             return current
         current = ensure_branch(ctx, current)
+        adopt_human_commits(ctx, current)
         after = STEP_HANDLERS[current.step](ctx, d, current, task)
         if after == current:
             return after  # the step waits (e.g. the runner is unavailable): retried on the next run
@@ -762,6 +768,11 @@ def reset_for_retry(ctx: Ctx, row: db.TaskRow) -> None:
 
 def resume_row(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
     if row.blocked_from_step == "planning":
+        ctx.git.fetch()
+        if adopt_human_commits(ctx, row):  # planning again would discard them
+            return db.update_task(
+                ctx.conn, row, ctx.now(), step="designing", blocked_reason="", blocked_at="", blocked_file_sha=""
+            )
         # The po asked before the story was final: it selects the task again and writes the story with the answer.
         reset_for_retry(ctx, row)
         return replace(row, step="planning")
