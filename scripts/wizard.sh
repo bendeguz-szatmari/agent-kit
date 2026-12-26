@@ -98,12 +98,13 @@ ask_choice() {
 # --------------------------------------------------------------------------------------------------
 
 readonly STEP_ORDER=(
-  pause backup dependencies orchestrator program project deploy runner claude docker exchange sudo
+  pause backup move dependencies orchestrator program project deploy runner claude docker exchange sudo
   permissions save files validate
 )
 declare -Ar STEP_TITLE=(
   [pause]="Pause the pipeline"
   [backup]="Back up"
+  [move]="Move the workspaces"
   [dependencies]="Prerequisites"
   [orchestrator]="Orchestrator user"
   [program]="agent-kit program"
@@ -122,6 +123,7 @@ declare -Ar STEP_TITLE=(
 declare -Ar STEP_TEXT=(
   [pause]="Stops new runs and waits for a running one, so nothing changes under a working agent."
   [backup]="Copies the pipeline database and the kit's project files, so the update can be rolled back."
+  [move]="Moves the runner's home, workspaces and caches to the new directory. Its Docker stops meanwhile."
   [dependencies]="Installs only the tools that are missing, from your distribution or as pinned versions."
   [orchestrator]="The user that runs cron and holds the Git token. Its home is closed to other users."
   [program]="Installs the tool as a root-owned copy, so that agents cannot change it."
@@ -143,6 +145,7 @@ CURRENT_STEP=""
 step_applies() {
   case "$1" in
     pause | backup | files | validate) [[ "$UPDATE" -eq 1 ]] ;;
+    move) [[ "$UPDATE" -eq 1 ]] && runner_move_needed ;;
     project) [[ "$UPDATE" -eq 0 && "$PROJECT_SOURCE" != none ]] ;;
     deploy) deploy_needed ;;
     claude) [[ "$INSTALL_CLAUDE" -eq 1 ]] ;;
@@ -517,7 +520,8 @@ add_ssh_client() {
 ask_layout() {
   section "8/8 Install locations" \
     "The program goes to $VENV_DIR, settings to $CONFIG_DIR, data to $STATE_ROOT and" \
-    "$RUNNER_ROOT. These suit most servers; a changed location does not move an older install."
+    "$RUNNER_ROOT. These suit most servers. The last one grows most: workspaces, caches and temp" \
+    "files of the agents. A changed location does not move an older install."
   ask_yes_no "Change them?" 0 || return 0
   ask_value "Program" "$VENV_DIR" valid_layout_path "an absolute path without spaces"
   VENV_DIR="$ANSWER"
@@ -527,6 +531,10 @@ ask_layout() {
   CONFIG_DIR="$ANSWER"
   ask_value "Deploy state and exchange" "$STATE_ROOT" valid_layout_path "an absolute path without spaces"
   STATE_ROOT="$ANSWER"
+  if [[ -f "$CONFIG_DIR/install.conf" ]]; then
+    log "  The runner's home and workspaces stay in $RUNNER_ROOT; to move them, choose Upgrade and change runner_root."
+    return 0
+  fi
   ask_value "Runner's home and work" "$RUNNER_ROOT" valid_layout_path "an absolute path without spaces"
   RUNNER_ROOT="$ANSWER"
 }
@@ -854,6 +862,7 @@ pull_kit() {
 
 readonly REVIEW_OPTIONS=(
   orchestrator_user deploy_user deploy_home docker docker_data_dir runner_memory install_claude extra_packages
+  runner_root
 )
 readonly REVIEW_PROJECT_OPTIONS=(remote_url admin_remote_url deploy)
 declare -Ar OPTION_TEXT=(
@@ -868,6 +877,7 @@ declare -Ar OPTION_TEXT=(
   [runner_memory]="Memory limit for everything the runner starts, e.g. 8G or 75%."
   [install_claude]="Install Claude Code for the runner if it is missing (yes or no; shown as 1 or 0)."
   [extra_packages]="Distribution packages for your project's toolchain."
+  [runner_root]="The runner's home, workspaces, caches and temp files. A new directory, e.g. on a larger disk: they move there."
 )
 
 # One numbered list: the options of the install, then those of each project (as <name>/<key>).
@@ -896,7 +906,7 @@ review_options() {
       value="$(option_value "$key")"
       printf '  %2d) %-18s %s (%s)\n' "$n" "$key" "${value:-<none>}" "$source"
     done
-    log "  Locations stay as they are: $VENV_DIR, $BIN_DIR, $CONFIG_DIR, $STATE_ROOT, $RUNNER_ROOT"
+    log "  Locations stay as they are: $VENV_DIR, $BIN_DIR, $CONFIG_DIR, $STATE_ROOT"
     read_answer "  Change number [go on]: "
     [[ -n "$ANSWER" ]] || return 0
     if [[ "$ANSWER" =~ ^[0-9]{1,4}$ ]] && ((10#$ANSWER >= 1 && 10#$ANSWER <= n)); then

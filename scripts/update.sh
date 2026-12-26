@@ -330,7 +330,8 @@ create_backup() {
 }
 
 # --------------------------------------------------------------------------------------------------
-# install.sh --update: pause, back up, --system with the saved options, kit files, validate, resume
+# install.sh --update: pause, back up, move the runner root if asked, --system with the saved options,
+# kit files, validate, resume
 # --------------------------------------------------------------------------------------------------
 
 readonly UPDATE_PAUSE_NOTE="paused by install.sh --update"
@@ -423,6 +424,7 @@ print_update_plan() {
   log "    3. install.sh --system with the options above"
   log "    4. replace the kit's own files in each project (agents, skills, .agents/kit), left uncommitted"
   log "    5. agentkit-validate; resume each pipeline unless something needs your attention"
+  plan_runner_move
   if [[ "$DERIVED_OPTIONS" -eq 1 ]]; then
     warn "no $CONFIG_DIR/install.conf yet: the values marked 'derived' were read from the earlier install."
     warn "  Check them; anything missing or wrong can be given as an option (it is saved for the next update)."
@@ -687,6 +689,12 @@ run_update() {
   UPDATE_STAGE="backup"
   step backup
   for_each_project backup_current_project "$(user_home "$ORCH_USER")/agentkit-backups"
+  if runner_move_needed; then
+    UPDATE_STAGE="moving the runner root"
+    log ""
+    step move
+    move_runner_root
+  fi
   UPDATE_STAGE="system part"
   log ""
   log "== system part"

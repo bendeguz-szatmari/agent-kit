@@ -95,7 +95,7 @@ claude -p --agent <role> --model <m> --permission-mode auto --permission-prompts
 ```
 
 The run's environment is built from scratch: `HOME`/`USER`/`PATH` of the runner user, locale, Claude's
-own auth variables (local mode only) or the `env_file`, `AGENTKIT_ROLE`, `AGENTKIT_TASK`,
+own auth variables (local mode only) or the `env_file`, a `TMPDIR` of its own below the runner root, `AGENTKIT_ROLE`, `AGENTKIT_TASK`,
 `AGENTKIT_PROJECT` and `AGENTKIT_WORKTREE` (both the runner's clone), plus the agent's git author and
 committer identity. Afterwards the runner commits leftovers as the agent and returns the branch as a git
 bundle, which the orchestrator fetches. The stream is logged by the orchestrator to
@@ -122,6 +122,7 @@ request, story areas) with `git show` from its own repository.
 | `runner isolation is OFF` warning | `/etc/agentkit/runner.yaml` is missing: agents run as the orchestrator's own user. Run `install.sh --system` |
 | Agent runs fail with an auth/login error | The runner user has no Claude login: `sudo -u agentkit-runner -i claude` (or an `env_file` with `ANTHROPIC_API_KEY`, see [Install](install.md#system-part-root-once-per-server)) |
 | Task waits in `gating`, `runner_unavailable` alert, log `gate for ... could not run, will retry` | The runner could not run the gate at all, e.g. `docker unreachable at /run/user/<uid>/docker.sock`. Run `sudo scripts/runner-docker-check.sh` from the agent-kit checkout, then look at the daemon as the runner: `sudo -u agentkit-runner XDG_RUNTIME_DIR=/run/user/$(id -u agentkit-runner) systemctl --user status docker` (and `journalctl --user -u docker`). After a reboot, check that lingering is on: `loginctl show-user agentkit-runner -p Linger`. The next run retries by itself |
+| The system disk fills up with workspaces, caches or the agents' downloads | Move the runner root to a larger disk: `sudo ./install.sh --update --runner-root DIR`, see [Moving the workspaces](install.md#moving-the-workspaces-to-another-disk) |
 | Disk fills up with Docker images | The daily `agentkit-docker-prune.timer` of `agentkit-runner` removes unused images after 7 days (`systemctl --user list-timers` as the runner). To move the data to a larger disk, re-run `install.sh --system --docker-data-dir DIR` with a new, empty directory |
 | Testcontainers can't start Ryuk, or can't connect to its containers | Run `sudo scripts/runner-docker-check.sh`. If only the socket check fails, add `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/<uid>/docker.sock` to the runner's env file. `TESTCONTAINERS_RYUK_DISABLED=true` works too, but then the prune timer is the only cleanup |
 | `agentkit-deploy: deploy is not set up for project ...` | Turn it on: `sudo ./install.sh --update --project <path> --deploy --remote-url <git-url>` |

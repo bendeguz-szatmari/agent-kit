@@ -66,13 +66,14 @@ sudo ./install.sh --system [options]
 | `--extra-packages "a b c"` | extra distro packages (your project's toolchain, e.g. `"openjdk-21-jdk maven"`), installed with the same package manager. Names must match `^[A-Za-z0-9.+:_-]+$` and may not start with `-` |
 | `--no-deploy` | for this project no deploy config, deploy state dir or deploy ACLs, and `--remote-url` becomes optional. Without any project that deploys there is no deploy user and no deploy sudo rule either. For profiles without `build`/`deploy` (tasks end at the merged MR, see [Deploy is optional](configure.md#deploy-is-optional)). Switching a project to it renames its deploy config to `<name>.yaml.disabled` and deletes nothing; `--deploy` turns it back on |
 | `--no-docker` | no rootless Docker for the runner (no Docker packages, no daemon) |
+| `--runner-root DIR` | where the runner's home, the agents' workspaces, caches and temp files are (default `/var/lib/agentkit-runner`). With `--update` it moves them, see [Moving the workspaces](#moving-the-workspaces-to-another-disk) |
 | `--docker-data-dir DIR` | where the runner's Docker keeps images, containers and volumes (default: Docker's, `<runner-root>/.local/share/docker`). Use it to move them to a larger disk. Created owned by `agentkit-runner`, 0710; an existing non-empty directory of another user is refused |
 | `--runner-memory SIZE` | memory limit for everything the runner starts, containers included (systemd `MemoryMax` on its user slice): `75%` (default), `8G`, `infinity` |
 | `--yes`, `-y` | no confirmation prompt. Required when stdin is not a terminal (the script refuses otherwise) |
 | `--no-install-deps` | check only: fail with the list of what is missing, install nothing |
 | `--print-deps` | print the install plan and exit 0. No root needed, changes nothing (as non-root on apt, the distro's ansible-core version may be unknown; the install run checks again) |
 | `--docker`, `--no-install-claude` | the opposites of `--no-docker` and `--install-claude`, to override a saved value with `--update` |
-| `--prefix`, `--bin-dir`, `--etc-dir`, `--state-dir`, `--runner-root`, `--deploy-home`, `--print-layout` | where things go, see [Locations](#locations-layout-options) |
+| `--prefix`, `--bin-dir`, `--etc-dir`, `--state-dir`, `--deploy-home`, `--print-layout` | where things go, see [Locations](#locations-layout-options) |
 
 Re-running is safe: it skips steps that are already done, refreshes the venv and keeps a `token_file:` line
 you added by hand. The options are saved in `<etc-dir>/install.conf`, so an existing install is updated with
@@ -175,12 +176,13 @@ glob characters. The tables in these docs use the defaults.
 | `--bin-dir DIR` | `/usr/local/bin` | the entry point symlinks; also the paths in the sudoers rules, sudo's `secure_path`, the deployer's command and the runner transport |
 | `--etc-dir DIR` | `/etc/agentkit` | `layout.yaml`, `install.conf`, `projects/`, `deploy.d/`, `runner.yaml`, `agent.env` |
 | `--state-dir DIR` | `/var/lib/agentkit` | the exchange dir (`exchange/`) and the deploy state dirs (`<project>/`) |
-| `--runner-root DIR` | `/var/lib/agentkit-runner` | the runner user's home and work root. Its parent must be root-owned and not group/world-writable |
+| `--runner-root DIR` | `/var/lib/agentkit-runner` | the runner user's home (Claude login, tool caches), the agents' workspaces (`<project>/`) and their temp files (`.tmp/`). Its parent must be root-owned and not group/world-writable; a missing parent is created that way |
 | `--deploy-home DIR` | `useradd` default | home of a newly created deploy user |
 
-`./install.sh [options] --print-layout` prints the effective layout and exits (no root needed). Re-running
-with other values moves nothing: the script warns about the old locations (read from the previous
-`layout.yaml`) and leaves them for you to remove. Use the same options on every re-run.
+`./install.sh [options] --print-layout` prints the effective layout and exits (no root needed). Only
+`--runner-root` can be moved (next section). For the others, re-running with other values moves nothing: the
+script warns about the old locations (read from the previous `layout.yaml`) and leaves them for you to
+remove. Use the same options on every re-run.
 
 How the installed tools find the layout (`agentkit.syslayout`): `install.sh --system` writes the effective
 layout as generated code (`agentkit/_layout.py`) into the root-owned venv, and the installed tools read it
@@ -189,6 +191,35 @@ from there only, never from environment variables, the cwd or a user-writable fi
 `/etc/agentkit/layout.yaml`, and only if it is root-owned and not group/world-writable; otherwise the
 defaults apply. Only in development (not under sudo, not root, not a root-owned package) may
 `AGENTKIT_LAYOUT_FILE` point at another layout file (tests use this).
+
+### Moving the workspaces to another disk
+
+The runner root grows with every project: clones, build output, dependency caches and whatever the agents
+download. To move it off the system disk:
+
+```bash
+sudo ./install.sh --update --runner-root /mnt/data/agentkit/runner --dry-run   # checks and shows sizes
+sudo ./install.sh --update --runner-root /mnt/data/agentkit/runner
+```
+
+The interactive upgrade does the same when you change `runner_root` in its list of options.
+
+- **Choose** a directory that doesn't exist yet or is empty, not a mount point itself. Its parent must belong
+  to root. If the disk's top directory doesn't, name a new directory in between, as in the example: `agentkit/`
+  is created root-owned. The file system must support Unix permissions and ACLs and not be mounted `noexec`.
+- **What happens:** the pipelines are paused and backed up as in every update. The runner's Docker and other
+  services stop, everything is copied (or renamed on the same file system), the runner's home and
+  `runner.yaml` are changed, the old copy is deleted, and Docker starts again. The Claude login and the caches move along.
+- **The old path becomes a link** to the new one, because files in the runner's home hold absolute paths. Keep it.
+- **It stops before changing anything** if there is not enough space, or if the runner still has processes
+  after its services stopped (such as an open `sudo -u agentkit-runner -i claude`). If the move is
+  interrupted, run the same command again: it goes on where it stopped.
+- **Docker images** move along only if they are in the runner's home, which is the default. With
+  `--docker-data-dir` they stay where they are.
+
+**Temp files:** every agent, gate and build run gets its own `TMPDIR` in `<runner-root>/.tmp/`, removed when the
+run ends (leftovers of killed runs after 2 days). A `TMPDIR=` line in the runner's env file replaces it. Java
+ignores `TMPDIR`; if your builds fill `/tmp`, add `JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=<dir>` to the env file.
 
 ## Credentials (after the system part)
 
@@ -378,7 +409,8 @@ sudo /opt/src/agent-kit/install.sh --update                # --dry-run first to 
 
 - fetches the kit, lists the new commits and offers a fast-forward pull (as the owner of the checkout), then
   continues with the new installer;
-- lists the saved options, the install's and each project's, and lets you change them, except the locations;
+- lists the saved options, the install's and each project's, and lets you change them; of the locations, only
+  the runner root ([it is moved](#moving-the-workspaces-to-another-disk));
 - offers to commit the changed project files and push them to the default branch, and resumes the pipeline if
   validation passed and it was not paused before. It offers this only if the project was clean, on its default
   branch and level with the remote before the update, and the orchestrator user can reach the remote without a
@@ -392,6 +424,7 @@ the commits since the last install, and asks for confirmation (`--yes` skips it)
 |---|---|
 | pause | in every project, `.agents/state/paused` is created (by the orchestrator user), and the update waits for a running orchestrator, build or deploy to finish: up to 30 minutes, `--wait 2h` for longer. It holds the pipeline's locks until it ends |
 | backup | `~<orchestrator>/agentkit-backups/<project>-<UTC time>/` (orchestrator-owned, 0700): `state/` (the database copied with SQLite's backup API), `project-files.tar.gz` (`.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.agents/kit`), in [admin repo mode](#admin-repo-mode) with a local hub `admin-hub.bundle` (all of it), the old `install.conf` and the project's `project.conf`, and `kit.txt` with the old and new kit commits. Old backups are not removed: delete them yourself |
+| move | only with a new `--runner-root`: [the workspaces move](#moving-the-workspaces-to-another-disk) |
 | system part | `install.sh --system` with the saved options (see below) |
 | project files | `install.sh --update-files <project>` as the orchestrator user: the kit's own files (agents, skills, `.agents/kit/`) are replaced, missing files are added, `settings.json` is merged keeping your values. Your profile, domain, product, backlog and design notes are never touched. Files the kit no longer ships are reported, not deleted. Nothing is committed |
 | validate | `agentkit-validate`; if the profile template changed, a hint to compare your profile with it |

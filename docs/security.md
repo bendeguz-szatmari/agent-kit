@@ -108,7 +108,7 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
 | `/etc/sudoers.d/agentkit` | `root:root 0440` | — |
 | `<project>` | orchestrator user, `o-rwx`, plus ACL `u:deploy:rX` | the runner user cannot enter it; the deploy user reads `.agents/artifacts/` (copied, then verified) and `pipeline.db` |
 | `/var/lib/agentkit/exchange/<project>/` | orchestrator user 0755, bundles 0644 | the only thing the runner reads from the orchestrator |
-| `/var/lib/agentkit-runner/` | `agentkit-runner 0750`, ACL `u:orchestrator:--x` | runner home: Claude login, clones (`<project>/work/`, 0700), outbox (`<project>/outbox/`, 0755) |
+| `/var/lib/agentkit-runner/` | `agentkit-runner 0750`, ACL `u:orchestrator:--x` | runner home: Claude login, clones (`<project>/work/`, 0700), outbox (`<project>/outbox/`, 0755), temp dirs of the runs (`.tmp/`, 0700) |
 | `/home/deploy` | `deploy 0700` | SSH key, vault password |
 | `/var/lib/agentkit/<project>/` | `deploy 0755`, records 0644 | the deploy state dir: deploy records (read by the orchestrator), `logs/` (`0700`, files `0600`: full Ansible output, deploy user only), `mirror.git`, staged artifact copies with pinned checksums. Written only by the deploy user |
 

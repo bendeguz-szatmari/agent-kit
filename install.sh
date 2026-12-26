@@ -25,6 +25,7 @@
 #       Update an existing install from this checkout with the options saved in <etc-dir>/install.conf
 #       (options given here replace them): pause the pipeline, back up its state and the kit's project
 #       files, run the system part, replace the kit's project files (uncommitted), validate, resume.
+#       With a new --runner-root it also moves the runner's home and workspaces there (scripts/runner-move.sh).
 #
 #   ./install.sh [layout options] --print-layout
 #       Print the effective layout and exit (no root needed, changes nothing).
@@ -70,6 +71,8 @@ source "$KIT_DIR/scripts/deps.sh"
 source "$KIT_DIR/scripts/runner-docker.sh"
 # shellcheck source=scripts/update.sh
 source "$KIT_DIR/scripts/update.sh"
+# shellcheck source=scripts/runner-move.sh
+source "$KIT_DIR/scripts/runner-move.sh"
 # shellcheck source=scripts/projects.sh
 source "$KIT_DIR/scripts/projects.sh"
 # shellcheck source=scripts/wizard.sh
@@ -188,7 +191,8 @@ Layout options (absolute paths without spaces or glob characters):
   --bin-dir DIR        entry point symlinks, sudoers paths (default /usr/local/bin)
   --etc-dir DIR        install.conf, projects/, deploy.d/, runner.yaml, layout.yaml, agent.env (default /etc/agentkit)
   --state-dir DIR      deploy state dirs and the exchange  (default /var/lib/agentkit)
-  --runner-root DIR    runner user's home and work root    (default /var/lib/agentkit-runner)
+  --runner-root DIR    runner user's home, workspaces and temp files (default /var/lib/agentkit-runner);
+                       with --update, a new DIR moves them there, e.g. to a larger disk
   --print-layout       print the effective layout and exit
 EOF
 }
@@ -605,10 +609,14 @@ check_runner_root_parent() {
   parent="$(dirname "$RUNNER_ROOT")"
   [[ -d "$parent" ]] || install -d -o root -g root -m 0755 "$parent"
   [[ ! -L "$parent" ]] || die "$parent (parent of the runner root) must not be a symlink"
+  [[ ! -L "$RUNNER_ROOT" ]] || runner_move_needed \
+    || die "the runner root $RUNNER_ROOT is a symlink to $(readlink "$RUNNER_ROOT");" \
+      "after an interrupted move, re-run install.sh --update --runner-root $(readlink "$RUNNER_ROOT")"
   owner="$(stat -c '%u' "$parent")"
   mode="$(stat -c '%a' "$parent")"
   [[ "$owner" == "0" && $((8#$mode & 8#022)) -eq 0 ]] \
-    || die "$parent (parent of the runner root) must be owned by root and not group/world-writable"
+    || die "$parent (parent of the runner root) must be owned by root and not group/world-writable;" \
+      "a new directory in between is created that way, e.g. --runner-root $parent/agentkit/runner"
 }
 
 ensure_runner_user() {
@@ -778,6 +786,12 @@ system_install() {
   # --update has every project in the arrays already; --system adds or updates the one it is given.
   if [[ "$UPDATE" -eq 0 ]]; then
     load_projects
+    if runner_move_needed && [[ -f "$CONFIG_DIR/install.conf" ]]; then
+      # Only --update pauses the pipelines, which a move needs.
+      ((${#PROJECT_PATHS[@]} == 0)) || die "the runner root is $(installed_runner_root);" \
+        "to move it, run install.sh --update --runner-root $RUNNER_ROOT"
+      move_runner_root
+    fi
     # The interactive install clones the project later (fetch_project).
     [[ -z "$PROJECT" || ( "$INTERACTIVE" -eq 1 && ! -d "$PROJECT" ) ]] || resolve_project
     check_project_options

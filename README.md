@@ -60,7 +60,8 @@ Each step depends on the one before; the details are in the linked docs.
    Read the output: it verifies both sudo rules with `sudo -l -U` and warns about anything it could not fix.
    Both ways give the runner its own rootless Docker for tests that start containers (`--no-docker` skips
    it, `--docker-data-dir` moves the images to a larger disk; see
-   [Rootless Docker](docs/install.md#rootless-docker-for-the-runner)).
+   [Rootless Docker](docs/install.md#rootless-docker-for-the-runner)). `--runner-root` puts the agents'
+   workspaces and temp files on another disk, also [later](docs/install.md#moving-the-workspaces-to-another-disk).
 4. **Log the runner in to Claude (interactive, once).**
    ```bash
    sudo -u agentkit-runner -i claude                                # subscription login, or configure

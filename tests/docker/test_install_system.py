@@ -85,7 +85,18 @@ def ok(container: str, script: str, timeout: int = 120) -> str:
 def container(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[str]:
     name = f"agentkit-install-{request.param}-{uuid.uuid4().hex[:8]}"
     subprocess.run(
-        ["docker", "run", "-d", "--name", name, IMAGES[request.param], "sleep", "infinity"],
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--tmpfs",
+            "/mnt/big:exec",
+            IMAGES[request.param],
+            "sleep",
+            "infinity",
+        ],
         capture_output=True,
         check=True,
         timeout=600,
@@ -157,6 +168,7 @@ def test_system_install_installs_prerequisites_and_is_idempotent(container: str)
     check_admin_repo(container)
     check_several_projects(container)
     check_migration(container)
+    check_runner_move(container)
 
     ok(container, ADMIN_USER)
     as_admin = INSTALL.replace("--system", "--system --orchestrator-user admin1")
@@ -324,6 +336,60 @@ def check_migration(container: str) -> None:
     assert "project=" not in ok(container, "cat /etc/agentkit/install.conf")
     ok(container, "test -f /etc/agentkit/deploy.yaml.migrated && test ! -e /etc/agentkit/deploy.yaml")
     assert "agentkit-deploy check *" in ok(container, "cat /etc/sudoers.d/agentkit")
+
+
+RUNNER_FILES = r"""
+set -e
+cd /var/lib/agentkit-runner
+runuser -u agentkit-runner -- mkdir -p .local/bin proj/work/T-1
+runuser -u agentkit-runner -- sh -c 'echo login >.credentials && chmod 600 .credentials'
+runuser -u agentkit-runner -- ln -s /var/lib/agentkit-runner/.credentials .local/bin/tool
+"""
+
+
+def check_runner_move(container: str) -> None:
+    """--update --runner-root moves the runner's home to another file system and back."""
+    old, new = "/var/lib/agentkit-runner", "/mnt/big/agentkit/runner"
+    ok(container, RUNNER_FILES)
+    move = f"--yes --runner-root {new}"
+
+    refused = sh(container, INSTALL.replace("--system", f"--system --runner-root {new}"))
+    assert refused.returncode != 0 and "install.sh --update --runner-root" in refused.stderr, refused.stderr
+    dry = ok(container, UPDATE.format(f"--dry-run --runner-root {new}"))
+    assert f"move:     runner root {old} (" in dry, dry
+    ok(container, f"test ! -e /mnt/big/agentkit && test ! -L {old}")
+
+    subprocess.run(
+        ["docker", "exec", "-d", container, "runuser", "-u", "agentkit-runner", "--", "sleep", "3000"], check=True
+    )
+    busy = sh(container, UPDATE.format(move), timeout=INSTALL_TIMEOUT)
+    assert busy.returncode != 0 and "still runs processes" in busy.stderr, busy.stderr
+    ok(container, f"test -d {old} && test ! -L {old}")
+    # no pkill or pidof in some images
+    ok(container, "kill $(find /proc -maxdepth 1 -name '[0-9]*' -user agentkit-runner -printf '%f ')")
+
+    moved = ok(container, UPDATE.format(move), timeout=INSTALL_TIMEOUT)
+    assert f"runner root: now {new}" in moved, moved
+    check_runner_root(container, new)
+    assert ok(container, f"readlink {old}").strip() == new
+    ok(container, f"test ! -e {old}.agentkit-old && test ! -e {new}.agentkit-move")
+    again = ok(container, UPDATE.format("--yes"), timeout=INSTALL_TIMEOUT)
+    assert "move:" not in again
+
+    ok(container, UPDATE.format(f"--yes --runner-root {old}"), timeout=INSTALL_TIMEOUT)
+    check_runner_root(container, old)
+    assert ok(container, f"readlink {new}").strip() == old
+
+
+def check_runner_root(container: str, root: str) -> None:
+    ok(container, f"test -d {root} && test ! -L {root}")
+    assert ok(container, "getent passwd agentkit-runner").split(":")[5] == root
+    for file in ("runner.yaml", "layout.yaml"):
+        assert f"runner_root: {root}" in ok(container, f"cat /etc/agentkit/{file}").splitlines()
+    assert ok(container, f"stat -c '%U %a' {root}/.credentials").strip() == "agentkit-runner 600"
+    assert ok(container, f"runuser -u agentkit-runner -- cat {root}/.local/bin/tool").strip() == "login"
+    ok(container, f"runuser -u orchestrator -- test -x {root}")
+    assert sh(container, f"runuser -u orchestrator -- ls {root}").returncode != 0
 
 
 # A project origin the orchestrator may read and push to, and the kit as a checkout with a remote.
