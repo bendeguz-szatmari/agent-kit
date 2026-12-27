@@ -153,8 +153,10 @@ notifications:
     blocked: normal
     gate_failed_after_qa_pass: normal
     runner_unavailable: high             # the gate could not run (e.g. the runner's Docker is down)
+    disk_low: normal                     # a disk the pipeline writes to is nearly full
     mr_ready_for_review: low             # log channel, grey embed
     wip_limit_reached: low
+  disk_warn_percent: 90        # disk_low is sent when a disk is this full
   daily_summary:
     enabled: true
     time: "08:00"              # local time; README shows the matching crontab line

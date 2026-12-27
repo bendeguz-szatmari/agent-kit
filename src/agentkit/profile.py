@@ -329,6 +329,7 @@ DEFAULT_EVENTS: dict[str, Severity] = {
     "blocked": Severity.NORMAL,
     "gate_failed_after_qa_pass": Severity.NORMAL,
     "runner_unavailable": Severity.HIGH,
+    "disk_low": Severity.NORMAL,
     "mr_ready_for_review": Severity.LOW,
     "wip_limit_reached": Severity.LOW,
 }
@@ -339,6 +340,7 @@ class NotificationsSection(Frozen):
     discord: DiscordSection = DiscordSection()
     slack: SlackSection = SlackSection()
     events: dict[str, Severity] = Field(default_factory=lambda: dict(DEFAULT_EVENTS))
+    disk_warn_percent: int = Field(default=90, ge=1, le=100)
     daily_summary: DailySummary = DailySummary()
 
     @model_validator(mode="after")
