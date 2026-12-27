@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from harness import HUMAN_EMAIL, HUMAN_NAME, Project, create_admin_project, create_project
 
-from agentkit import cli
+from agentkit import cli, diskcheck
 
 ISOLATED_VARS = (
     "AGENTKIT_PROJECT",
@@ -46,6 +46,8 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "dummy-target"
     target.mkdir()
     monkeypatch.setenv("AGENTKIT_DUMMY_TARGET_DIR", str(target))
+    # The machine running the tests may have a full disk: no disk_low alert unless a test asks for one.
+    monkeypatch.setattr(diskcheck, "disk_usages", lambda paths: [])
 
 
 @pytest.fixture

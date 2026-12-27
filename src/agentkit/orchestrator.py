@@ -1,6 +1,6 @@
 """`agentkit-orchestrate`: the cron entry point. One run = maintenance first, then at most N new tasks.
 
-Order: fetch → validate → pm → sync review MRs → resume blocked → collect review feedback → rebase →
+Order: disk check → fetch → validate → pm → sync review MRs → resume blocked → collect review feedback → rebase →
 releases → continue tasks → start new tasks (normal mode and below the WIP limit).
 """
 
@@ -16,6 +16,7 @@ from agentkit.adminstore import AdminRepoStore, AdminStore, AdminStoreError, InR
 from agentkit.backlog import BacklogError, Status, Task, select_candidates
 from agentkit.clock import Clock, SystemClock, iso
 from agentkit.context import Ctx
+from agentkit.diskcheck import warn_low_disk
 from agentkit.forge import ForgeApi, ForgeError, dry_run_forge, forge_info, http_forge
 from agentkit.gitops import Git, askpass_env
 from agentkit.handoff import should_resume
@@ -229,6 +230,7 @@ def run_once(ctx: Ctx) -> int:
     if paths.paused.exists():
         log.info("paused (%s exists)", paths.paused)
         return EXIT_OK
+    warn_low_disk(ctx)  # first: a full disk makes the steps below fail
     ctx.git.fetch()
     if ctx.admin.git is not ctx.git:
         ctx.admin.git.fetch()
