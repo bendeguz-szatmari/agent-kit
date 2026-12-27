@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Protocol
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK
-from agentkit.agents import AgentRequest, AgentRunner, agents_definition, build_command
+from agentkit.agents import LIMITED, AgentRequest, AgentRunner, agents_definition, build_command
 from agentkit.artifactstore import ArtifactError, copy_file_nofollow
 from agentkit.runnerconfig import RunnerConfigError, child_env, load_runner_config, read_env_file
 from agentkit.runnerproto import (
@@ -62,6 +62,7 @@ from agentkit.syslayout import load_layout
 log = logging.getLogger(__name__)
 Emit = Callable[[str], None]
 DOCKER_PING_TIMEOUT_S = 10.0
+MAX_COMMAND_TIMEOUT_S = 1800.0
 
 
 class AgentBackend(Protocol):
@@ -121,7 +122,12 @@ class ResultBackend:
         lines = [result.text] if result.text else []
         if result.selected:
             lines.append(f"SELECTED: {result.selected}")
-        lines.append(f"STATUS: {result.status} - {result.reason}")
+        if result.status == LIMITED:
+            until = result.rate_limited_until
+            info = {"status": "rejected", "resetsAt": int(until.timestamp()) if until else None}
+            emit(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}))
+        else:
+            lines.append(f"STATUS: {result.status} - {result.reason}")
         emit(_result_event("\n".join(lines), cost=result.cost_usd))
         return False
 
@@ -148,6 +154,17 @@ class Runtime:
 # --- operations ------------------------------------------------------------------------------------------
 
 
+def foreground_env(timeout_s: float) -> dict[str, str]:
+    """Commands run in the foreground for up to 30 minutes. By default Claude Code moves a command to the
+    background after 2 (at most 10) minutes, and the agent then polls its output with its whole context."""
+    limit = str(int(min(MAX_COMMAND_TIMEOUT_S, timeout_s) * 1000))
+    return {
+        "BASH_DEFAULT_TIMEOUT_MS": limit,
+        "BASH_MAX_TIMEOUT_MS": limit,
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    }
+
+
 def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
     ws = rt.workspace(call.project)
     if call.bundle is not None:
@@ -156,7 +173,8 @@ def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
         clone = ws.existing_clone(call.workspace)
     remove_paths(clone, call.remove_paths)
     env = {
-        **rt.env,
+        **foreground_env(call.timeout_s),
+        **rt.env,  # the runner's env_file may override the limits
         **call.identity.env(),
         "AGENTKIT_ROLE": call.role,
         "AGENTKIT_TASK": call.task,

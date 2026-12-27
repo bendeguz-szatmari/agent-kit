@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
 from agentkit.clock import parse_iso
+from agentkit.context import Ctx
 from agentkit.profile import ROLES, BudgetSection, ModelsSection
+from agentkit.ratelimit import from_epoch
 
 STALE_AFTER = timedelta(minutes=30)
 DOWNGRADED_DEVELOPER_MODEL = "sonnet"
@@ -26,6 +28,21 @@ class Usage:
     five_hour_pct: float | None
     weekly_pct: float | None
     recorded_at: datetime
+    five_hour_resets_at: datetime | None = None
+    weekly_resets_at: datetime | None = None
+
+    def current(self, now: datetime) -> Usage:
+        """Without the percentages of windows that were reset since. Usage only grows until the reset, so an
+        older value is a lower bound; one without a reset time counts for `STALE_AFTER`."""
+
+        def valid(resets_at: datetime | None) -> bool:
+            return now < (resets_at or self.recorded_at + STALE_AFTER)
+
+        return replace(
+            self,
+            five_hour_pct=self.five_hour_pct if valid(self.five_hour_resets_at) else None,
+            weekly_pct=self.weekly_pct if valid(self.weekly_resets_at) else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -42,13 +59,15 @@ class Decision:
 
 
 def read_usage(path: Path) -> Usage | None:
-    """Read `.agents/state/usage.json` written by `agentkit-statusline`; None if missing or unreadable."""
+    """Read `.agents/state/usage.json` written by the runs or `agentkit-statusline`; None if missing or unreadable."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return Usage(
             five_hour_pct=_pct(data.get("five_hour_pct")),
             weekly_pct=_pct(data.get("weekly_pct")),
             recorded_at=parse_iso(str(data["recorded_at"])),
+            five_hour_resets_at=from_epoch(data.get("five_hour_resets_at")),
+            weekly_resets_at=from_epoch(data.get("weekly_resets_at")),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -76,9 +95,13 @@ def decide(
     if pause_until is not None and pause_until > now:
         return Decision(Mode.STOP, f"rate-limited until {pause_until.isoformat()}", base_models)
 
-    if usage is None or now - usage.recorded_at > STALE_AFTER:
-        if budget.usage_source == "none":
-            return Decision(Mode.NORMAL, "usage tracking disabled (usage_source: none)", base_models)
+    if budget.usage_source == "none":
+        return Decision(Mode.NORMAL, "usage tracking disabled (usage_source: none)", base_models)
+    if budget.usage_source == "runs":
+        if usage is None:
+            return Decision(Mode.NORMAL, "no usage data from a run yet", base_models)
+        usage = usage.current(now)
+    elif usage is None or now - usage.recorded_at > STALE_AFTER:
         age = "missing" if usage is None else f"stale ({usage.recorded_at.isoformat()})"
         return Decision(Mode.QA_ONLY, f"usage data {age}: cautious mode", base_models)
 
@@ -98,3 +121,13 @@ def decide(
     if weekly >= budget.weekly_qa_only_at:
         return Decision(Mode.QA_ONLY, "; ".join([f"weekly usage {weekly:.0f}% >= qa_only", *notes]), tuned)
     return Decision(Mode.NORMAL, "; ".join(notes) or "within budget", tuned)
+
+
+def pm_decision(ctx: Ctx) -> Decision:
+    return decide(
+        ctx.profile.budget,
+        ctx.profile.models,
+        read_usage(ctx.paths.usage),
+        read_pause_until(ctx.paths.pause_until),
+        ctx.clock.now(),
+    )

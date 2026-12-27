@@ -74,6 +74,10 @@ deploying_staging -> on_staging -> awaiting_production -> deploying_production -
 `build_failed` / `deploy_failed`. Each of those two stops automation for that release until
 `agentctl resume release <version>`.
 
+**Usage limit.** When the Claude subscription's limit is used up, the task keeps its step and continues by itself
+after the reset ([Rate limits](integrations.md#rate-limits-and-the-pm-data-source)). This is not a handoff: you
+get no message and have nothing to do.
+
 **Human handoff.** A task in `needs_human` or `blocked`, a failed build or deploy, or a pending
 production approval triggers a Discord or Slack message with the exact action needed and links. When an MR
 exists, the same text is posted as an MR comment that @mentions you. To unblock a task, answer under

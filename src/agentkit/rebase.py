@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace
 
 from agentkit import db
+from agentkit.agents import LIMITED
 from agentkit.backlog import Task
 from agentkit.context import Ctx
 from agentkit.forge import ForgeError
@@ -120,11 +121,17 @@ def _resolve_with_agents(
     )
     spec = replace(task_role(row, "developer", f"fix({row.id}): resolve rebase", extra), sync=not continue_rebase)
     run = run_role(ctx, decision, spec)
+    limited = run.result.status == LIMITED
     ok = run.result.status == "DONE" and not run.rebase_in_progress
     ok = ok and ctx.git.is_ancestor(ctx.default_ref, f"refs/heads/{row.branch}")
     if ok:
         qa = run_role(ctx, decision, qa_role(row, f"test({row.id}): QA after rebase")).result
+        limited = qa.status == LIMITED
         ok = qa.status == "DONE" and read_verdict(branch_file(ctx, row, "qa-report.md")) == "PASS"
+    if limited:
+        _restore(ctx, row, remote_sha)
+        log.info("rebase of %s waits for the usage limit to reset", row.id)
+        return
     gate_summary = ""
     if ok:
         gate = ctx.gate().run(branch_head(ctx, row.branch), subject=row.id, ref=row.branch, report=False)

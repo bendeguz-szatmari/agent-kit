@@ -376,3 +376,69 @@ def test_admin_mode_reads_the_profile_from_the_admin_dir(project: Path) -> None:
     assert "ruff" in ctx.command_heads
     with pytest.raises(ValueError, match="invalid admin dir"):
         guard.load_context("developer", worktree, worktree, "../elsewhere")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'grep -nE "foo|bar" src/A.java',
+        "grep -E 'a|b$' src/A.java | head -5",
+        'grep -n "a;b" src/A.java',
+        "sed -n '1,5p;9p' src/A.java",
+        'git commit -m "feat: a & b"',
+        r"grep -n foo\|bar src/A.java",
+        r"find src -name '*.java' -exec grep -l foo {} \;",
+        "./gradlew test > build.log 2>&1 & sleep 5",
+        'echo "it\'s; fine" && ls',
+    ],
+)
+def test_operators_inside_quotes_do_not_split_the_command(project: Path, command: str) -> None:
+    assert bash(ctx_for(project, "developer", command_heads=frozenset({"./gradlew"})), command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls # '\ngit push # '",
+        'ls # "\ngit push # "',
+        'echo "$(ls; git push)"',
+        'echo "`ls; git push`"',
+        "echo $'\\'' ; git push ; echo '",
+        "git \\\npush",
+        '"git" \\\npush',
+        "cat <<EOF\n'\nEOF\ngit push\n'",
+        "cat <(ls; git push)",
+        "echo ${x#'} ; git push ; echo '}",
+        "echo 'a|b' ; git push",
+        "echo 'a|b' | sudo tee x",
+        'echo "a\\"; git push; echo "b"',
+        "echo \\' ; git push ; echo \\'",
+        "echo 'a;b' > /tmp/outside",
+        "echo 'a;b' >> .git/config",
+        "grep 'a|b' .git/config",
+        "g'i't push",
+        "git push$x origin",
+        "git pus? origin",
+        "git pu{sh,}",
+        r"find . -exec git push \;",
+        "find . -exec git push ';'",
+        "find . -execdir rm -rf {} +",
+        r"find . -name x -ok sqlite3 {} \;",
+        "echo 'unterminated ; git push",
+    ],
+)
+@pytest.mark.parametrize("role", ["developer", "qa", "infra", "release_manager"])
+def test_quoting_opens_no_way_around_the_rules(project: Path, role: str, command: str) -> None:
+    assert not bash(ctx_for(project, role), command)
+
+
+def test_the_deployer_keeps_the_strict_splitting(project: Path) -> None:
+    assert not bash(ctx_for(project, "deployer"), DEPLOY_OK + " 'a;b'")
+
+
+def test_unreadable_quoting_says_what_to_do(project: Path) -> None:
+    verdict = evaluate(ctx_for(project, "developer"), "Bash", {"command": "echo 'open"})
+
+    assert not verdict.allowed
+    assert "quoting" in verdict.reason
+    assert "__unparseable__" not in verdict.reason

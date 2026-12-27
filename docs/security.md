@@ -137,7 +137,9 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
      `.agents/reports/` (returned to the orchestrator as data).
    - **Bash:** each role has its own command allowlist (profile commands, git without
      push/tag/config/remote/worktree and without global options such as `-C`/`-c`/`--git-dir` (only
-     `--no-pager`), and basic tools). Output redirections are checked like writes. Paths inside `.git`
+     `--no-pager`), and basic tools). Operators inside quotes don't split a command (`grep -E "a|b"`), but
+     one with substitution, a heredoc or a comment is split everywhere, which blocks more. Commands behind
+     `find -exec` follow the same rules. Output redirections are checked like writes. Paths inside `.git`
      and under `/proc` are blocked for every tool. The deployer may run only the exact sudo form above.
      Command substitution is blocked for infra, deployer and release-manager.
    - **Fails closed:** any error in the hook blocks the call.

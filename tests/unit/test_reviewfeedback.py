@@ -92,7 +92,7 @@ def test_an_existing_database_gets_the_feedback_table(tmp_path: Path) -> None:
         db.migrate(conn)
     row = db.save_task(conn, db.TaskRow("T-0001", "review", NOW, NOW, qa_round=2, mr_iid=7))
 
-    assert db.migrate(conn) == 2
+    assert db.migrate(conn) == len(db.MIGRATIONS)
 
     db.start_review_round(conn, row.id, ["note:1", "note:2"], "developing", NOW)
     task = db.get_task(conn, row.id)

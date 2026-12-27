@@ -27,6 +27,9 @@ READ_TOOLS = {"Read"}
 DESIGN_DIR = "design"  # agentkit.backlog.DESIGN_DIR; kept literal so the hook imports little
 DEPLOY_SUBCOMMANDS = {"check", "run", "smoke", "rollback"}
 SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n")
+UNPARSEABLE = "__unparseable__"
+FIND_EXEC_OPTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+GIT_SUBCOMMAND_RE = re.compile(r"^[a-z][a-z-]*$")
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._@:/=+-]+$")
 BASIC_COMMANDS = frozenset(
     [
@@ -65,6 +68,7 @@ BASIC_COMMANDS = frozenset(
         "realpath",
         "date",
         "tree",
+        "sleep",
     ]
 )
 FORBIDDEN_EXECUTABLES = frozenset(
@@ -236,15 +240,46 @@ def check_read(ctx: Context, raw: str) -> Verdict:
 # --- bash ------------------------------------------------------------------------------------------
 
 
-def split_segments(command: str) -> list[list[str]]:
+def _split_unquoted(command: str) -> list[str] | None:
+    """The command split at `;`, `|`, `&` and newlines outside quotes. None when the text has a construct that
+    can hide where a quote ends or a command starts (substitution, heredoc, comment, `$'..'`, line
+    continuation, open quote): the caller then splits everywhere, which only ever blocks more."""
+    chunks: list[str] = []
+    start = index = 0
+    quote = ""
+    while index < len(command):
+        char, pair = command[index], command[index : index + 2]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif pair == "\\\n" or char == "`" or pair in ("$(", "${"):
+            return None
+        elif char == "\\":
+            index += 1  # the next character is literal
+        elif quote:
+            quote = "" if char == '"' else quote
+        elif char == "#" or pair in ("<<", "<(", ">(", "$'", '$"'):
+            return None
+        elif char in "'\"":
+            quote = char
+        elif char in ";|&\n":
+            chunks.append(command[start:index])
+            start = index + 1
+        index += 1
+    return None if quote else [*chunks, command[start:]]
+
+
+def split_segments(command: str, strict: bool = False) -> list[list[str]]:
+    """The commands of a command line as argument lists. `strict` splits at operators inside quotes too."""
+    text = FD_DUP_RE.sub(" ", command)
+    chunks = None if strict else _split_unquoted(text)
     segments: list[list[str]] = []
-    for chunk in SEGMENT_SPLIT.split(FD_DUP_RE.sub(" ", command)):
+    for chunk in SEGMENT_SPLIT.split(text) if chunks is None else chunks:
         if not chunk.strip():
             continue
         try:
             tokens = shlex.split(chunk, posix=True)
         except ValueError:
-            return [["__unparseable__"]]
+            return [[UNPARSEABLE]]
         segments.append(_strip_env_assignments(tokens))
     return segments
 
@@ -294,7 +329,7 @@ def check_bash(ctx: Context, command: str) -> Verdict:
         return deny("command substitution is not allowed for this role")
     if re.search(r"\b(curl|wget)\b[^|]*\|\s*(ba|z|da)?sh\b", command):
         return deny("piping downloads into a shell is forbidden")
-    segments = split_segments(command)
+    segments = split_segments(command, strict=ctx.role == "deployer")
     if not segments:
         return deny("empty command")
     for tokens in segments:
@@ -317,6 +352,11 @@ def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912
     if not tokens:
         return OK
     head = tokens[0]
+    if head == UNPARSEABLE:
+        return deny(
+            "the quoting could not be read. Use plain quotes without substitution, heredocs or comments, or the "
+            "file tools (Read, Grep, Write) instead"
+        )
     name = PurePosixPath(head).name
     for token in tokens:
         if token.startswith("-") or not ("/" in token or "." in token):
@@ -330,6 +370,10 @@ def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912
         return deny("sudo is not allowed for this role")
     if name == "rm" and is_recursive_force(tokens[1:]):
         return deny("rm -rf is forbidden")
+    if name == "find":
+        verdict = _check_find_exec(ctx, tokens)
+        if not verdict.allowed:
+            return verdict
     if name in FORBIDDEN_EXECUTABLES:
         return deny(f"{name} is not allowed for agents")
     if name.startswith("agentkit-"):
@@ -357,6 +401,16 @@ GIT_FORBIDDEN = frozenset(
 )
 
 
+def _check_find_exec(ctx: Context, tokens: list[str]) -> Verdict:
+    """Commands started by find's -exec and similar options follow the same rules as any other command."""
+    for index, token in enumerate(tokens):
+        if token in FIND_EXEC_OPTIONS:
+            verdict = _check_segment(ctx, tokens[index + 1 :])
+            if not verdict.allowed:
+                return verdict
+    return OK
+
+
 def git_subcommand(tokens: list[str]) -> tuple[str, str]:
     """(subcommand, first disallowed global option or '')."""
     for token in tokens[1:]:
@@ -371,6 +425,8 @@ def _check_git(tokens: list[str]) -> Verdict:
     sub, bad_option = git_subcommand(tokens)
     if bad_option:
         return deny(f"git global option {bad_option} is not allowed (only --no-pager)")
+    if sub and not GIT_SUBCOMMAND_RE.match(sub):  # e.g. `push$x`, `pus?` or `push)`: the shell runs `push`
+        return deny(f"`git {sub}`: write the git subcommand as a plain word")
     if sub in GIT_FORBIDDEN:
         return deny(f"git {sub} is reserved for the orchestrator or the human")
     if sub == "branch" and any(t in ("-D", "-d", "-m", "-M", "--delete", "--move") for t in tokens):

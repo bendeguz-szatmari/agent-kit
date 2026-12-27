@@ -7,7 +7,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agentkit.agents import (
+    LIMITED,
     AgentRequest,
     StreamSummary,
     build_command,
@@ -74,10 +77,125 @@ def test_summarize_stream_ignores_non_rate_limit_retries() -> None:
 
 
 def test_interpret_sets_rate_limited_until() -> None:
-    result = interpret(summary("STATUS: DONE", retry_delay_ms=90_000), 3.0, NOW)
+    result = interpret(summary("half way", retry_delay_ms=90_000), 3.0, NOW)
 
     assert result.rate_limited_until == NOW + timedelta(seconds=90)
+    assert result.status == "FAIL"
+
+
+def test_a_run_that_finished_despite_throttling_sets_no_pause() -> None:
+    result = interpret(summary("STATUS: DONE", retry_delay_ms=90_000), 3.0, NOW)
+
+    assert result.rate_limited_until is None
     assert result.status == "DONE"
+
+
+def limit_event(status: str = "rejected", resets_at: object = None, **extra: Any) -> str:
+    # shape of the events in real logs (Claude Code 2.1.352 and 2.1.358)
+    info = {
+        "status": status,
+        "resetsAt": resets_at,
+        "rateLimitType": "five_hour",
+        "isUsingOverage": False,
+        "unifiedWindows": {
+            "five_hour": {"utilization": 1, "resetsAt": resets_at, "status": status},
+            "seven_day": {"utilization": 0.34, "resetsAt": 1796400000, "status": "allowed"},
+        },
+        **extra,
+    }
+    return json.dumps({"type": "rate_limit_event", "rate_limit_info": info})
+
+
+def text_event(text: str) -> str:
+    return json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+
+
+def test_a_run_cut_off_by_the_usage_limit_is_limited_until_the_reset() -> None:
+    reset = NOW + timedelta(hours=2)
+    lines = [limit_event("allowed"), text_event("working"), limit_event(resets_at=int(reset.timestamp()))]
+
+    result = interpret(summarize_stream(lines), 1.0, NOW)
+
+    assert result.status == LIMITED
+    assert result.rate_limited_until == reset
+    assert "five_hour" in result.reason
+
+
+def test_a_run_that_finished_at_the_limit_keeps_its_status_and_still_pauses() -> None:
+    reset = NOW + timedelta(hours=2)
+    lines = [text_event("STATUS: DONE - ok"), limit_event(resets_at=int(reset.timestamp()))]
+
+    result = interpret(summarize_stream(lines), 1.0, NOW)
+
+    assert (result.status, result.rate_limited_until) == ("DONE", reset)
+
+
+def test_reset_time_in_milliseconds_missing_or_absurd() -> None:
+    reset = NOW + timedelta(hours=2)
+
+    def until(value: object) -> datetime | None:
+        return interpret(summarize_stream([limit_event(resets_at=value)]), 1.0, NOW).rate_limited_until
+
+    assert until(int(reset.timestamp() * 1000)) == reset
+    assert until(None) == until("soon") == NOW + timedelta(minutes=30)
+    assert until(int((NOW + timedelta(days=400)).timestamp())) == NOW + timedelta(days=8)
+
+
+def test_other_limit_events_do_not_limit_the_run() -> None:
+    later_allowed = [limit_event("rejected"), limit_event("allowed")]
+    overage = [limit_event("rejected", isUsingOverage=True)]
+    unknown = [json.dumps({"type": "rate_limit_event", "rate_limit_info": "?"}), '{"type": "rate_limit_event"}']
+
+    for lines in (later_allowed, overage, unknown):
+        result = interpret(summarize_stream(lines), 1.0, NOW)
+        assert (result.status, result.rate_limited_until) == ("FAIL", None)
+
+
+def test_usage_record_from_the_last_event() -> None:
+    limit = summarize_stream([limit_event("allowed", 1796300000)]).rate_limit
+
+    assert limit is not None
+    assert limit.usage_record(NOW) == {
+        "five_hour_pct": 100.0,
+        "five_hour_resets_at": 1796300000,
+        "weekly_pct": 34.0,
+        "weekly_resets_at": 1796400000,
+        "recorded_at": "2026-12-01T12:00:00+00:00",
+    }
+
+
+def usage_event(message_id: str, model: str, **usage: Any) -> str:
+    return json.dumps({"type": "assistant", "message": {"id": message_id, "model": model, "usage": usage}})
+
+
+def test_a_run_without_a_result_event_gets_an_estimated_cost() -> None:
+    usage = {"input_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000, "output_tokens": 100_000}
+    written = {
+        "cache_creation_input_tokens": 2_000_000,
+        "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000},
+    }
+    lines = [
+        usage_event("m1", "claude-sonnet-5-5", **usage),
+        usage_event("m1", "claude-sonnet-5-5", **usage),  # the same response, streamed in two parts
+        usage_event("m2", "claude-opus-5-5-20260901", **written),
+        usage_event("m3", "unknown-model", **usage),
+    ]
+
+    result = interpret(summarize_stream(lines), 1.0, NOW)
+
+    assert result.cost_estimated
+    assert result.cost_usd == pytest.approx((2 + 0.1 + 1) + (5 + 8))
+
+
+def test_a_reported_cost_is_not_an_estimate() -> None:
+    lines = [
+        usage_event("m1", "claude-sonnet-5-5", input_tokens=5_000_000),
+        json.dumps({"type": "result", "subtype": "success", "total_cost_usd": 0.0, "result": "STATUS: DONE"}),
+    ]
+
+    result = interpret(summarize_stream(lines), 1.0, NOW)
+
+    assert (result.cost_usd, result.cost_estimated) == (0.0, False)
 
 
 def test_interpret_without_retry_has_no_rate_limit_and_parses_selected() -> None:

@@ -102,7 +102,7 @@ own auth variables (local mode only) or the `env_file`, a `TMPDIR` of its own be
 committer identity. Afterwards the runner commits leftovers as the agent and returns the branch as a git
 bundle, which the orchestrator fetches. The stream is logged by the orchestrator to
 `.agents/logs/<ts>-<id>-<role>.jsonl`. It parses the last `STATUS: DONE|BLOCKED|FAIL - ...` line,
-`SELECTED:` (po only), `total_cost_usd` and `api_retry` events, and reads spec files (QA verdict, infra
+`SELECTED:` (po only), `total_cost_usd`, `rate_limit_event` and `api_retry` events, and reads spec files (QA verdict, infra
 request, story areas) with `git show` from its own repository.
 
 ## Troubleshooting
@@ -110,13 +110,15 @@ request, story areas) with `git show` from its own repository.
 | Symptom | Check |
 |---|---|
 | Cron does nothing | Check `PATH` in the crontab (`/usr/local/bin`), `.agents/logs/agentkit.log`, `.agents/state/paused`, and `agentctl pm` (`stop`? `pause_until`?). Then run `agentkit-orchestrate --dry-run -v` by hand |
+| No agent starts, `agentctl pm` says `rate-limited until ...` | The subscription's usage limit is reached. The pipeline continues by itself after that time (see [Rate limits](integrations.md#rate-limits-and-the-pm-data-source)) |
 | Run exits with code 2 | Run `agentkit-validate`. It prints every missing, `TODO` or invalid field path, plus backlog errors (duplicate ID, unknown status, missing dependency, cycle) |
-| Always `qa_only` | You set `usage_source: statusline` without an interactive session. Use `none` (see [Rate limits](integrations.md#rate-limits-and-the-pm-data-source)) |
+| Always `qa_only` | You set `usage_source: statusline` without an interactive session. Use `runs` (see [Rate limits](integrations.md#rate-limits-and-the-pm-data-source)) |
 | `GitLab ...: HTTP 401/403` | Token expired or wrong env var name (`gitlab.token_env`), or missing scopes (`api` + `write_repository`). The bot must have the Developer role |
 | `GitHub ...: HTTP 401/403/404` | Token expired or wrong env var name (`github.token_env`), the token can't reach the repository (fine-grained: resource owner and repository access), or a missing permission (Contents, Pull requests, Commit statuses). GitHub answers 404 for repositories a token can't see. The agent account needs the Write role |
 | TLS errors (self-managed, Enterprise Server) | Set `gitlab.ca_cert` or `github.ca_cert` to the CA bundle path. `api_protocol: http` only for GitLab lab instances |
 | Push rejected | Branch protection: the agent may push `feat/*`, `release/*`, `infra/*` only. With HTTPS remotes, check that `agentkit-askpass` is on `PATH` |
 | Agent run blocked with `agentkit-guard: blocked for role ...` | The guard rule is in the message. Add the tool to the profile's `stack.commands` (the developer and qa allowlist is built from their first words), or check the role's write scope |
+| A command is stopped after 30 minutes | Agents run commands in the foreground for at most 30 minutes (or `agent_timeout_minutes`, if shorter). Set `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` in the runner's `env_file` to change it |
 | `sudo: a password is required` (deployer) | `/etc/sudoers.d/agentkit` is missing, ignored or names another user. Run `sudo -l -U agentkit-runner` (the deploy rule names the **runner** user now). The guard requires the exact form `sudo -n -u deploy <bin_dir>/agentkit-deploy ...`; the orchestrator puts that prefix into the deployer's prompt |
 | `runner agent failed (exit 1): sudo: a password is required` | The orchestrator's rule is missing or ignored. Run `sudo -l -U <orchestrator-user>`; it must list `(agentkit-runner) NOPASSWD: /usr/local/bin/agentkit-runner-exec *` |
 | `install.sh`: `/etc/sudoers has no '@includedir /etc/sudoers.d' line` | sudo silently ignores every file in `/etc/sudoers.d` without it, although `visudo -cf` accepts the drop-in on its own. `install.sh --system` adds the line itself; this error means it is still missing afterwards (e.g. `/etc/sudoers` was changed meanwhile, or is managed by configuration management that removed it). Add `@includedir /etc/sudoers.d` with `visudo` (as root), then re-run `install.sh --system`. The script verifies both rules with `sudo -l -U` after installing them |

@@ -132,6 +132,16 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (task_id, feedback_id)
     );
     """,
+    # started_at used to be the end time: move the existing rows back by their duration.
+    """
+    ALTER TABLE runs ADD COLUMN cost_estimated INTEGER NOT NULL DEFAULT 0;
+    UPDATE runs SET started_at = COALESCE(
+        strftime('%Y-%m-%dT%H:%M:%S+00:00', started_at, '-' || duration_s || ' seconds'), started_at);
+    UPDATE gate_runs SET started_at = COALESCE(
+        strftime('%Y-%m-%dT%H:%M:%S+00:00', started_at, '-' || (
+            SELECT COALESCE(SUM(json_extract(value, '$.duration_s')), 0) FROM json_each(steps_json)
+        ) || ' seconds'), started_at);
+    """,
 )
 
 
@@ -183,6 +193,7 @@ class RunRow:
     cost_usd: float = 0.0
     duration_s: float = 0.0
     log_path: str = ""
+    cost_estimated: int = 0  # 1: no result event, cost_usd is a lower bound from the logged tokens
 
 
 @dataclass(frozen=True)
@@ -360,6 +371,9 @@ def mark_feedback_replied(conn: sqlite3.Connection, task_id: str, now: str) -> N
 # --- runs / gate runs ---------------------------------------------------------------------------------
 
 
+RUN_ENDED = "strftime('%Y-%m-%dT%H:%M:%S+00:00', started_at, '+' || duration_s || ' seconds')"
+
+
 def add_run(conn: sqlite3.Connection, run: RunRow) -> None:
     _insert(conn, "runs", run)
 
@@ -370,8 +384,29 @@ def runs_for(conn: sqlite3.Connection, task: str, limit: int = 20) -> list[RunRo
 
 
 def cost_since(conn: sqlite3.Connection, since_iso: str) -> float:
-    row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ?", (since_iso,))
+    """Cost of the runs that ended since then, so a run counts in exactly one daily summary."""
+    row = conn.execute(f"SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE {RUN_ENDED} >= ?", (since_iso,))  # noqa: S608
     return float(row.fetchone()["c"])
+
+
+def runs_since(conn: sqlite3.Connection, since_iso: str, task: str = "") -> list[RunRow]:
+    """Runs that ended since then, oldest first."""
+    sql = f"SELECT * FROM runs WHERE {RUN_ENDED} >= ? AND (? = '' OR task = ?) ORDER BY id"  # noqa: S608
+    return [_from_row(RunRow, r) for r in conn.execute(sql, (since_iso, task, task)).fetchall()]
+
+
+def run_log_paths(conn: sqlite3.Connection) -> list[str]:
+    return [str(r["log_path"]) for r in conn.execute("SELECT log_path FROM runs").fetchall()]
+
+
+def gate_runs_since(conn: sqlite3.Connection, since_iso: str, subject: str = "") -> list[GateRunRow]:
+    sql = "SELECT * FROM gate_runs WHERE started_at >= ? AND (? = '' OR subject = ?) ORDER BY id"
+    return [_from_row(GateRunRow, r) for r in conn.execute(sql, (since_iso, subject, subject)).fetchall()]
+
+
+def estimated_cost_since(conn: sqlite3.Connection, since_iso: str) -> bool:
+    sql = f"SELECT 1 FROM runs WHERE cost_estimated AND {RUN_ENDED} >= ? LIMIT 1"  # noqa: S608
+    return conn.execute(sql, (since_iso,)).fetchone() is not None
 
 
 def add_gate_run(conn: sqlite3.Connection, gate_run: GateRunRow) -> None:
@@ -475,3 +510,11 @@ def record_notification(conn: sqlite3.Connection, event: str, subject: str, sent
         conn.execute(
             "INSERT INTO notifications(event, subject, sent_at) VALUES (?, ?, ?)", (event, subject, sent_at)
         )
+
+
+def last_notification(conn: sqlite3.Connection, event: str, subject: str) -> str:
+    """When this notification was last sent; '' if never."""
+    row = conn.execute(
+        "SELECT MAX(sent_at) AS at FROM notifications WHERE event = ? AND subject = ?", (event, subject)
+    )
+    return str(row.fetchone()["at"] or "")

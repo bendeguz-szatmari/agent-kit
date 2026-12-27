@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 from agentkit import cli, db
-from agentkit.agents import AgentRequest, AgentResult
+from agentkit.agents import LIMITED, AgentRequest, AgentResult
 from agentkit.backlog import Status, with_status
 from agentkit.clock import iso
 from agentkit.context import Ctx
@@ -259,6 +259,7 @@ class StubAgents:
     po: deque[str] = field(default_factory=deque)  # ok | wrong_path | blocked | blocked_no_story
     deploy_hook: Callable[[AgentRequest], AgentResult] | None = None
     during_rework: Callable[[], None] | None = None  # what the human does while the developer reworks
+    limit: deque[str] = field(default_factory=deque)  # roles whose next run is cut off by the usage limit
     calls: list[AgentRequest] = field(default_factory=list)
 
     def roles(self) -> list[str]:
@@ -266,6 +267,11 @@ class StubAgents:
 
     def run(self, request: AgentRequest) -> AgentResult:
         self.calls.append(request)
+        if self.limit and self.limit[0] == request.role:
+            self.limit.popleft()
+            if request.role == "developer" and not _rebase_in_progress(request.cwd):
+                _write(request.cwd / "src" / "half.txt", "unfinished\n")
+            return AgentResult(LIMITED, "", rate_limited_until=datetime.now(UTC) + timedelta(hours=2))
         handler = getattr(self, f"_{request.role}")
         result: AgentResult = handler(request)
         return result

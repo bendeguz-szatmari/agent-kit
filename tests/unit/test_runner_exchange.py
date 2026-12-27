@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +20,7 @@ from agentkit.procs import SubprocessRunner
 from agentkit.runner import LocalRunnerTransport
 from agentkit.runnerclient import RunnerClient, RunnerError, git_identity
 from agentkit.runnerconfig import local_layout
-from agentkit.runnerexec import ResultBackend
+from agentkit.runnerexec import Emit, ResultBackend
 from agentkit.runnerproto import AgentCall, ArtifactGlob, StepSpec
 from agentkit.runnerwork import collect_artifacts
 
@@ -87,6 +89,40 @@ def agent_call(client: RunnerClient, bundle: str | None) -> AgentCall:
         identity=git_identity(IDENTITY),
         commit_message="feat(T-0001): implementation",
     )
+
+
+@dataclass(frozen=True)
+class KilledBackend:
+    """An agent that worked for a while and was killed by the timeout: no result event."""
+
+    crash: bool = False
+
+    def run(self, request: AgentRequest, emit: Emit) -> bool:
+        usage = {"input_tokens": 0, "cache_read_input_tokens": 10_000_000, "output_tokens": 0}
+        message = {"id": "m1", "model": "claude-sonnet-5-5", "usage": usage, "content": []}
+        emit(json.dumps({"type": "assistant", "message": message}))
+        time.sleep(0.05)
+        if self.crash:
+            raise OSError("disk full")
+        return True
+
+
+@pytest.mark.parametrize(("crash", "reason"), [(False, "timed out after 60s"), (True, "runner failed")])
+def test_a_killed_run_keeps_its_time_and_estimated_cost(
+    repo: Path, tmp_path: Path, crash: bool, reason: str
+) -> None:
+    transport = LocalRunnerTransport(local_layout(repo), KilledBackend(crash))
+    client = RunnerClient(
+        transport, Git(SubprocessRunner(), repo), "project", FixedClock(datetime(2026, 12, 1, tzinfo=UTC))
+    )
+    bundle = client.bundle("T-0001-developer-in", ("refs/heads/feat/T-0001",))
+
+    result = client.agent(agent_call(client, bundle), tmp_path / "run.jsonl").result
+
+    assert result.status == "FAIL"
+    assert reason in result.reason
+    assert result.duration_s >= 0.05
+    assert (result.cost_usd, result.cost_estimated) == (pytest.approx(1.0), True)
 
 
 def test_agent_round_trip_commits_in_the_runner_clone_and_fetches_the_bundle(repo: Path, tmp_path: Path) -> None:

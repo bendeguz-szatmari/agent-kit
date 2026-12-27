@@ -126,3 +126,41 @@ def test_read_usage_returns_none_for_missing_or_corrupt_files(tmp_path: Path) ->
     assert read_usage(tmp_path / "missing.json") is None
     assert read_usage(corrupt) is None
     assert read_usage(no_timestamp) is None
+
+
+RUNS = BudgetSection(usage_source="runs")
+
+
+def reported(five: float | None, weekly: float | None, age: timedelta = timedelta(hours=1)) -> Usage:
+    return Usage(five, weekly, NOW - age, NOW + timedelta(hours=2), NOW + timedelta(days=3))
+
+
+def test_usage_from_runs_counts_until_the_window_resets() -> None:
+    usage = reported(RUNS.five_hour_stop_at, 20)
+
+    assert decide(RUNS, MODELS, usage, None, NOW).mode is Mode.STOP
+    assert decide(RUNS, MODELS, usage, None, NOW + timedelta(hours=2)).mode is Mode.NORMAL
+
+
+def test_weekly_usage_from_runs_outlives_the_five_hour_reset() -> None:
+    usage = reported(100, RUNS.weekly_qa_only_at)
+
+    decision = decide(RUNS, MODELS, usage, None, NOW + timedelta(hours=3))
+
+    assert decision.mode is Mode.QA_ONLY
+    assert decision.model_for("developer") == DOWNGRADED_DEVELOPER_MODEL
+
+
+def test_missing_or_old_usage_from_runs_never_blocks() -> None:
+    old = reported(100, 100, timedelta(days=9))
+
+    assert decide(RUNS, MODELS, None, None, NOW).mode is Mode.NORMAL
+    assert decide(RUNS, MODELS, old, None, NOW + timedelta(days=4)).mode is Mode.NORMAL
+    assert decide(RUNS, MODELS, Usage(100, 100, NOW - timedelta(hours=1)), None, NOW).mode is Mode.NORMAL
+
+
+def test_usage_source_none_ignores_percentages_but_not_a_reached_limit() -> None:
+    none = BudgetSection(usage_source="none")
+
+    assert decide(none, MODELS, fresh(100, 100), None, NOW).mode is Mode.NORMAL
+    assert decide(none, MODELS, None, NOW + timedelta(minutes=1), NOW).mode is Mode.STOP

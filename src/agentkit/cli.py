@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
@@ -27,13 +28,15 @@ from agentkit.backlog import (
     with_status,
 )
 from agentkit.build import tag_for
+from agentkit.clock import iso
 from agentkit.context import Ctx
 from agentkit.forge import ForgeError, dry_run_forge
 from agentkit.gitops import Git
 from agentkit.locks import LockBusyError, exclusive
 from agentkit.notify import render_for, route
-from agentkit.orchestrator import make_ctx, pm_decision
+from agentkit.orchestrator import make_ctx
 from agentkit.paths import ProjectPaths, find_project_root
+from agentkit.pm import pm_decision
 from agentkit.procs import SubprocessRunner, dry_run_enabled
 from agentkit.profile import DeployDisabledError, ProfileError, Severity, load_profile
 from agentkit.releaseflow import builder, ingest_deploy_results
@@ -42,6 +45,8 @@ from agentkit.reportcollect import ReportError, collect
 from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
 from agentkit.syslayout import load_layout
 from agentkit.taskflow import reset_for_retry, resume_row
+from agentkit.usage import collect_usage
+from agentkit.usagereport import render_usage, usage_json
 
 TASK_TEMPLATE = """---
 id: {id}
@@ -139,7 +144,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("\nRecent runs:")
         for run in db.runs_for(conn, args.id):
             print(
-                f"  {run.started_at} {run.role:<16} {run.model:<8} {run.status:<8} ${run.cost_usd:.2f} {run.reason[:80]}"
+                f"  {run.started_at} {run.role:<16} {run.model:<8} {run.status:<8} {'~' if run.cost_estimated else ''}${run.cost_usd:.2f} {run.reason[:80]}"
             )
         print("\nGate runs:")
         for gate in db.gate_runs_for(conn, args.id):
@@ -254,6 +259,26 @@ def cmd_report(args: argparse.Namespace) -> int:
         return EXIT_OK
     if not ctx.notifier.send_raw(delivery):
         raise CliError("could not post the report to the log channel (webhook configured?)")
+    return EXIT_OK
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    paths = paths_from(args)
+    if not paths.db.is_file():
+        raise CliError(f"no pipeline database at {paths.db}")
+    now = datetime.now(UTC)
+    since = iso(now - timedelta(days=args.days))
+    conn = db.open_db(paths.db)
+    try:
+        report = collect_usage(conn, paths.logs, since, now, iso(now), args.id or "")
+    finally:
+        conn.close()
+    text = usage_json(report) if args.json else render_usage(report, paths.root.name)
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+        print(f"usage written to {args.out}")
+    else:
+        print(text, end="")
     return EXIT_OK
 
 
@@ -499,6 +524,21 @@ def _add_planning_commands(add: AddCommand) -> None:
     p.add_argument("--out", type=Path, default=None, help="write the Markdown to this file")
 
 
+def _positive_days(value: str) -> float:
+    days = float(value)
+    if not 0 < days <= 3650:
+        raise argparse.ArgumentTypeError("must be between 0 and 3650")
+    return days
+
+
+def _add_usage_command(add: AddCommand) -> None:
+    p = add("usage", cmd_usage, "cost, time and waste of the agent runs (Markdown)")
+    p.add_argument("id", nargs="?", help="only this task")
+    p.add_argument("--days", type=_positive_days, default=7, help="period up to now (default: 7)")
+    p.add_argument("--json", action="store_true", help="all numbers as JSON")
+    p.add_argument("--out", type=Path, default=None, help="write to this file")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agentctl", description=__doc__)
     parser.add_argument("--project", type=Path, default=None)
@@ -522,6 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("id")
         p.add_argument("--yes", action="store_true")
     _add_planning_commands(add)
+    _add_usage_command(add)
     add("pause", cmd_pause, "stop the orchestrator")
     add("unpause", cmd_pause, "let the orchestrator run again")
     p = add("release", cmd_release_tag, "release tag <version>")

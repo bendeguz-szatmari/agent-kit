@@ -277,7 +277,7 @@ class ModelsSection(Frozen):
 
 
 class BudgetSection(Frozen):
-    usage_source: Literal["statusline", "none"] = "statusline"
+    usage_source: Literal["runs", "statusline", "none"] = "statusline"
     weekly_downgrade_dev_at: float = 60
     weekly_qa_only_at: float = 85
     weekly_stop_at: float = 95

@@ -36,6 +36,10 @@ def _age(since: str, now: datetime) -> str:
     return f"{hours / 24:.1f} d" if hours >= 48 else f"{hours:.0f} h"
 
 
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.0f}%"
+
+
 def build_digest(
     tasks_rows: list[db.TaskRow],
     releases: list[db.ReleaseRow],
@@ -44,6 +48,7 @@ def build_digest(
     usage: Usage | None,
     max_open_mrs: int,
     now: datetime,
+    cost_estimated: bool = False,
 ) -> Digest:
     since = now - timedelta(hours=24)
     merged = [r for r in tasks_rows if r.step == "merged" and parse_iso(r.updated_at) >= since]
@@ -90,11 +95,12 @@ def build_digest(
             )
         )
     if sections or cost_24h > 0:
-        usage_text = (
-            "n/a" if usage is None else f"5 h {usage.five_hour_pct or 0:.0f}% · week {usage.weekly_pct or 0:.0f}%"
-        )
+        usage_text = "n/a" if usage is None else f"5 h {_pct(usage.five_hour_pct)} · week {_pct(usage.weekly_pct)}"
         sections.append(
-            ("Cost and usage", f"${cost_24h:.2f} in 24 h · {usage_text} · {eligible} eligible todo task(s)")
+            (
+                "Cost and usage",
+                f"{'~' if cost_estimated else ''}${cost_24h:.2f} in 24 h · {usage_text} · {eligible} eligible todo task(s)",
+            )
         )
     return Digest(tuple(sections))
 
@@ -120,6 +126,8 @@ def run(paths: ProjectPaths, clock: Clock, dry_run: bool) -> int:
         return EXIT_OK
     conn = db.open_db(paths.db)
     now = clock.now()
+    since = iso(now - timedelta(hours=24))
+    usage = read_usage(paths.usage)
     try:
         backlog = load_backlog(paths.backlog)
     except BacklogError:
@@ -128,10 +136,11 @@ def run(paths: ProjectPaths, clock: Clock, dry_run: bool) -> int:
         db.list_tasks(conn),
         db.list_releases(conn),
         backlog,
-        db.cost_since(conn, iso(now - timedelta(hours=24))),
-        read_usage(paths.usage),
+        db.cost_since(conn, since),
+        usage.current(now) if usage is not None else None,
         profile.workflow.max_open_mrs,
         now,
+        cost_estimated=db.estimated_cost_since(conn, since),
     )
     if digest.empty:
         return EXIT_OK
