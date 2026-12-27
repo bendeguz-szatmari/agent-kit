@@ -65,6 +65,9 @@ def _waste(report: UsageReport) -> list[str]:
     lines = _incidents("Cut off by the usage limit", report.limited)
     lines += _incidents("Timed out", report.timeouts)
     lines += _incidents(f"Failed gates (of {report.gate_runs})", report.failed_gates, cost=False)
+    if report.rebases:
+        cost = _usd(sum(i.cost_usd for i in report.rebases))
+        lines += _incidents(f"Agent runs to rebase open MRs, {cost}", report.rebases)
     if report.repeated_reads:
         rows = [[f"{r.task} {r.role}", r.path[-70:], str(r.times)] for r in report.repeated_reads[:TOP]]
         lines += ["", "**Files read again and again in one run**", ""]

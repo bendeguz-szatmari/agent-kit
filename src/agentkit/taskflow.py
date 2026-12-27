@@ -157,6 +157,7 @@ class RoleSpec:
     extra: str = ""
     sync: bool = True
     remove: tuple[str, ...] = ()
+    purpose: str = ""  # stored with the run, see db.RunRow
 
 
 CONTINUE_HINT = (
@@ -231,6 +232,7 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
             duration_s=round(result.duration_s, 1),
             log_path=str(log_path),
             cost_estimated=int(result.cost_estimated),
+            purpose=spec.purpose,
         ),
     )
     return run

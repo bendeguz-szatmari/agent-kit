@@ -142,7 +142,19 @@ def project(tmp_path: Path) -> Path:
             5,
             str(cut),
         ),
-        db.RunRow(iso(START + timedelta(hours=3)), "T-0002", "qa", "sonnet", "DONE", "ok", 0.5, 60, "/gone.jsonl"),
+        db.RunRow(
+            iso(START + timedelta(hours=3)),
+            "T-0002",
+            "qa",
+            "sonnet",
+            "DONE",
+            "ok",
+            0.5,
+            60,
+            "/gone.jsonl",
+            0,
+            "rebase",
+        ),
         db.RunRow(iso(START - timedelta(days=9)), "T-0001", "qa", "sonnet", "DONE", "old", 100, 60, "/gone.jsonl"),
     ]
     for row in rows:
@@ -188,6 +200,7 @@ def test_report_totals_and_waste(project: Path) -> None:
     assert (report.subscription.five_hour_peak, report.subscription.weekly_first) == (100.0, 10.0)
     assert report.subscription.weekly_last == 25.0
     assert report.missing_logs == 1
+    assert [(i.task, i.role, i.cost_usd) for i in report.rebases] == [("T-0002", "qa", 0.5)]
     assert report.unrecorded_logs == ["d-T-0003-po.jsonl (may still be running)"]
 
 
@@ -220,6 +233,7 @@ def test_agentctl_usage(project: Path, capsys: pytest.CaptureFixture[str], tmp_p
     assert cli.main(["--project", str(project), "usage", "--days", "3650"]) == 0
     text = capsys.readouterr().out
     assert text.startswith("# Agent usage: shop")
+    assert "**Agent runs to rebase open MRs, $0.50:** 1" in text
     for heading in ("## Roles", "## Tasks", "## Merged tasks", "## Waste", "## Gaps"):
         assert heading in text
 

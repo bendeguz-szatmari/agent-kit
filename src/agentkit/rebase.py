@@ -119,13 +119,15 @@ def _resolve_with_agents(
         "conflicts, `git add` the files and run `git rebase --continue` until it finishes. If the gate failed, "
         "fix the code and commit. Do not push."
     )
-    spec = replace(task_role(row, "developer", f"fix({row.id}): resolve rebase", extra), sync=not continue_rebase)
+    developer = task_role(row, "developer", f"fix({row.id}): resolve rebase", extra)
+    spec = replace(developer, sync=not continue_rebase, purpose=db.REBASE)
     run = run_role(ctx, decision, spec)
     limited = run.result.status == LIMITED
     ok = run.result.status == "DONE" and not run.rebase_in_progress
     ok = ok and ctx.git.is_ancestor(ctx.default_ref, f"refs/heads/{row.branch}")
     if ok:
-        qa = run_role(ctx, decision, qa_role(row, f"test({row.id}): QA after rebase")).result
+        qa_spec = replace(qa_role(row, f"test({row.id}): QA after rebase"), purpose=db.REBASE)
+        qa = run_role(ctx, decision, qa_spec).result
         limited = qa.status == LIMITED
         ok = qa.status == "DONE" and read_verdict(branch_file(ctx, row, "qa-report.md")) == "PASS"
     if limited:

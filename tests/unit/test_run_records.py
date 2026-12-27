@@ -23,13 +23,14 @@ def test_migration_moves_end_times_back_to_the_start(tmp_path: Path) -> None:
     conn.execute(gate, ("2026-12-01T12:11:01+00:00", steps))
     conn.execute(gate, ("2026-12-01T12:00:00+00:00", "[]"))
 
-    assert db.migrate(conn) == 3
+    assert db.migrate(conn) == len(db.MIGRATIONS)
 
     runs = [r.started_at for r in reversed(db.runs_for(conn, "T-0001"))]
     gates = [g.started_at for g in reversed(db.gate_runs_for(conn, "T-0001"))]
     assert runs == ["2026-11-30T23:59:29+00:00", "2026-12-01T12:00:00+00:00"]
     assert gates == ["2026-12-01T12:00:00+00:00", "2026-12-01T12:00:00+00:00"]
-    assert db.migrate(conn) == 3  # applied once
+    assert db.migrate(conn) == len(db.MIGRATIONS)  # applied once
+    assert {r.purpose for r in db.runs_for(conn, "T-0001")} == {""}
     assert runs == [r.started_at for r in reversed(db.runs_for(conn, "T-0001"))]
 
 

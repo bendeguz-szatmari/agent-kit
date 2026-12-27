@@ -142,6 +142,9 @@ MIGRATIONS: tuple[str, ...] = (
             SELECT COALESCE(SUM(json_extract(value, '$.duration_s')), 0) FROM json_each(steps_json)
         ) || ' seconds'), started_at);
     """,
+    """
+    ALTER TABLE runs ADD COLUMN purpose TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 
@@ -182,6 +185,9 @@ class ReleaseRow:
     failed_reason: str = ""
 
 
+REBASE = "rebase"
+
+
 @dataclass(frozen=True)
 class RunRow:
     started_at: str
@@ -194,6 +200,7 @@ class RunRow:
     duration_s: float = 0.0
     log_path: str = ""
     cost_estimated: int = 0  # 1: no result event, cost_usd is a lower bound from the logged tokens
+    purpose: str = ""  # REBASE, or '' for a normal step of the task
 
 
 @dataclass(frozen=True)
