@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Protocol
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK
-from agentkit.agents import AgentRequest, AgentRunner, agents_definition, build_command
+from agentkit.agents import LIMITED, AgentRequest, AgentRunner, agents_definition, build_command
 from agentkit.artifactstore import ArtifactError, copy_file_nofollow
 from agentkit.runnerconfig import RunnerConfigError, child_env, load_runner_config, read_env_file
 from agentkit.runnerproto import (
@@ -122,7 +122,12 @@ class ResultBackend:
         lines = [result.text] if result.text else []
         if result.selected:
             lines.append(f"SELECTED: {result.selected}")
-        lines.append(f"STATUS: {result.status} - {result.reason}")
+        if result.status == LIMITED:
+            until = result.rate_limited_until
+            info = {"status": "rejected", "resetsAt": int(until.timestamp()) if until else None}
+            emit(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}))
+        else:
+            lines.append(f"STATUS: {result.status} - {result.reason}")
         emit(_result_event("\n".join(lines), cost=result.cost_usd))
         return False
 

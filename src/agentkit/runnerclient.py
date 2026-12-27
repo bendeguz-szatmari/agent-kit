@@ -13,12 +13,12 @@ import os
 import tempfile
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from agentkit.agents import AgentResult, interpret, summarize_stream
+from agentkit.agents import LIMITED, AgentResult, interpret, summarize_stream
 from agentkit.artifactstore import ArtifactError, copy_file_at, copy_tree_from_fd, open_beneath
 from agentkit.clock import Clock
 from agentkit.gitops import Git, Identity
@@ -172,23 +172,28 @@ class RunnerClient:
                 reply = AgentReply.model_validate_json(self._call("agent", call, call.timeout_s, on_line))
             except (RunnerError, ValidationError) as exc:
                 log.warning("runner agent %s/%s failed: %s", call.task, call.role, exc)
-                return AgentRun(AgentResult("FAIL", f"runner failed: {str(exc)[:400]}"))
+                failed = interpret(summarize_stream(lines), time.monotonic() - started, self.clock.now())
+                return AgentRun(replace(failed, status="FAIL", reason=f"runner failed: {str(exc)[:400]}"))
             finally:
                 for bundle in (call.bundle, call.admin_bundle):
                     if bundle:
                         self._drop(bundle)
         result = interpret(summarize_stream(lines), time.monotonic() - started, self.clock.now())
-        if reply.timed_out:
-            result = AgentResult("FAIL", f"timed out after {call.timeout_s:.0f}s", cost_usd=result.cost_usd)
+        if reply.timed_out and result.status != LIMITED:
+            result = replace(result, status="FAIL", reason=f"timed out after {call.timeout_s:.0f}s")
         if reply.bundle:
             try:
                 self.fetch(reply.bundle, f"refs/heads/{call.branch}", f"refs/heads/{call.branch}")
             except RunnerError as exc:
-                return AgentRun(AgentResult("FAIL", f"could not fetch the agent's branch: {exc}"))
+                return AgentRun(
+                    replace(result, status="FAIL", reason=f"could not fetch the agent's branch: {exc}")
+                )
         try:
             specs = self._import_specs(reply)
         except (ArtifactError, RunnerError) as exc:
-            return AgentRun(AgentResult("FAIL", f"could not import the agent's spec files: {exc}"))
+            return AgentRun(
+                replace(result, status="FAIL", reason=f"could not import the agent's spec files: {exc}")
+            )
         return AgentRun(result, reply.rebase_in_progress, tuple(sorted(reply.reports.items())), specs)
 
     def _import_specs(self, reply: AgentReply) -> tuple[tuple[str, bytes | None], ...]:

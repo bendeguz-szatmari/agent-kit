@@ -7,8 +7,8 @@
 | deny + narrow allow for the deployer's sudo call | deny always beats allow, and Bash rules match text. Replaced by the `agentkit-guard` hook plus the OS boundary (sudoers, deploy user) |
 | per-agent deny rules | permission rules can't be scoped per subagent. The guard keys on `AGENTKIT_ROLE` |
 | `tools: Bash(git *)` in agent frontmatter | `tools:` lists bare tool names. Command limits live in the guard |
-| `api_retry` → `retry_after` | the field is `retry_delay_ms`. `pause_until = now + retry_delay_ms` |
-| statusline gives usage headless | not invoked in `-p` (verified). Hence `budget.usage_source`, default `none` |
+| `api_retry` → `retry_after` | the field is `retry_delay_ms`. A used-up subscription limit comes as a `rate_limit_event` with `status: rejected` and `resetsAt`, which sets `pause_until` |
+| statusline gives usage headless | not invoked in `-p` (verified). The runs' own `rate_limit_event`s do, hence `budget.usage_source: runs` |
 | release-manager runs `glab mr create` | no agent gets `glab`. The orchestrator opens every MR over REST |
 | deploy history in SQLite | the deploy user can't trust files the agent writes. `agentkit-deploy` writes its own state dir (`/var/lib/agentkit/<project>/`) and the orchestrator ingests it |
 | project root of `agentkit-deploy` | pinned in root-owned `/etc/agentkit/deploy.d/<project>.yaml` under sudo; the caller names only the project |

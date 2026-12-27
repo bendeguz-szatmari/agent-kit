@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, discord, git, real_deploy_for, task_md
@@ -12,6 +13,8 @@ from harness import AGENT_EMAIL, STATUS_NAME, Project, agentctl, discord, git, r
 from agentkit import db
 from agentkit.deploy import DeployError, session
 from agentkit.deploystate import dev_config
+from agentkit.pm import Decision, Mode, pm_decision
+from agentkit.releaseflow import advance_all
 from agentkit.secrets import provision_fingerprint
 
 pytestmark = pytest.mark.e2e
@@ -186,3 +189,30 @@ def test_every_failed_build_sends_a_message(make_project: Callable[..., Project]
     assert project.run() == 0
 
     assert len(project.sent("build failed")) == 2
+
+
+def test_a_deploy_waits_while_the_usage_limit_is_reached(make_project: Callable[..., Project]) -> None:
+    # Arrange: a tagged, provisioned release; another run hits the limit while this one is working
+    project = make_project(BACKLOG)
+    _drive_to_tagged(project)
+    _record_provisioned(project, "staging")
+    ctx = project.ctx()
+    try:
+        decision: Decision = pm_decision(ctx)
+        assert decision.mode is Mode.NORMAL
+        until = datetime.now(UTC) + timedelta(hours=1)
+        project.paths.pause_until.write_text(until.isoformat() + "\n", encoding="utf-8")
+
+        # Act: from built, and from a deploy step that a killed run left behind
+        advance_all(ctx, decision)
+        rel = project.release(VERSION)
+        assert rel.step == "built"
+        db.update_release(ctx.conn, rel, ctx.now(), step="deploying_staging")
+        advance_all(ctx, decision)
+    finally:
+        ctx.conn.close()
+
+    # Assert: still waiting, not failed
+    assert project.release(VERSION).step == "deploying_staging"
+    assert "deployer" not in project.agents.roles()
+    assert not project.sent("failed")

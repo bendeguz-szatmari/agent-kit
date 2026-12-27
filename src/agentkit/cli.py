@@ -32,8 +32,9 @@ from agentkit.forge import ForgeError, dry_run_forge
 from agentkit.gitops import Git
 from agentkit.locks import LockBusyError, exclusive
 from agentkit.notify import render_for, route
-from agentkit.orchestrator import make_ctx, pm_decision
+from agentkit.orchestrator import make_ctx
 from agentkit.paths import ProjectPaths, find_project_root
+from agentkit.pm import pm_decision
 from agentkit.procs import SubprocessRunner, dry_run_enabled
 from agentkit.profile import DeployDisabledError, ProfileError, Severity, load_profile
 from agentkit.releaseflow import builder, ingest_deploy_results
@@ -139,7 +140,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("\nRecent runs:")
         for run in db.runs_for(conn, args.id):
             print(
-                f"  {run.started_at} {run.role:<16} {run.model:<8} {run.status:<8} ${run.cost_usd:.2f} {run.reason[:80]}"
+                f"  {run.started_at} {run.role:<16} {run.model:<8} {run.status:<8} {'~' if run.cost_estimated else ''}${run.cost_usd:.2f} {run.reason[:80]}"
             )
         print("\nGate runs:")
         for gate in db.gate_runs_for(conn, args.id):

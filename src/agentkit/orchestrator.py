@@ -24,7 +24,7 @@ from agentkit.locks import LockBusyError, exclusive
 from agentkit.logs import setup_logging
 from agentkit.notify import Channel, Message, Notifier, channel_from_profile
 from agentkit.paths import ProjectPaths, find_project_root
-from agentkit.pm import Decision, Mode, decide, read_pause_until, read_usage
+from agentkit.pm import Decision, Mode, pm_decision
 from agentkit.procs import Runner, SubprocessRunner, dry_run_enabled
 from agentkit.profile import Profile, validate_project
 from agentkit.rebase import rebase_all
@@ -110,16 +110,6 @@ def make_ctx(
         transport=transport or select_transport(paths.root),
         dry_run=dry_run,
         infra_check_bin=infra_check_bin,
-    )
-
-
-def pm_decision(ctx: Ctx) -> Decision:
-    return decide(
-        ctx.profile.budget,
-        ctx.profile.models,
-        read_usage(ctx.paths.usage),
-        read_pause_until(ctx.paths.pause_until),
-        ctx.clock.now(),
     )
 
 

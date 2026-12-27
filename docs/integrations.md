@@ -119,13 +119,20 @@ Routing (Discord and Slack):
 `pm.py` makes the resource decisions without an LLM: `normal`, `qa_only` or `stop`, plus the model for
 each role. Run `agentctl pm` to see it.
 
-- **`budget.usage_source: none`** (the default). This was verified on Claude Code 2.1.341: the
-  statusline command is **not invoked during `claude -p`**, and the stream-json output has no rate-limit
-  fields unless an `api_retry` event occurs. With `none`, pm ignores usage percentages and relies on the
-  fallback:
-  - When a run's stream contains an `api_retry` event with `error: rate_limit`, `agents.py` writes
-    `now + retry_delay_ms` to `.agents/state/pause_until`.
-  - Every later run stops until that time has passed.
+- **A reached limit always pauses the pipeline**, with every `usage_source`. When Claude rejects a request
+  because the 5-hour or weekly limit is used up, agent-kit writes the reset time to
+  `.agents/state/pause_until` and starts no agent before it. The interrupted run is recorded as `LIMITED`:
+  the task keeps its step, spends no QA round and sends no message, and the same role continues from the
+  committed work on the first run after the reset. A release waits before its deploy. Delete the file to
+  continue earlier, for example after buying more usage. An `api_retry` event with `error: rate_limit`
+  pauses in the same way when the run could not finish.
+- **`budget.usage_source: runs`** (recommended, for claude.ai subscriptions): every agent run reports the used
+  share of the 5-hour and weekly windows (`rate_limit_event` in the stream), and agent-kit keeps the last
+  values in `.agents/state/usage.json`. A value counts until its window resets, and the thresholds below
+  are checked before every agent. Usage by your own sessions shows up with the next run. Without data (API key,
+  other providers), the mode is `normal`. Claude Code doesn't document the event; it was checked with 2.1.352
+  and 2.1.358.
+- **`budget.usage_source: none`**: percentages are ignored. Only a reached limit pauses.
 - **`budget.usage_source: statusline`** is opt-in, for people who keep an interactive Claude Code
   session open:
   - `agentkit-statusline` (configured as the `statusLine` command in `.claude/settings.json`) writes
@@ -136,9 +143,9 @@ each role. Run `agentctl pm` to see it.
   - If `usage.json` is missing or older than **30 minutes**, pm switches to `qa_only`: no new tasks, only
     QA and fixes. If you enable `statusline` but use Claude Code only occasionally, the pipeline will
     mostly sit in `qa_only`.
-  - With fresh data the thresholds apply:
-    - weekly >= `weekly_downgrade_dev_at`: the developer model drops to sonnet
-    - weekly >= `weekly_qa_only_at`: `qa_only`
-    - weekly >= `weekly_stop_at` or 5-hour >= `five_hour_stop_at`: `stop`
+- **Thresholds** (`runs`, and `statusline` with fresh data):
+  - weekly >= `weekly_downgrade_dev_at`: the developer model drops to sonnet
+  - weekly >= `weekly_qa_only_at`: `qa_only`
+  - weekly >= `weekly_stop_at` or 5-hour >= `five_hour_stop_at`: `stop`
 - **Builds and deploys** ignore `qa_only`, because they use little or no quota. They still respect `stop`
   and `paused`.

@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from agentkit import db
 from agentkit.adminstore import SPEC_FILE_RE, spec_path
-from agentkit.agents import AgentResult
+from agentkit.agents import LIMITED, AgentResult
 from agentkit.backlog import DESIGN_DIR, TASK_ID_RE, BacklogError, Status, Task, TaskType, parse_task
 from agentkit.branchpaths import (
     build_config_changes,
@@ -28,12 +28,13 @@ from agentkit.gate import GateResult, infra_check_command, status_text
 from agentkit.handoff import Handoff, action_for, hand_off
 from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, short_task_mr_description, task_mr_description
 from agentkit.notify import Message
-from agentkit.pm import Decision
+from agentkit.pm import Decision, Mode, pm_decision
 from agentkit.profile import Profile
 from agentkit.reviewfeedback import FEEDBACK_FILE, RESPONSE_FILE, post_response
 from agentkit.runnerclient import AgentRun, RunnerError, git_identity
 from agentkit.runnerproto import ADMIN_DIR, AgentCall, StepSpec
 from agentkit.specparse import read_verdict
+from agentkit.statusline import write_atomic
 from agentkit.stoppedbranch import adopt_human_commits, forget_pushed, was_pushed
 
 log = logging.getLogger(__name__)
@@ -158,14 +159,35 @@ class RoleSpec:
     remove: tuple[str, ...] = ()
 
 
+CONTINUE_HINT = (
+    "CONTINUE. Your previous run of this step was cut off by the usage limit. Its unfinished work, if any, is "
+    "committed on this branch: check what is already there, build on it and don't start over."
+)
+
+
+def _was_cut_off(ctx: Ctx, spec: RoleSpec) -> bool:
+    """The role's last run for this task ended at the usage limit (other runs start from a fresh branch)."""
+    if not TASK_ID_RE.match(spec.task_id):
+        return False
+    last = next((r for r in db.runs_for(ctx.conn, spec.task_id) if r.role == spec.role), None)
+    return last is not None and last.status == LIMITED
+
+
 def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
-    stamp = ctx.clock.now().strftime("%Y%m%dT%H%M%S")
+    """Run one agent. LIMITED without starting it when a limit was reached since the orchestrator run began."""
+    current = pm_decision(ctx)
+    if current.mode is Mode.STOP:
+        log.info("%s for %s not started: %s", spec.role, spec.task_id, current.reason)
+        return AgentRun(AgentResult(LIMITED, current.reason))
+    started = ctx.clock.now()
+    stamp = started.strftime("%Y%m%dT%H%M%S")
     log_path = ctx.paths.logs / f"{stamp}-{spec.task_id}-{spec.role}.jsonl"
     model = decision.model_for(spec.role)
     client = ctx.client
     prompt = base_prompt(ctx, spec.role, spec.task_id, client.layout.clone(spec.workspace))
     admin_bundle = admin_ref = None
     remove = spec.remove
+    extra = "\n\n".join(part for part in (CONTINUE_HINT if _was_cut_off(ctx, spec) else "", spec.extra) if part)
     if ctx.profile.admin_mode:
         _remove_specs(ctx, spec)
         remove = ()
@@ -177,7 +199,7 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
         task=spec.task_id,
         role=spec.role,  # validated by the model (Literal)
         model=model,
-        prompt=prompt + ("\n\n" + spec.extra if spec.extra else ""),
+        prompt=prompt + ("\n\n" + extra if extra else ""),
         max_turns=ctx.profile.budget.max_turns.get(spec.role),
         timeout_s=ctx.profile.budget.agent_timeout_minutes * 60,
         branch=spec.branch,
@@ -199,7 +221,7 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
     db.add_run(
         ctx.conn,
         db.RunRow(
-            started_at=ctx.now(),
+            started_at=iso(started),
             task=spec.task_id,
             role=spec.role,
             model=model,
@@ -208,6 +230,7 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
             cost_usd=result.cost_usd,
             duration_s=round(result.duration_s, 1),
             log_path=str(log_path),
+            cost_estimated=int(result.cost_estimated),
         ),
     )
     return run
@@ -242,10 +265,13 @@ def _commit_specs(ctx: Ctx, spec: RoleSpec, run: AgentRun) -> None:
 
 
 def _after_run(ctx: Ctx, run: AgentRun) -> None:
-    """Rate-limit pause file and the reports the agent returned (data from the runner, size-capped)."""
+    """Rate-limit pause file, subscription usage and the reports the agent returned (data from the runner, size-capped)."""
     if run.result.rate_limited_until is not None:
         ctx.paths.pause_until.parent.mkdir(parents=True, exist_ok=True)
         ctx.paths.pause_until.write_text(iso(run.result.rate_limited_until) + "\n", encoding="utf-8")
+    usage = run.result.rate_limit.usage_record(ctx.clock.now()) if run.result.rate_limit else None
+    if usage is not None:
+        write_atomic(ctx.paths.usage, usage)
     if run.reports:
         ctx.paths.reports.mkdir(parents=True, exist_ok=True)
     for name, text in run.reports:
@@ -402,6 +428,8 @@ def step_designing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) ->
     result = run_role(
         ctx, d, task_role(row, "architect", f"docs({row.id}): design and acceptance criteria", extra)
     ).result
+    if result.status == LIMITED:
+        return row  # same step again on the first run after the reset
     if result.status != "DONE":
         return _stop(ctx, row, task, result)
     if not ctx.profile.deploy_enabled:
@@ -458,6 +486,8 @@ def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.
         remove = _old_response(row, review, attempt == 1)
         spec = task_role(row, "infra", f"feat({row.id}): deployment changes", extra, remove)
         result = run_role(ctx, d, spec).result
+        if result.status == LIMITED:
+            return row
         if result.status != "DONE":
             return _stop(ctx, row, task, result)
         ok, feedback = infra_check(ctx, row.branch, row.id)
@@ -483,6 +513,8 @@ def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -
     remove = _old_response(row, review, row.qa_round == 0)
     spec = task_role(row, "developer", message, "\n".join(hints), remove)
     result = run_role(ctx, d, spec).result
+    if result.status == LIMITED:
+        return row  # same step again on the first run after the reset
     if result.status != "DONE":
         return _stop(ctx, row, task, result)
     return db.update_task(ctx.conn, row, ctx.now(), step="testing")
@@ -510,6 +542,8 @@ def step_testing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> d
         )
         role = replace(role, extra=note)
     result = run_role(ctx, d, role).result
+    if result.status == LIMITED:
+        return row  # same step again on the first run after the reset
     if result.status == "BLOCKED":
         return _stop(ctx, row, task, result)
     verdict = read_verdict(branch_file(ctx, row, "qa-report.md"))

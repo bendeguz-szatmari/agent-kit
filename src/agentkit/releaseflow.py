@@ -15,7 +15,7 @@ from agentkit.forge import ForgeError
 from agentkit.gate import status_text
 from agentkit.mrdesc import release_mr_description
 from agentkit.notify import Message
-from agentkit.pm import Decision, Mode
+from agentkit.pm import Decision, Mode, pm_decision
 from agentkit.secrets import missing_secrets, provision_fingerprint
 from agentkit.syslayout import load_layout
 from agentkit.taskflow import (
@@ -309,6 +309,15 @@ def _attach_report(ctx: Ctx, rel: db.ReleaseRow, environment: str, report: Path)
         log.warning("could not attach deploy report: %s", exc)
 
 
+def _limit_reached(ctx: Ctx, rel: db.ReleaseRow) -> bool:
+    """A deploy never starts at the usage limit: a deployer that cannot run would look like a failed deploy."""
+    decision = pm_decision(ctx)
+    if decision.mode is not Mode.STOP:
+        return False
+    log.info("deploy of %s waits: %s", rel.version, decision.reason)
+    return True
+
+
 def on_built(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
     for environment in auto_envs(ctx):
         problems = preflight_problems(ctx, rel, environment)
@@ -322,12 +331,16 @@ def on_built(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
                 "built",
             )
             return rel
+    if _limit_reached(ctx, rel):
+        return rel
     deploying = db.update_release(ctx.conn, rel, ctx.now(), step="deploying_staging")
     return on_deploying_staging(ctx, d, deploying)
 
 
 def on_deploying_staging(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
     for environment in auto_envs(ctx):
+        if _limit_reached(ctx, rel):
+            return rel  # still deploying: continues on the first run after the reset
         if not _deploy(ctx, d, rel, environment):
             return _fail(
                 ctx,
@@ -379,12 +392,16 @@ def on_awaiting_production(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.Rele
                 rel.step,
             )
             return rel
+    if _limit_reached(ctx, rel):
+        return rel
     deploying = db.update_release(ctx.conn, rel, ctx.now(), step="deploying_production")
     return on_deploying_production(ctx, d, deploying)
 
 
 def on_deploying_production(ctx: Ctx, d: Decision, rel: db.ReleaseRow) -> db.ReleaseRow:
     for environment in human_envs(ctx):
+        if _limit_reached(ctx, rel):
+            return rel  # still deploying: continues on the first run after the reset
         if not _deploy(ctx, d, rel, environment):
             return _fail(
                 ctx,

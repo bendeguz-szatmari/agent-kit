@@ -127,7 +127,8 @@ class Gate:
         return steps
 
     def run(self, sha: str, subject: str, ref: str = "", report: bool = True) -> GateResult:
-        stamp = self.clock.now().strftime("%Y%m%dT%H%M%S")
+        started = self.clock.now()
+        stamp = started.strftime("%Y%m%dT%H%M%S")
         safe_ref = re.sub(r"[^A-Za-z0-9._-]+", "_", ref or subject)
         log_path = self.log_dir / f"gate-{safe_ref}-{sha[:12]}-{stamp}.log"
         name = self.profile.gate.status_name
@@ -139,7 +140,7 @@ class Gate:
         db.add_gate_run(
             self.conn,
             db.GateRunRow(
-                started_at=iso(self.clock.now()),
+                started_at=iso(started),
                 subject=subject,
                 sha=sha,
                 steps_json=json.dumps([asdict(s) for s in steps]),
