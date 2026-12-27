@@ -62,6 +62,7 @@ from agentkit.syslayout import load_layout
 log = logging.getLogger(__name__)
 Emit = Callable[[str], None]
 DOCKER_PING_TIMEOUT_S = 10.0
+MAX_COMMAND_TIMEOUT_S = 1800.0
 
 
 class AgentBackend(Protocol):
@@ -148,6 +149,17 @@ class Runtime:
 # --- operations ------------------------------------------------------------------------------------------
 
 
+def foreground_env(timeout_s: float) -> dict[str, str]:
+    """Commands run in the foreground for up to 30 minutes. By default Claude Code moves a command to the
+    background after 2 (at most 10) minutes, and the agent then polls its output with its whole context."""
+    limit = str(int(min(MAX_COMMAND_TIMEOUT_S, timeout_s) * 1000))
+    return {
+        "BASH_DEFAULT_TIMEOUT_MS": limit,
+        "BASH_MAX_TIMEOUT_MS": limit,
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    }
+
+
 def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
     ws = rt.workspace(call.project)
     if call.bundle is not None:
@@ -156,7 +168,8 @@ def do_agent(rt: Runtime, call: AgentCall, emit: Emit) -> AgentReply:
         clone = ws.existing_clone(call.workspace)
     remove_paths(clone, call.remove_paths)
     env = {
-        **rt.env,
+        **foreground_env(call.timeout_s),
+        **rt.env,  # the runner's env_file may override the limits
         **call.identity.env(),
         "AGENTKIT_ROLE": call.role,
         "AGENTKIT_TASK": call.task,
