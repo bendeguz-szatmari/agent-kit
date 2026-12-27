@@ -124,8 +124,8 @@ each role. Run `agentctl pm` to see it.
   `.agents/state/pause_until` and starts no agent before it. The interrupted run is recorded as `LIMITED`:
   the task keeps its step, spends no QA round and sends no message, and the same role continues from the
   committed work on the first run after the reset. A release waits before its deploy. Delete the file to
-  continue earlier, for example after buying more usage. An `api_retry` event with `error: rate_limit`
-  pauses in the same way when the run could not finish.
+  continue earlier, for example after buying more usage. A run that fails while Claude is
+  throttled (`api_retry` with `error: rate_limit`) also sets the pause, but stops its task as any failure does.
 - **`budget.usage_source: runs`** (recommended, for claude.ai subscriptions): every agent run reports the used
   share of the 5-hour and weekly windows (`rate_limit_event` in the stream), and agent-kit keeps the last
   values in `.agents/state/usage.json`. A value counts until its window resets, and the thresholds below

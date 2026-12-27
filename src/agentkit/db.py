@@ -389,6 +389,21 @@ def cost_since(conn: sqlite3.Connection, since_iso: str) -> float:
     return float(row.fetchone()["c"])
 
 
+def runs_since(conn: sqlite3.Connection, since_iso: str, task: str = "") -> list[RunRow]:
+    """Runs that ended since then, oldest first."""
+    sql = f"SELECT * FROM runs WHERE {RUN_ENDED} >= ? AND (? = '' OR task = ?) ORDER BY id"  # noqa: S608
+    return [_from_row(RunRow, r) for r in conn.execute(sql, (since_iso, task, task)).fetchall()]
+
+
+def run_log_paths(conn: sqlite3.Connection) -> list[str]:
+    return [str(r["log_path"]) for r in conn.execute("SELECT log_path FROM runs").fetchall()]
+
+
+def gate_runs_since(conn: sqlite3.Connection, since_iso: str, subject: str = "") -> list[GateRunRow]:
+    sql = "SELECT * FROM gate_runs WHERE started_at >= ? AND (? = '' OR subject = ?) ORDER BY id"
+    return [_from_row(GateRunRow, r) for r in conn.execute(sql, (since_iso, subject, subject)).fetchall()]
+
+
 def estimated_cost_since(conn: sqlite3.Connection, since_iso: str) -> bool:
     sql = f"SELECT 1 FROM runs WHERE cost_estimated AND {RUN_ENDED} >= ? LIMIT 1"  # noqa: S608
     return conn.execute(sql, (since_iso,)).fetchone() is not None
@@ -495,3 +510,11 @@ def record_notification(conn: sqlite3.Connection, event: str, subject: str, sent
         conn.execute(
             "INSERT INTO notifications(event, subject, sent_at) VALUES (?, ?, ?)", (event, subject, sent_at)
         )
+
+
+def last_notification(conn: sqlite3.Connection, event: str, subject: str) -> str:
+    """When this notification was last sent; '' if never."""
+    row = conn.execute(
+        "SELECT MAX(sent_at) AS at FROM notifications WHERE event = ? AND subject = ?", (event, subject)
+    )
+    return str(row.fetchone()["at"] or "")
