@@ -7,6 +7,8 @@ from collections.abc import Callable
 import pytest
 from harness import STATUS_NAME, Project, discord, git, task_md
 
+from agentkit import db
+
 pytestmark = pytest.mark.e2e
 
 
@@ -74,6 +76,13 @@ def test_rebase_conflict_resolved_by_developer(make_project: Callable[..., Proje
     assert row.step == "review"
     assert row.head_sha == new_head
     assert project.forge.comments == []
+    conn = db.open_db(project.paths.db)
+    try:
+        purposes = [(r.role, r.purpose) for r in reversed(db.runs_for(conn, "T-0001"))]
+    finally:
+        conn.close()
+    assert purposes[-2:] == [("developer", "rebase"), ("qa", "rebase")]
+    assert {purpose for _, purpose in purposes[:-2]} == {""}
 
 
 def test_rebase_conflict_unresolved_needs_human_with_mr_comment(make_project: Callable[..., Project]) -> None:

@@ -92,6 +92,7 @@ class UsageReport:
     limited: list[Incident] = field(default_factory=list)
     timeouts: list[Incident] = field(default_factory=list)
     failed_gates: list[Incident] = field(default_factory=list)
+    rebases: list[Incident] = field(default_factory=list)  # agent runs only: a clean rebase needs none
     gate_runs: int = 0
     repeated_reads: list[RepeatedRead] = field(default_factory=list)
     commands: list[CommandUse] = field(default_factory=list)
@@ -253,6 +254,9 @@ def collect_usage(
         timeouts=[_incident(r, r.row.reason) for r in runs if r.row.reason.startswith("timed out")],
         failed_gates=[
             Incident(g.started_at, g.subject, "gate", _failed_steps(g)) for g in gates if g.result != "success"
+        ],
+        rebases=[
+            _incident(r, f"{r.row.status} {r.row.reason}".strip()) for r in runs if r.row.purpose == db.REBASE
         ],
         gate_runs=len(gates),
         repeated_reads=_repeated_reads(runs),
