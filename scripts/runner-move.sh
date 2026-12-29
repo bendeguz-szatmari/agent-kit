@@ -15,6 +15,7 @@ readonly MOVE_STAGING_SUFFIX=".agentkit-move"
 readonly MOVE_ASIDE_SUFFIX=".agentkit-old"
 readonly MOVE_STOP_TRIES=20
 MOVE_SESSION_STOPPED=0
+RUNNER_ROOT_ASKED="" # the --runner-root given, if the runner root became a directory in it
 
 # The runner root of the existing install; empty without one.
 installed_runner_root() {
@@ -25,6 +26,37 @@ runner_move_needed() {
   local old
   old="$(installed_runner_root)"
   [[ -n "$old" && "$old" != "$RUNNER_ROOT" ]] && id -u "$RUNNER_USER" >/dev/null 2>&1
+}
+
+root_only_dir() {
+  [[ -d "$1" && ! -L "$1" && "$(stat -c %u "$1")" == 0 && $((8#$(stat -c %a "$1") & 8#022)) -eq 0 ]]
+}
+
+# A directory that may become root's: no mount point, and nothing in it but the runner root (also half moved).
+holds_only_runner_root() {
+  local dir="$1" name entries entry
+  name="$(basename "$RUNNER_ROOT")"
+  [[ -d "$dir" && ! -L "$dir" && -z "$(mounts_in "$(readlink -f "$dir")")" ]] || return 1
+  entries="$(ls -A "$dir" 2>/dev/null)" || return 1
+  while IFS= read -r entry; do
+    case "$entry" in
+      "" | "$name" | "$name$MOVE_STAGING_SUFFIX" | "$name$MOVE_ASIDE_SUFFIX") ;;
+      *) return 1 ;;
+    esac
+  done <<<"$entries"
+}
+
+# The parent of the runner root must be root's. If the parent of a new --runner-root DIR is not and is used for
+# other things too (the top of a data disk, a home directory), DIR becomes that parent: the runner root is
+# DIR/runner. The same DIR gives the same result when the command is run again.
+choose_runner_root() {
+  local parent
+  [[ "$RUNNER_ROOT" != "$(installed_runner_root)" ]] || return 0
+  parent="$(dirname "$RUNNER_ROOT")"
+  [[ -d "$parent" && ! -L "$parent" ]] || return 0
+  root_only_dir "$parent" || holds_only_runner_root "$parent" && return 0
+  RUNNER_ROOT_ASKED="$RUNNER_ROOT"
+  RUNNER_ROOT="$RUNNER_ROOT/runner"
 }
 
 nearest_existing_dir() {
@@ -50,7 +82,7 @@ check_move_target() {
     || die "cannot move the runner root from $old to $new: one is inside the other"
   mounts="$(mounts_in "$old")"
   [[ -z "$mounts" ]] || die "cannot move the runner root $old: something is mounted there ($(tr '\n' ' ' <<<"$mounts"))"
-  [[ -z "$(mounts_in "$new")" ]] || die "$new is a mount point; use a directory below it, e.g. $new/agentkit/runner"
+  [[ -z "$(mounts_in "$new")" ]] || die "$new is a mount point; use a directory below it, e.g. $new/agentkit"
   if [[ -L "$new" ]]; then
     # the link an earlier move left there: moving back replaces it
     [[ "$(readlink -f "$new")" == "$(readlink -f "$old")" ]] || die "$new is a symlink; use a real path"
@@ -68,7 +100,9 @@ check_move_target() {
 check_move_access() {
   local dir user parent
   parent="$(dirname "$RUNNER_ROOT")"
-  [[ ! -e "$parent" && ! -L "$parent" ]] || check_runner_root_parent
+  check_runner_root_parent
+  # A parent that is not root's yet gets its mode later: what counts is the way to it.
+  [[ ! -d "$parent" ]] || root_only_dir "$parent" || parent="$(dirname "$parent")"
   dir="$(nearest_existing_dir "$parent")"
   for user in "$RUNNER_USER" "$ORCH_USER"; do
     runuser -u "$user" -- test -x "$dir" || die "$user cannot enter $dir, so $RUNNER_ROOT would not be usable"
@@ -83,6 +117,8 @@ plan_runner_move() {
   runner_move_needed || return 0
   old="$(installed_runner_root)"
   check_move_access
+  [[ -z "$RUNNER_ROOT_ASKED" ]] \
+    || log "  note:     $(dirname "$RUNNER_ROOT_ASKED") is not root's, so $RUNNER_ROOT_ASKED will be, with the runner root in it"
   if [[ -d "$old" && ! -L "$old" ]]; then
     check_move_target "$old" "$RUNNER_ROOT"
     log "  move:     runner root $old ($(human_bytes "$(used_bytes "$old")")) -> $RUNNER_ROOT" \
@@ -169,12 +205,12 @@ move_runner_root() {
   old="$(installed_runner_root)"
   log "== runner root: $old -> $new"
   check_move_access
-  check_runner_root_parent
   stop_runner_session
   # Again, now that nothing writes there any more.
   if [[ -d "$old" && ! -L "$old" ]]; then
     (check_move_target "$old" "$new") || move_failed "the runner root stays in $old"
   fi
+  (prepare_runner_root_parent) || move_failed "the runner root stays in $old"
   move_runner_data "$old" "$new" || move_failed "moving the runner root failed; fix the problem and re-run the same command"
   usermod -d "$new" "$RUNNER_USER" || move_failed "could not change the home of $RUNNER_USER to $new; re-run the same command"
   rewrite_runner_root "$old" "$new"
