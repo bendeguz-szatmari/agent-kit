@@ -140,7 +140,7 @@ start_runner_daemon() {
     as_runner dockerd-rootless-setuptool.sh install
   fi
   wait_for_runner_docker
-  as_runner docker info --format '{{.SecurityOptions}}' | grep -q rootless \
+  grep -q rootless < <(as_runner docker info --format '{{.SecurityOptions}}') \
     || die "the Docker daemon at $(runner_docker_host) is not rootless"
   log "rootless Docker: $(runner_docker_host) (data root $(as_runner docker info --format '{{.DockerRootDir}}'))"
 }

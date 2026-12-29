@@ -144,7 +144,7 @@ distro_package_name() {
 
 package_installed() {
   case "$PKG_MANAGER" in
-    apt) dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' ;;
+    apt) grep -q 'install ok installed' < <(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) ;;
     dnf | zypper) rpm -q --whatprovides "$1" >/dev/null 2>&1 ;;
     pacman) pacman -Q "$1" >/dev/null 2>&1 ;;
     *) return 1 ;;
@@ -487,7 +487,7 @@ uv_target() {
     aarch64 | arm64) arch="aarch64" ;;
     *) die "no pinned uv build for $(uname -m); install uv yourself (or pass UV=/path/to/uv)" ;;
   esac
-  if compgen -G '/lib/ld-musl-*' >/dev/null || ldd --version 2>&1 | grep -qi musl; then libc="musl"; fi
+  if compgen -G '/lib/ld-musl-*' >/dev/null || grep -qi musl < <(ldd --version 2>&1); then libc="musl"; fi
   printf '%s-unknown-linux-%s' "$arch" "$libc"
 }
 
