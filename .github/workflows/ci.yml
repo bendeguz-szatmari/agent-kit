@@ -54,7 +54,7 @@ jobs:
         run: uv run mypy
 
       - name: Shellcheck
-        run: shellcheck -x install.sh scripts/deps.sh
+        run: uv run shellcheck -x install.sh scripts/deps.sh
 
       - name: Tests
         run: uv run pytest

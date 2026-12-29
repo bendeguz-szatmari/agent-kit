@@ -41,6 +41,8 @@
 #
 # Both parts are idempotent.
 set -euo pipefail
+# With pipefail, never `cmd | grep -q`: grep stops at the first match, cmd dies of SIGPIPE and the match counts as
+# a failure. Use `grep -q ... < <(cmd)`, also in the sourced scripts (shellcheck can't see pipefail there).
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly KIT_DIR
@@ -567,7 +569,7 @@ ensure_orchestrator_user() {
     useradd --create-home --shell /bin/bash "$ORCH_USER"
     log "created orchestrator user: $ORCH_USER"
   fi
-  if id -nG "$ORCH_USER" | tr ' ' '\n' | grep -qxE "$ADMIN_GROUPS_RE"; then
+  if grep -qxE "$ADMIN_GROUPS_RE" < <(id -nG "$ORCH_USER" | tr ' ' '\n'); then
     die "orchestrator user $ORCH_USER is in an admin group ($(id -nG "$ORCH_USER" | tr ' ' '\n' | grep -xE "$ADMIN_GROUPS_RE" | tr '\n' ' '))." \
       "Use a dedicated non-admin user (default: $DEFAULT_ORCH_USER) or remove it from those groups."
   fi
@@ -587,13 +589,13 @@ ensure_orchestrator_user() {
 
 verify_sudoers_effective() {
   require_sudoers_includedir
-  sudo -l -U "$ORCH_USER" 2>/dev/null | grep -qF "$RUNNER_EXEC" \
+  grep -qF "$RUNNER_EXEC" < <(sudo -l -U "$ORCH_USER" 2>/dev/null) \
     || die "sudo does not apply $SUDOERS_FILE for $ORCH_USER (check: sudo -l -U $ORCH_USER)"
   if ! deploy_needed; then
     log "sudoers: verified with sudo -l -U $ORCH_USER (deploy is off: no deploy rule)"
     return 0
   fi
-  sudo -l -U "$RUNNER_USER" 2>/dev/null | grep -qF "$BIN_DIR/agentkit-deploy" \
+  grep -qF "$BIN_DIR/agentkit-deploy" < <(sudo -l -U "$RUNNER_USER" 2>/dev/null) \
     || die "sudo does not apply $SUDOERS_FILE for $RUNNER_USER (check: sudo -l -U $RUNNER_USER)"
   log "sudoers: verified with sudo -l -U $ORCH_USER and sudo -l -U $RUNNER_USER"
 }
@@ -648,10 +650,10 @@ ensure_runner_user() {
   install -d -o "$RUNNER_USER" -g "$(id -gn "$RUNNER_USER")" -m 0750 "$RUNNER_ROOT"
   local group
   group="$(id -gn "$ORCH_USER")"
-  if id -nG "$RUNNER_USER" | tr ' ' '\n' | grep -qxF "$group"; then
+  if grep -qxF "$group" < <(id -nG "$RUNNER_USER" | tr ' ' '\n'); then
     die "$RUNNER_USER is in $ORCH_USER's group $group; remove it (gpasswd -d $RUNNER_USER $group)"
   fi
-  if id -nG "$RUNNER_USER" | tr ' ' '\n' | grep -qxE "$ADMIN_GROUPS_RE"; then
+  if grep -qxE "$ADMIN_GROUPS_RE" < <(id -nG "$RUNNER_USER" | tr ' ' '\n'); then
     die "$RUNNER_USER must not be in sudo/wheel/adm/docker"
   fi
   log "runner root: $RUNNER_ROOT (owner $RUNNER_USER, 0750)"
@@ -706,7 +708,7 @@ write_runner_config() {
 protect_project() {
   chmod o-rwx "$PROJECT"
   if command -v getfacl >/dev/null 2>&1 \
-    && getfacl -R -p "$PROJECT" 2>/dev/null | grep -qE "^(default:)?user:$RUNNER_USER:"; then
+    && grep -qE "^(default:)?user:$RUNNER_USER:" < <(getfacl -R -p "$PROJECT" 2>/dev/null); then
     setfacl -R -x "u:$RUNNER_USER" "$PROJECT" 2>/dev/null || warn "could not remove every $RUNNER_USER ACL entry"
     find "$PROJECT" -type d -exec setfacl -d -x "u:$RUNNER_USER" {} + 2>/dev/null || true
     log "acl: removed $RUNNER_USER entries from $PROJECT"
@@ -776,7 +778,7 @@ project_in_admin_mode() { [[ -f "$PROJECT/.agents/profile.yaml" ]] && grep -q '^
 
 # Older versions let the deploy user run git in the agent-owned repository; it now uses its own mirror.
 remove_stale_safe_directory() {
-  if git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$PROJECT"; then
+  if grep -qxF "$PROJECT" < <(git config --system --get-all safe.directory 2>/dev/null); then
     git config --system --fixed-value --unset-all safe.directory "$PROJECT"
     log "git safe.directory (system) removed for $PROJECT (no longer needed)"
   fi
