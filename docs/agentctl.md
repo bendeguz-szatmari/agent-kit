@@ -5,7 +5,7 @@ All commands accept `--project <path>` (by default the git root of the cwd) and 
 | Command | What it does |
 |---|---|
 | `agentctl new "<title>" [--no-edit]` | creates `backlog/T-NNNN-<slug>.md` (status `idea`) and opens `$EDITOR` |
-| `agentctl status [<id>]` | tasks and releases table, plus interrupted deploys. With an ID: runs, gate runs and the blocked reason |
+| `agentctl status [<id>] [--all]` | first line: is the pipeline paused, or waiting for a usage limit. Then the open tasks: running, in review, blocked, needs_human, not started; then releases and interrupted deploys. Merged, dropped and `idea` tasks are only counted; `--all` (or `agentctl status all`) lists them too. With an ID: runs, gate runs and the blocked reason |
 | `agentctl resume <id>` | resumes a blocked or needs_human task from its step |
 | `agentctl resume release <version>` | resumes a `build_failed` / `deploy_failed` release |
 | `agentctl retry <id> [--yes]` | restarts from planning and discards the branch (asks for confirmation) |
