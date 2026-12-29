@@ -20,6 +20,7 @@ from agentkit.backlog import (
     FILE_RE,
     BacklogError,
     Status,
+    Task,
     next_task_id,
     parse_backlog,
     read_backlog_dir,
@@ -36,13 +37,15 @@ from agentkit.locks import LockBusyError, exclusive
 from agentkit.notify import render_for, route
 from agentkit.orchestrator import make_ctx
 from agentkit.paths import ProjectPaths, find_project_root
-from agentkit.pm import pm_decision
-from agentkit.procs import SubprocessRunner, dry_run_enabled
+from agentkit.pm import Mode, pm_decision
+from agentkit.procs import CommandError, SubprocessRunner, dry_run_enabled
 from agentkit.profile import DeployDisabledError, ProfileError, Severity, load_profile
 from agentkit.releaseflow import builder, ingest_deploy_results
 from agentkit.report import chat_message, render_report
 from agentkit.reportcollect import ReportError, collect
+from agentkit.runnerconfig import RunnerConfigError
 from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
+from agentkit.statusview import pipeline_line, task_lines, waiting_rows
 from agentkit.syslayout import load_layout
 from agentkit.taskflow import reset_for_retry, resume_row
 from agentkit.usage import collect_usage
@@ -133,10 +136,25 @@ def cmd_new(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _status_context(args: argparse.Namespace) -> tuple[dict[str, Task], str, str]:
+    """Backlog tasks, why the pm stops the pipeline (or ''), and a problem to show. `status` still prints the
+    database part when the profile or the backlog is broken."""
+    try:
+        ctx = ctx_from(args, need_forge=False)
+        decision = pm_decision(ctx)
+        stop_reason = decision.reason if decision.mode is Mode.STOP else ""
+    except (CliError, CommandError, RunnerConfigError) as exc:
+        return {}, "", str(exc)
+    try:
+        return ctx.backlog(), stop_reason, ""
+    except (BacklogError, CommandError) as exc:
+        return {}, stop_reason, f"backlog on {ctx.admin.default_ref} is invalid: {exc}"
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     paths = paths_from(args)
     conn = db.open_db(paths.db)
-    if args.id:
+    if args.id and args.id != "all":
         row = db.get_task(conn, args.id)
         if row is None:
             raise CliError(f"{args.id} is not in the pipeline")
@@ -150,11 +168,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         for gate in db.gate_runs_for(conn, args.id):
             print(f"  {gate.started_at} {gate.sha[:10]} {gate.result:<8} {gate.summary}")
         return EXIT_OK
-    print(f"{'ID':<8} {'STEP':<12} {'QA':>3} {'GATE':<8} {'UPDATED':<20} {'TITLE':<40} MR/PR")
-    for row in db.list_tasks(conn):
-        print(
-            f"{row.id:<8} {row.step:<12} {row.qa_round:>3} {row.gate_result or '-':<8} {row.updated_at:<20} {row.title[:40]:<40} {row.mr_url}"
-        )
+    tasks, stop_reason, problem = _status_context(args)
+    print(pipeline_line(paths.paused.exists(), stop_reason) + "\n")
+    rows = db.list_tasks(conn)
+    rows += waiting_rows(tasks, [r.id for r in rows])
+    print("\n".join(task_lines(rows, show_all=args.all or args.id == "all")))
+    if problem:
+        print(f"agentctl: tasks that are not started are missing here: {problem}", file=sys.stderr)
     releases = db.list_releases(conn)
     if releases:
         print(f"\n{'VERSION':<12} {'STEP':<22} MR/PR")
@@ -553,7 +573,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("new", cmd_new, "create a backlog task (status idea)")
     p.add_argument("title")
     p.add_argument("--no-edit", action="store_true")
-    add("status", cmd_status, "pipeline overview or one task").add_argument("id", nargs="?")
+    p = add("status", cmd_status, "pipeline overview or one task")
+    p.add_argument("id", nargs="?", help="a task ID, or `all` (same as --all)")
+    p.add_argument("--all", action="store_true", help="also list merged, dropped and idea tasks")
     p = add("resume", cmd_resume, "resume a task or `release <version>`")
     p.add_argument("target")
     p.add_argument("version", nargs="?")
