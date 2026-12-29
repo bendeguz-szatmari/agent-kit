@@ -351,13 +351,17 @@ def check_runner_move(container: str) -> None:
     """--update --runner-root moves the runner's home to another file system and back."""
     old, new = "/var/lib/agentkit-runner", "/mnt/big/agentkit/runner"
     ok(container, RUNNER_FILES)
-    move = f"--yes --runner-root {new}"
+    # The disk and the directory on it belong to a user, who has other files on the disk.
+    asked = "/mnt/big/agentkit"
+    ok(container, f"touch /mnt/big/other && install -d -m 0700 {asked} && chown 4242:4242 /mnt/big {asked}")
+    move = f"--yes --runner-root {asked}"
 
     refused = sh(container, INSTALL.replace("--system", f"--system --runner-root {new}"))
     assert refused.returncode != 0 and "install.sh --update --runner-root" in refused.stderr, refused.stderr
-    dry = ok(container, UPDATE.format(f"--dry-run --runner-root {new}"))
-    assert f"move:     runner root {old} (" in dry, dry
-    ok(container, f"test ! -e /mnt/big/agentkit && test ! -L {old}")
+    dry = ok(container, UPDATE.format(f"--dry-run --runner-root {asked}"))
+    assert f"move:     runner root {old} (" in dry and f"-> {new}" in dry, dry
+    assert ok(container, f"stat -c '%u %a' {asked}").strip() == "4242 700"
+    ok(container, f"test ! -e {new} && test ! -L {old}")
 
     subprocess.run(
         ["docker", "exec", "-d", container, "runuser", "-u", "agentkit-runner", "--", "sleep", "3000"], check=True
@@ -371,10 +375,14 @@ def check_runner_move(container: str) -> None:
     moved = ok(container, UPDATE.format(move), timeout=INSTALL_TIMEOUT)
     assert f"runner root: now {new}" in moved, moved
     check_runner_root(container, new)
+    assert ok(container, f"stat -c '%u %a' {asked}").strip() == "0 755"
+    assert ok(container, "stat -c %u /mnt/big").strip() == "4242"
     assert ok(container, f"readlink {old}").strip() == new
     ok(container, f"test ! -e {old}.agentkit-old && test ! -e {new}.agentkit-move")
     again = ok(container, UPDATE.format("--yes"), timeout=INSTALL_TIMEOUT)
     assert "move:" not in again
+    same = ok(container, UPDATE.format(f"--dry-run --runner-root {asked}"))
+    assert "move:" not in same
 
     ok(container, UPDATE.format(f"--yes --runner-root {old}"), timeout=INSTALL_TIMEOUT)
     check_runner_root(container, old)

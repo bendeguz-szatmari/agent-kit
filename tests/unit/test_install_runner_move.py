@@ -115,3 +115,63 @@ def test_config_files_name_the_new_root(tmp_path: Path) -> None:
         "runner_user: r\nrunner_root: /b/new\nexchange_root: /a/old-x\nenv_file: /b/new/runner.env\n"
     )
     assert "runner_root: /b/new\n" in (tmp_path / "layout.yaml").read_text(encoding="utf-8")
+
+
+CHOOSE = 'CONFIG_DIR=/nonexistent RUNNER_ROOT="$1"\nchoose_runner_root\nprintf %s "$RUNNER_ROOT"'
+
+
+def test_a_shared_parent_puts_the_runner_root_one_level_deeper(tmp_path: Path) -> None:
+    (tmp_path / "other").touch()
+    asked = tmp_path / "agentkit"
+
+    first = bash(CHOOSE, asked)
+    assert first.stdout == f"{asked}/runner", first.stderr
+
+    (asked / "runner.agentkit-move").mkdir(parents=True)  # interrupted: the same command goes on
+    assert bash(CHOOSE, asked).stdout == f"{asked}/runner"
+
+
+def test_a_usable_parent_keeps_the_runner_root(tmp_path: Path) -> None:
+    own = tmp_path / "own"
+    own.mkdir()
+    for target in (own / "runner", tmp_path / "missing" / "runner", Path("/usr/agentkit-runner")):
+        assert bash(CHOOSE, target).stdout == str(target)
+
+
+def test_the_installed_runner_root_is_never_changed(tmp_path: Path) -> None:
+    (tmp_path / "other").touch()
+    root = tmp_path / "runner"
+    (tmp_path / "layout.yaml").write_text(f"runner_root: {root}\n", encoding="utf-8")
+
+    assert bash(CHOOSE.replace("/nonexistent", '"$2"'), root, tmp_path).stdout == str(root)
+
+
+PREPARE = """RUNNER_ROOT="$1"
+chown() { echo "chown $* in $PWD"; touch "$0.owned"; }
+stat() { if [[ "$2" == %u && -e "$0.owned" ]]; then echo 0; else command stat "$@"; fi; }
+prepare_runner_root_parent
+"""
+
+
+def test_a_parent_of_its_own_becomes_roots(tmp_path: Path) -> None:
+    parent = tmp_path / "own"
+    parent.mkdir(mode=0o700)
+    script = PREPARE.replace("$0.owned", str(tmp_path / "owned"))
+
+    result = bash(script, parent / "runner")
+
+    assert result.returncode == 0, result.stderr
+    assert f"chown root:root . in {parent}" in result.stdout
+    assert parent.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_parent_with_other_files_is_left_alone(tmp_path: Path) -> None:
+    parent = tmp_path / "shared"
+    parent.mkdir(mode=0o700)
+    (parent / "photos").mkdir()
+
+    result = bash(PREPARE.replace("$0.owned", str(tmp_path / "owned")), parent / "runner")
+
+    assert result.returncode != 0 and "holds other files" in result.stderr
+    assert "chown" not in result.stdout
+    assert parent.stat().st_mode & 0o777 == 0o700

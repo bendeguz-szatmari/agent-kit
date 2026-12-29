@@ -176,7 +176,7 @@ glob characters. The tables in these docs use the defaults.
 | `--bin-dir DIR` | `/usr/local/bin` | the entry point symlinks; also the paths in the sudoers rules, sudo's `secure_path`, the deployer's command and the runner transport |
 | `--etc-dir DIR` | `/etc/agentkit` | `layout.yaml`, `install.conf`, `projects/`, `deploy.d/`, `runner.yaml`, `agent.env` |
 | `--state-dir DIR` | `/var/lib/agentkit` | the exchange dir (`exchange/`) and the deploy state dirs (`<project>/`) |
-| `--runner-root DIR` | `/var/lib/agentkit-runner` | the runner user's home (Claude login, tool caches), the agents' workspaces (`<project>/`) and their temp files (`.tmp/`). Its parent must be root-owned and not group/world-writable; a missing parent is created that way |
+| `--runner-root DIR` | `/var/lib/agentkit-runner` | the runner user's home (Claude login, tool caches), the agents' workspaces (`<project>/`) and their temp files (`.tmp/`). Its parent must be root-owned and not group/world-writable; the installer [sees to that](#moving-the-workspaces-to-another-disk) |
 | `--deploy-home DIR` | `useradd` default | home of a newly created deploy user |
 
 `./install.sh [options] --print-layout` prints the effective layout and exits (no root needed). Only
@@ -198,15 +198,18 @@ The runner root grows with every project: clones, build output, dependency cache
 download. To move it off the system disk:
 
 ```bash
-sudo ./install.sh --update --runner-root /mnt/data/agentkit/runner --dry-run   # checks and shows sizes
-sudo ./install.sh --update --runner-root /mnt/data/agentkit/runner
+sudo ./install.sh --update --runner-root /mnt/data/agentkit --dry-run   # checks and shows sizes
+sudo ./install.sh --update --runner-root /mnt/data/agentkit
 ```
 
 The interactive upgrade does the same when you change `runner_root` in its list of options.
 
-- **Choose** a directory that doesn't exist yet or is empty, not a mount point itself. Its parent must belong
-  to root. If the disk's top directory doesn't, name a new directory in between, as in the example: `agentkit/`
-  is created root-owned. The file system must support Unix permissions and ACLs and not be mounted `noexec`.
+- **Choose** a directory that doesn't exist yet or is empty, not a mount point itself. The file system must support Unix permissions and ACLs and not be mounted `noexec`.
+- **Ownership is set for you.** Only root may be able to replace the runner root, so its parent must belong to
+  root. A missing parent is created that way, and one that holds nothing else is given to root (0755). A parent
+  with other files that isn't root's, such as the top of your data disk, is left alone: the directory you
+  named becomes root's and the runner root is `runner/` in it, here `/mnt/data/agentkit/runner`. `--dry-run`
+  shows the final path.
 - **What happens:** the pipelines are paused and backed up as in every update. The runner's Docker and other
   services stop, everything is copied (or renamed on the same file system), the runner's home and
   `runner.yaml` are changed, the old copy is deleted, and Docker starts again. The Claude login and the caches move along.

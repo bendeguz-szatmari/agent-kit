@@ -297,6 +297,7 @@ finalize_layout() {
     valid_layout_path "$value" \
       || die "invalid ${pair%%:*}: '$value' (absolute path without '..', spaces or glob characters)"
   done
+  choose_runner_root
   if [[ -n "$DOCKER_DATA_DIR" ]]; then
     DOCKER_DATA_DIR="$(strip_trailing_slashes "$DOCKER_DATA_DIR")"
     valid_layout_path "$DOCKER_DATA_DIR" || die "invalid --docker-data-dir: '$DOCKER_DATA_DIR'"
@@ -603,24 +604,37 @@ verify_sudoers_effective() {
 # --------------------------------------------------------------------------------------------------
 
 # The orchestrator opens the runner's outbox from the parent of the runner root downwards without
-# following symlinks; that parent must not be replaceable by anyone but root.
+# following symlinks; nobody but root may replace entries in that parent. Changes nothing.
 check_runner_root_parent() {
-  local parent owner mode
+  local parent
   parent="$(dirname "$RUNNER_ROOT")"
-  [[ -d "$parent" ]] || install -d -o root -g root -m 0755 "$parent"
   [[ ! -L "$parent" ]] || die "$parent (parent of the runner root) must not be a symlink"
   [[ ! -L "$RUNNER_ROOT" ]] || runner_move_needed \
     || die "the runner root $RUNNER_ROOT is a symlink to $(readlink "$RUNNER_ROOT");" \
       "after an interrupted move, re-run install.sh --update --runner-root $(readlink "$RUNNER_ROOT")"
-  owner="$(stat -c '%u' "$parent")"
-  mode="$(stat -c '%a' "$parent")"
-  [[ "$owner" == "0" && $((8#$mode & 8#022)) -eq 0 ]] \
-    || die "$parent (parent of the runner root) must be owned by root and not group/world-writable;" \
-      "a new directory in between is created that way, e.g. --runner-root $parent/agentkit/runner"
+  [[ ! -e "$parent" ]] || root_only_dir "$parent" || holds_only_runner_root "$parent" \
+    || die "$parent (parent of the runner root) must be owned by root and not group/world-writable, and it" \
+      "holds other files, so its owner is not changed; use a new directory, e.g. --runner-root $parent/agentkit"
+}
+
+# Creates the parent, or gives it the owner and mode it needs if it holds nothing but the runner root.
+prepare_runner_root_parent() {
+  local parent
+  check_runner_root_parent
+  parent="$(dirname "$RUNNER_ROOT")"
+  if [[ ! -e "$parent" ]]; then
+    install -d -o root -g root -m 0755 "$parent"
+  elif ! root_only_dir "$parent"; then
+    # From inside, checked again there: its owner could still swap the path for a link.
+    (cd "$parent" && holds_only_runner_root . && chown root:root . && chmod 0755 .) \
+      || die "could not make $parent (parent of the runner root) root's"
+    log "$parent (parent of the runner root) now belongs to root (0755)"
+  fi
+  root_only_dir "$parent" || die "$parent (parent of the runner root) must be owned by root and not group/world-writable"
 }
 
 ensure_runner_user() {
-  check_runner_root_parent
+  prepare_runner_root_parent
   if id -u "$RUNNER_USER" >/dev/null 2>&1; then
     log "runner user exists: $RUNNER_USER"
   else
