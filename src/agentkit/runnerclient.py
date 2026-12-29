@@ -38,6 +38,8 @@ from agentkit.runnerproto import (
     RebaseCall,
     RebaseReply,
     StepSpec,
+    SweepCall,
+    SweepReply,
 )
 
 log = logging.getLogger(__name__)
@@ -279,6 +281,23 @@ class RunnerClient:
             )
         except (RunnerError, ValidationError) as exc:
             log.warning("runner cleanup of %s failed: %s", workspace, exc)
+
+    def sweep(self, keep: Sequence[str]) -> None:
+        """Remove R's old workspaces and outbox entries that belong to none of `keep`; never fatal."""
+        try:
+            call = SweepCall(project=self.project, keep=tuple(keep))
+            reply = SweepReply.model_validate_json(self._call("sweep", call, 600))
+        except (RunnerError, ValidationError) as exc:
+            log.warning("runner sweep failed: %s", exc)
+            return
+        if reply.removed:
+            log.info("removed %d leftover(s) from the runner's work area", reply.removed)
+        if reply.failed:
+            log.warning(
+                "could not remove all of these leftovers in %s: %s",
+                self.layout.workspace_root,
+                ", ".join(repr(name) for name in reply.failed),
+            )
 
 
 def _append_log(log_path: Path, reply: ExecReply) -> None:

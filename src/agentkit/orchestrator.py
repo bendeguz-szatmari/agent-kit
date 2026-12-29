@@ -116,6 +116,13 @@ def make_ctx(
 # --- maintenance -----------------------------------------------------------------------------------------
 
 
+def sweep_workspaces(ctx: Ctx) -> None:
+    """Remove runner workspaces that no task or release needs any more (failed cleanups, killed runs)."""
+    keep = [t.id for t in db.list_tasks(ctx.conn) if t.step not in ("merged", "dropped")]
+    keep += [f"release-{r.version}" for r in db.list_releases(ctx.conn) if r.step == "release_mr_open"]
+    ctx.client.sweep(keep)
+
+
 def sync_reviews(ctx: Ctx, tasks: dict[str, Task]) -> None:
     for row in db.list_open_mrs(ctx.conn):
         task = tasks.get(row.id)
@@ -235,6 +242,7 @@ def run_once(ctx: Ctx) -> int:
         return EXIT_CONFIG
     cleanup_stale_selections(ctx)
     sync_reviews(ctx, tasks)
+    sweep_workspaces(ctx)
     if ctx.profile.admin_mode:
         tasks = ctx.backlog()  # merged tasks were just set to done in the admin repo
     resume_blocked(ctx, tasks)

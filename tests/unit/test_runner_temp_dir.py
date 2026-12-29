@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from agentkit import runnerwork
-from agentkit.runnerwork import TEMP_MAX_AGE_SECONDS, run_temp_dir
+from agentkit.runnerwork import STALE_AGE_SECONDS, run_temp_dir
 
 
 def test_temp_dir_is_set_and_removed(tmp_path: Path) -> None:
@@ -33,7 +33,7 @@ def test_leftovers_of_killed_runs_are_removed_when_old(tmp_path: Path) -> None:
     stale, recent = tmp_path / ".tmp" / "run-stale", tmp_path / ".tmp" / "run-recent"
     stale.mkdir(parents=True)
     recent.mkdir()
-    before = time.time() - TEMP_MAX_AGE_SECONDS - 60
+    before = time.time() - STALE_AGE_SECONDS - 60
     os.utime(stale, (before, before))
 
     with run_temp_dir(tmp_path, {}):

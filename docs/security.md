@@ -22,7 +22,7 @@ agentkit-runner ALL=(deploy) NOPASSWD: /usr/local/bin/agentkit-deploy check *, /
 ```
 
 - The orchestrator calls exactly `sudo -n -u agentkit-runner /usr/local/bin/agentkit-runner-exec
-  <agent|exec|rebase|cleanup>` with cwd `/`, a two-variable environment and a JSON request on stdin.
+  <agent|exec|rebase|cleanup|sweep>` with cwd `/`, a two-variable environment and a JSON request on stdin.
   `env_reset` + `!env_keep` drop everything else, so the GitLab or GitHub token never reaches the runner side.
 - The deployer agent (running as the runner user) calls exactly `sudo -n -u deploy
   /usr/local/bin/agentkit-deploy <subcommand> <project> <env> [<version>]`; the orchestrator puts this exact

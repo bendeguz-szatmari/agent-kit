@@ -15,12 +15,13 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 RESULT_PREFIX = "AGENTKIT-RUNNER-RESULT "
-SUBCOMMANDS = ("agent", "exec", "rebase", "cleanup")
+SUBCOMMANDS = ("agent", "exec", "rebase", "cleanup", "sweep")
 MAX_REQUEST_BYTES = 1_000_000
 MAX_PROMPT_CHARS = 300_000
 MAX_OUTPUT_CHARS = 200_000
 MAX_REPORT_BYTES = 64_000
 MAX_SPEC_FILES = 200
+MAX_SWEEP_FAILURES = 100
 MAX_SPEC_FILE_BYTES = 10 * 1024 * 1024
 ADMIN_DIR = ".agentkit"
 DEFAULT_MAX_BUNDLE_BYTES = 2 * 1024**3  # largest outbox bundle O copies back (runner.yaml: max_bundle_bytes)
@@ -124,8 +125,11 @@ class GitIdentity(Strict):
         }
 
 
-class Base(Strict):
+class ProjectCall(Strict):
     project: Name
+
+
+class Base(ProjectCall):
     workspace: Name
 
 
@@ -181,15 +185,22 @@ class CleanupCall(Base):
     pass
 
 
-CALLS: dict[str, type[Base]] = {
+class SweepCall(ProjectCall):
+    """Remove every old workspace and outbox entry of the project that belongs to none of `keep`."""
+
+    keep: tuple[Name, ...]
+
+
+CALLS: dict[str, type[ProjectCall]] = {
     "agent": AgentCall,
     "exec": ExecCall,
     "rebase": RebaseCall,
     "cleanup": CleanupCall,
+    "sweep": SweepCall,
 }
 
 
-def parse_call(subcommand: str, raw: str | bytes) -> Base:
+def parse_call(subcommand: str, raw: str | bytes) -> ProjectCall:
     model = CALLS.get(subcommand)
     if model is None:
         raise RequestError(f"unknown subcommand: {subcommand!r}")
@@ -242,6 +253,12 @@ class RebaseReply(Strict):
 
 class CleanupReply(Strict):
     removed: bool
+
+
+class SweepReply(Strict):
+    removed: Annotated[int, Field(ge=0)]
+    # work/... and outbox/... entries (partly) left behind, e.g. with files owned by container users
+    failed: tuple[RelPath, ...] = Field(default=(), max_length=MAX_SWEEP_FAILURES)
 
 
 def result_line(reply: BaseModel) -> str:
