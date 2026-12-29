@@ -22,7 +22,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,10 +49,12 @@ DIR_MODES = {"root": 0o711, "work": 0o700, "outbox": 0o755}
 MAX_REPORTS = 20
 # Below the runner root, next to the project directories (a project name never starts with a dot).
 TEMP_DIR = ".tmp"
-TEMP_MAX_AGE_SECONDS = 2 * 24 * 3600  # longer than any run
+STALE_AGE_SECONDS = 2 * 24 * 3600  # longer than any run
 INCOMING_REF = "refs/agentkit/incoming"
 ADMIN_REF = "refs/agentkit/admin"
 SPECS_PREFIX = "specs/"
+ADMIN_GIT_SUFFIX = ".admin.git"
+ADMIN_FILES = ("agents.json", "settings.json")
 SYSTEM_PATH = "/usr/bin:/bin"
 WRAPPER_GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": SYSTEM_PATH}
 WRAPPER_GIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
@@ -134,6 +136,24 @@ def remove_tree(path: Path) -> None:
     shutil.rmtree(path)
 
 
+def remove_what_is_possible(path: Path) -> bool:
+    """remove_tree that skips what this user may not delete (containers may leave files that only their own
+    users can delete) instead of stopping there; True when nothing is left."""
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        path.unlink()
+        return True
+    with contextlib.suppress(OSError):
+        path.chmod(stat.S_IRWXU)
+    for dirpath, dirnames, _files in os.walk(path):
+        for name in dirnames:
+            child = Path(dirpath) / name
+            if not child.is_symlink():
+                with contextlib.suppress(OSError):
+                    child.chmod(stat.S_IRWXU)
+    shutil.rmtree(path, ignore_errors=True)
+    return not path.exists()
+
+
 @contextlib.contextmanager
 def run_temp_dir(runner_root: Path, env: Mapping[str, str]) -> Iterator[dict[str, str]]:
     """`env` with a temp dir of this run's own below the runner root, removed at the end.
@@ -157,7 +177,7 @@ def run_temp_dir(runner_root: Path, env: Mapping[str, str]) -> Iterator[dict[str
 
 def _remove_stale_temp_dirs(parent: Path) -> None:
     """What killed runs left behind."""
-    limit = time.time() - TEMP_MAX_AGE_SECONDS
+    limit = time.time() - STALE_AGE_SECONDS
     for path in parent.glob("run-*"):
         with contextlib.suppress(FileNotFoundError):
             if path.lstat().st_mtime < limit:
@@ -212,6 +232,7 @@ class Workspace:
         if not (clone / ".git").is_dir():
             remove_tree(clone)
             self.git(self.layout.work, "init", "-q", str(clone))
+        os.utime(clone)  # in use again: not a leftover for sweep()
         self.git(clone, "rebase", "--abort", check=False)
         refspecs = [f"+refs/heads/{branch}:{INCOMING_REF}", *(f"+{ref}:{ref}" for ref in extra_refs)]
         self.git(clone, "fetch", "-q", "--no-tags", "--update-head-ok", str(source), *refspecs)
@@ -245,7 +266,7 @@ class Workspace:
     # --- admin repo mode -----------------------------------------------------------------------------
 
     def admin_git_dir(self, workspace: str) -> Path:
-        return self.layout.work / f"{workspace}.admin.git"
+        return self.layout.work / f"{workspace}{ADMIN_GIT_SUFFIX}"
 
     def admin_file(self, workspace: str, name: str) -> Path:
         """Per-workspace files next to (never inside) the clone: the agents and settings for claude."""
@@ -326,11 +347,55 @@ class Workspace:
         existed = clone.exists()
         remove_tree(clone)
         remove_tree(self.admin_git_dir(workspace))
-        for name in ("agents.json", "settings.json"):
+        for name in ADMIN_FILES:
             self.admin_file(workspace, name).unlink(missing_ok=True)
         for entry in self.layout.outbox.glob(f"{workspace}-*"):
             remove_tree(entry)
         return existed
+
+    def sweep(self, keep: Collection[str]) -> tuple[int, tuple[str, ...]]:
+        """Remove what failed cleanups and killed runs left in work/ and outbox/: entries that belong to no
+        workspace in `keep` and are older than any run (`agentctl` may be using a newer one right now).
+        Returns how many entries were removed, and the ones that are still (partly) there."""
+        kept = frozenset(keep)
+        prefixes = tuple(f"{name}-" for name in kept)
+        entries = [p for p in _entries(self.layout.work) if _workspace_of(p.name) not in kept]
+        entries += [p for p in _entries(self.layout.outbox) if not p.name.startswith(prefixes)]
+        limit = time.time() - STALE_AGE_SECONDS
+        removed = 0
+        failed: list[str] = []
+        for path in entries:
+            name = os.fsencode(path.relative_to(self.layout.workspace_root)).decode("utf-8", "replace")
+            try:
+                info = path.lstat()
+                if info.st_mtime >= limit:
+                    continue
+                gone = remove_what_is_possible(path)
+                if not gone:  # removing a part made it look new: keep its age, so the next run tries again
+                    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                log.warning("could not remove the leftover %s: %s", path, exc)
+                failed.append(name)
+                continue
+            if gone:
+                removed += 1
+            else:
+                failed.append(name)
+        return removed, tuple(failed)
+
+
+def _entries(directory: Path) -> list[Path]:
+    return sorted(directory.iterdir()) if directory.is_dir() else []
+
+
+def _workspace_of(name: str) -> str:
+    """The workspace an entry of work/ belongs to: its clone, or a file or git dir next to the clone."""
+    for suffix in (ADMIN_GIT_SUFFIX, *(f".{file}" for file in ADMIN_FILES)):
+        if name.endswith(suffix):
+            return name.removesuffix(suffix)
+    return name
 
 
 def inside(path: Path, root: Path) -> bool:

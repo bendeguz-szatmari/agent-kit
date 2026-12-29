@@ -1,4 +1,4 @@
-"""`agentkit-runner-exec <agent|exec|rebase|cleanup>`: the only code the orchestrator runs as the runner user.
+"""`agentkit-runner-exec <agent|exec|rebase|cleanup|sweep>`: the only code the orchestrator runs as the runner user.
 
 Started by the orchestrator through `sudo -n -u agentkit-runner` (env_reset), with one JSON request on
 stdin. Configuration comes only from the root-owned `<etc_dir>/runner.yaml` (agentkit.syslayout). Works only inside
@@ -30,18 +30,21 @@ from agentkit.runnerconfig import RunnerConfigError, child_env, load_runner_conf
 from agentkit.runnerproto import (
     ADMIN_DIR,
     MAX_REQUEST_BYTES,
+    MAX_SWEEP_FAILURES,
     SUBCOMMANDS,
     AgentCall,
     AgentReply,
-    Base,
     CleanupCall,
     CleanupReply,
     ExecCall,
     ExecReply,
     Layout,
+    ProjectCall,
     RebaseCall,
     RebaseReply,
     RequestError,
+    SweepCall,
+    SweepReply,
     parse_call,
     result_line,
 )
@@ -304,18 +307,25 @@ def do_cleanup(rt: Runtime, call: CleanupCall, emit: Emit) -> CleanupReply:
     return CleanupReply(removed=rt.workspace(call.project).cleanup(call.workspace))
 
 
+def do_sweep(rt: Runtime, call: SweepCall, emit: Emit) -> SweepReply:
+    removed, failed = rt.workspace(call.project).sweep(call.keep)
+    return SweepReply(removed=removed, failed=failed[:MAX_SWEEP_FAILURES])
+
+
 def handle(rt: Runtime, subcommand: str, raw: str | bytes, emit: Emit) -> None:
     """Validate and run one request; emits the result line last. Raises RequestError / RunnerWorkError."""
-    call: Base = parse_call(subcommand, raw)
+    call: ProjectCall = parse_call(subcommand, raw)
     if isinstance(call, AgentCall):
-        reply: AgentReply | ExecReply | RebaseReply | CleanupReply = do_agent(rt, call, emit)
+        reply: AgentReply | ExecReply | RebaseReply | CleanupReply | SweepReply = do_agent(rt, call, emit)
     elif isinstance(call, ExecCall):
         reply = do_exec(rt, call, emit)
     elif isinstance(call, RebaseCall):
         reply = do_rebase(rt, call, emit)
     elif isinstance(call, CleanupCall):
         reply = do_cleanup(rt, call, emit)
-    else:  # pragma: no cover - parse_call only returns the four models
+    elif isinstance(call, SweepCall):
+        reply = do_sweep(rt, call, emit)
+    else:  # pragma: no cover - parse_call only returns the models above
         raise RequestError(f"unsupported request {type(call).__name__}")
     emit(result_line(reply))
 

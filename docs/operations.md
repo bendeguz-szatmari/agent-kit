@@ -75,6 +75,8 @@ variable and name it in the project's profile, e.g. `token_env: GITLAB_TOKEN_SEC
    Then `git fetch`, profile and backlog validation (failure: exit 2), `pm` decision (`stop`: exit).
 2. **Sync:** checks every task with an open MR, also while it is reworked or stopped. A merged MR moves the task to `merged` and removes the
    runner's clone. An MR closed without merge sends a `needs_human` notification.
+   Then the runner's leftovers (of failed cleanups, killed runs, closed releases) are removed: every workspace
+   and outbox entry that no open task or release needs and that is more than 2 days old.
 3. **Resume blocked tasks:** a task resumes when its backlog file changes on the default branch in a commit
    that is not from `git.agent_email`.
 4. **Review feedback:** your new comments on an open agent MR send the task back to the agents (see
@@ -128,6 +130,7 @@ request, story areas) with `git show` from its own repository.
 | Task waits in `gating`, `runner_unavailable` alert, log `gate for ... could not run, will retry` | The runner could not run the gate at all, e.g. `docker unreachable at /run/user/<uid>/docker.sock`. Run `sudo scripts/runner-docker-check.sh` from the agent-kit checkout, then look at the daemon as the runner: `sudo -u agentkit-runner XDG_RUNTIME_DIR=/run/user/$(id -u agentkit-runner) systemctl --user status docker` (and `journalctl --user -u docker`). After a reboot, check that lingering is on: `loginctl show-user agentkit-runner -p Linger`. The next run retries by itself |
 | No `disk_low` alert although a disk is full | Profiles that list `notifications.events` send only the listed events: add `disk_low: normal`. A Docker data directory on a disk of its own is not checked, and nothing is checked while the project is paused |
 | `disk_low` alert, or the system disk fills up with workspaces, caches or the agents' downloads | Move the runner root to a larger disk: `sudo ./install.sh --update --runner-root DIR`, see [Moving the workspaces](install.md#moving-the-workspaces-to-another-disk) |
+| Log `could not remove all of these leftovers in ...` | Containers can leave files in a workspace that only their own users may delete. Every run tries again. Delete the named entries yourself with `sudo rm -rf` |
 | Disk fills up with Docker images | The daily `agentkit-docker-prune.timer` of `agentkit-runner` removes unused images after 7 days (`systemctl --user list-timers` as the runner). To move the data to a larger disk, re-run `install.sh --system --docker-data-dir DIR` with a new, empty directory |
 | Testcontainers can't start Ryuk, or can't connect to its containers | Run `sudo scripts/runner-docker-check.sh`. If only the socket check fails, add `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/<uid>/docker.sock` to the runner's env file. `TESTCONTAINERS_RYUK_DISABLED=true` works too, but then the prune timer is the only cleanup |
 | `agentkit-deploy: deploy is not set up for project ...` | Turn it on: `sudo ./install.sh --update --project <path> --deploy --remote-url <git-url>` |

@@ -110,6 +110,16 @@ def test_exec_ref_and_commit_are_validated() -> None:
         parse_call("exec", json.dumps(exec_payload(commit="HEAD")))
 
 
+@pytest.mark.parametrize(
+    "overrides", [{"keep": ["../etc"]}, {"keep": ["a/b"]}, {"project": ".."}, {"workspace": "T-0001"}, {"age": 1}]
+)
+def test_sweep_takes_only_a_project_and_workspace_names(overrides: dict[str, Any]) -> None:
+    payload = {"project": "demo", "keep": ["T-0001", "release-1.0.0"]}
+    parse_call("sweep", json.dumps(payload))
+    with pytest.raises(RequestError):
+        parse_call("sweep", json.dumps({**payload, **overrides}))
+
+
 def test_bundle_outside_the_exchange_dir_or_symlinked_is_refused(tmp_path: Path) -> None:
     exchange = tmp_path / "exchange"
     exchange.mkdir()
