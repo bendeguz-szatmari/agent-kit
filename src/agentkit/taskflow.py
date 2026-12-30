@@ -26,7 +26,15 @@ from agentkit.context import Ctx
 from agentkit.forge import ForgeError, forge_info
 from agentkit.gate import GateResult, infra_check_command, status_text
 from agentkit.handoff import Handoff, action_for, hand_off
-from agentkit.mrdesc import MAX_SCREENSHOTS, Link, is_screenshot, short_task_mr_description, task_mr_description
+from agentkit.mrdesc import (
+    MAX_SCREENSHOTS,
+    MR_FILE,
+    Link,
+    guideline_mr,
+    is_screenshot,
+    short_task_mr_description,
+    task_mr_description,
+)
 from agentkit.notify import Message
 from agentkit.pm import Decision, Mode, pm_decision
 from agentkit.profile import Profile
@@ -465,6 +473,27 @@ def review_hint(ctx: Ctx, row: db.TaskRow) -> str:
     )
 
 
+def mr_hint(ctx: Ctx, row: db.TaskRow) -> str:
+    """Asks for the MR's title and text when the repository has guidelines for them ('' once the MR is open)."""
+    if row.mr_iid is not None:
+        return ""
+    return (
+        f"MERGE REQUEST TEXT. The orchestrator opens the {ctx.forge_info.mr_term} from this branch later. Look for the "
+        "repository's own guidelines for its title or description: in its CLAUDE.md files, AGENTS.md, "
+        "CONTRIBUTING.md and in a template (.github/pull_request_template.md, .github/PULL_REQUEST_TEMPLATE/, "
+        ".gitlab/merge_request_templates/; any letter case, also in the root or docs/). If there are any, write "
+        f"specs/{row.id}/{MR_FILE} from the kit's template so that it follows them and describes the whole branch; if "
+        "the file is already there, bring it up to date. Say only what is true: QA and the test gate run after "
+        "you, so don't claim their results or tick boxes for what you didn't do. If there are no such guidelines, "
+        "don't write the file."
+    )
+
+
+def _old_mr_text(row: db.TaskRow) -> tuple[str, ...]:
+    """A text left from an earlier attempt (`agentctl retry` keeps the specs in admin repo mode)."""
+    return (f"specs/{row.id}/{MR_FILE}",) if row.mr_iid is None and row.qa_round == 0 else ()
+
+
 def _old_response(row: db.TaskRow, hint: str, first_round: bool) -> tuple[str, ...]:
     """The previous review's answers are deleted before a new round, so they are never posted again."""
     return (f"specs/{row.id}/{RESPONSE_FILE}",) if hint and first_round else ()
@@ -484,8 +513,12 @@ def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.
         check = (
             f"Previous agentkit-infra-check output (fix every finding):\n```\n{feedback}\n```" if feedback else ""
         )
-        extra = "\n\n".join(part for part in (review, check) if part)
+        # Only `type: infra` tasks end here; otherwise the developer writes the MR text.
+        writes_mr = row.type == TaskType.INFRA.value
+        extra = "\n\n".join(part for part in (review, mr_hint(ctx, row) if writes_mr else "", check) if part)
         remove = _old_response(row, review, attempt == 1)
+        if writes_mr and attempt == 1:
+            remove += _old_mr_text(row)
         spec = task_role(row, "infra", f"feat({row.id}): deployment changes", extra, remove)
         result = run_role(ctx, d, spec).result
         if result.status == LIMITED:
@@ -511,8 +544,11 @@ def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -
             hints.append(f"Read specs/{row.id}/{name} from the previous round and fix every failure.")
     if task is not None and not ctx.profile.admin_mode:
         hints.append(f"Your backlog file is backlog/{task.file}; set `status: done` in your final commit.")
+    hint = mr_hint(ctx, row)
+    if hint:
+        hints.append(hint)
     message = f"fix({row.id}): address review" if review else f"feat({row.id}): implementation"
-    remove = _old_response(row, review, row.qa_round == 0)
+    remove = _old_response(row, review, row.qa_round == 0) + _old_mr_text(row)
     spec = task_role(row, "developer", message, "\n".join(hints), remove)
     result = run_role(ctx, d, spec).result
     if result.status == LIMITED:
@@ -677,7 +713,11 @@ def open_review(ctx: Ctx, row: db.TaskRow, task: Task | None, gate_summary: str)
         prefix = "[infra] " if row.type == TaskType.INFRA.value else ""
         task_title = task.title if task else row.title
         title = f"{prefix}{row.id}: {task_title}"
-        description = _task_description(ctx, row, task, task_title, gate_summary, changed)
+        own = guideline_mr(lambda name: branch_file(ctx, row, name), row.id, build_config_paths(ctx, changed))
+        if own is not None:
+            title, description = own[0] or title, own[1]
+        else:
+            description = _task_description(ctx, row, task, task_title, gate_summary, changed)
         existing = ctx.forge.create_mr(
             row.branch, ctx.profile.default_branch, title, description, info.human_reviewer
         )

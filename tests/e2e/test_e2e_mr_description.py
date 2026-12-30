@@ -48,3 +48,27 @@ def test_short_level_keeps_the_build_config_warning(make_project: Callable[..., 
 
     assert text.startswith("Adds a greeting: hello.\n\n⚠️ Build/test configuration changed: check ")
     assert "`package.json`" in text
+
+
+def test_the_repository_guidelines_decide_title_and_text(make_project: Callable[..., Project]) -> None:
+    project = make_project(BACKLOG)
+    project.agents.developer.append("mr_text")
+
+    assert project.run() == 0
+
+    (created,) = project.forge.created
+    assert created["title"] == "feat(core): greet users"
+    assert created["description"] == "## Why\n\nGreeting.\n\n\\/merge\n\nTask: T-0001\n"
+    assert created["reviewer"] == "alice"
+
+
+def test_the_text_survives_a_fix_round(make_project: Callable[..., Project]) -> None:
+    project = make_project(BACKLOG)
+    project.agents.developer.append("mr_text")
+    project.agents.qa.append("FAIL")
+
+    assert project.run() == 0
+
+    assert project.agents.roles().count("developer") == 2
+    (created,) = project.forge.created
+    assert created["title"] == "feat(core): greet users"

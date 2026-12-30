@@ -16,6 +16,10 @@ SCREENSHOT_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 FRONT_MATTER_RE = re.compile(r"\A\s*---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 SUMMARY_RE = re.compile(r"^summary:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GOAL_RE = re.compile(r"^## +Goal[ \t]*\n(.*?)(?=^##? |\Z)", re.MULTILINE | re.DOTALL | re.IGNORECASE)
+TITLE_RE = re.compile(r"^title:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
+MR_FILE = "merge-request.md"  # the MR's title and text, written by an agent when the repository has guidelines
+# GitLab runs lines like `/merge` in a description as commands; only harmless ones may come from an agent.
+QUICK_ACTION_RE = re.compile(r"^([ \t]*)/(?!(?:label|milestone|cc)\b)(?=[a-z_]+(?:[ \t]|$))", re.MULTILINE)
 SENTENCE_RE = re.compile(r".+?[.!?](?=\s|\Z)")
 SpecReader = Callable[[str], str | None]  # spec file name -> content (from `git show`), None if missing
 GATE_BANNER = (
@@ -132,8 +136,12 @@ def task_mr_description(
 def story_summary(story: str | None) -> str:
     """The po's one-line `summary` from the story's front matter ('' when missing or left as the template's
     placeholder). Not parsed as YAML: a stray colon or quote in the sentence must not lose it."""
-    front = FRONT_MATTER_RE.match((story or "").replace("\r\n", "\n"))
-    line = SUMMARY_RE.search(front.group(1)) if front else None
+    return _front_matter_line(story, SUMMARY_RE)
+
+
+def _front_matter_line(content: str | None, pattern: re.Pattern[str]) -> str:
+    front = FRONT_MATTER_RE.match((content or "").replace("\r\n", "\n"))
+    line = pattern.search(front.group(1)) if front else None
     text = line.group(1) if line else ""
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
         quote = text[0]
@@ -184,6 +192,21 @@ def short_task_mr_description(
     if level == "goal" and goal:
         text = f"## Goal\n\n{goal}"
     return "\n\n".join([text, *_warning_lines(read, task_id, build_config)]) + "\n"
+
+
+def guideline_mr(read: SpecReader, task_id: str, build_config: Sequence[str] = ()) -> tuple[str, str] | None:
+    """(title, description) from the agent's merge-request.md, which follows the repository's own guidelines, plus
+    the warning lines and the task ID when the text doesn't name it. None without a usable file; the title is ''
+    when only that is missing."""
+    content = (read(MR_FILE) or "").replace("\r\n", "\n")
+    body = FRONT_MATTER_RE.sub("", content, count=1).strip()
+    if not body or (body.startswith("<") and body.endswith(">") and "remove these hints" in body):
+        return None
+    title = _front_matter_line(content, TITLE_RE)
+    parts = [QUICK_ACTION_RE.sub(r"\1\/", body), *_warning_lines(read, task_id, build_config)]
+    if task_id not in title and task_id not in body:
+        parts.append(f"Task: {task_id}")
+    return title, "\n\n".join(parts) + "\n"
 
 
 def release_mr_description(
