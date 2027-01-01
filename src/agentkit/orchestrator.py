@@ -13,13 +13,13 @@ from pathlib import Path
 
 from agentkit import EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, db
 from agentkit.adminstore import AdminRepoStore, AdminStore, AdminStoreError, InRepoStore
-from agentkit.backlog import BacklogError, Status, Task, select_candidates
+from agentkit.backlog import BacklogError, Status, Task, select_candidates, waiting_text
 from agentkit.clock import Clock, SystemClock, iso
 from agentkit.context import Ctx
 from agentkit.diskcheck import warn_low_disk
 from agentkit.forge import ForgeApi, ForgeError, dry_run_forge, forge_info, http_forge
 from agentkit.gitops import Git, askpass_env
-from agentkit.handoff import should_resume
+from agentkit.handoff import Handoff, hand_off, should_resume
 from agentkit.locks import LockBusyError, exclusive
 from agentkit.logs import setup_logging
 from agentkit.notify import Channel, Message, Notifier, channel_from_profile
@@ -32,6 +32,7 @@ from agentkit.releaseflow import advance_all, start_releases
 from agentkit.reviewfeedback import collect_feedback
 from agentkit.runner import RunnerTransport, select_transport
 from agentkit.taskflow import (
+    ResumeConflictError,
     advance,
     cleanup_stale_selections,
     drop_task,
@@ -180,8 +181,23 @@ def resume_blocked(ctx: Ctx, tasks: dict[str, Task]) -> None:
             else git.commits_touching_since(ref, path, row.blocked_at)
         )
         if should_resume(row.blocked_file_sha, current, commits, ctx.profile.git.agent_email):
+            waiting = waiting_text(task, tasks)
+            if waiting:  # the edit still counts once they are done
+                log.info("%s is answered, but %s", row.id, waiting)
+                continue
             log.info("resuming %s after a human edit of %s", row.id, path)
-            resume_row(ctx, row)
+            try:
+                resume_row(ctx, row, task)
+            except ResumeConflictError as exc:
+                _stop_conflict(ctx, db.get_task(ctx.conn, row.id) or row, task, str(exc))
+
+
+def _stop_conflict(ctx: Ctx, row: db.TaskRow, task: Task, reason: str) -> None:
+    action = (
+        f"`agentctl resume {row.id} --force` continues without the new code of {ctx.profile.default_branch}; "
+        f"`agentctl retry {row.id}` starts over from it and discards the branch."
+    )
+    hand_off(ctx, row, task, Handoff("needs_human", row.blocked_from_step, reason, action))
 
 
 def continue_tasks(ctx: Ctx, decision: Decision, tasks: dict[str, Task]) -> None:

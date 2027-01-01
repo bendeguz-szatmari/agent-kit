@@ -78,7 +78,8 @@ variable and name it in the project's profile, e.g. `token_env: GITLAB_TOKEN_SEC
    Then the runner's leftovers (of failed cleanups, killed runs, closed releases) are removed: every workspace
    and outbox entry that no open task or release needs and that is more than 2 days old.
 3. **Resume blocked tasks:** a task resumes when its backlog file changes on the default branch in a commit
-   that is not from `git.agent_email`.
+   that is not from `git.agent_email`, and every task in its `depends_on` is `done`. Until then it stays
+   stopped, without a new message.
 4. **Review feedback:** your new comments on an open agent MR send the task back to the agents (see
    [Review feedback](pipeline.md#review-feedback)).
 5. **Rebase** open agent MRs onto the default branch, then gate them, then force-push with lease. A
@@ -142,6 +143,8 @@ request, story areas) with `git show` from its own repository.
 | `tag vX not found on the remote` | The tag exists only locally. Push it (`agentctl release tag` does) |
 | `... deploys only the artifact copy staged by an earlier successful deploy ...` | Production was requested for a version that never went through an `approval: auto` environment. Deploy to staging first |
 | A blocked task doesn't resume | The backlog edit must land on the **default branch** in a commit not authored by `git.agent_email`, and `workflow.auto_resume_on_backlog_edit` must be true. Otherwise run `agentctl resume <id>` |
+| `agentctl status` shows `waiting for T-...` | A task in `depends_on` is not done. The task goes on by itself once it is merged. A dependency marked `(dropped)` never gets done: take it out of `depends_on` |
+| A task stops with "could not be merged into" in the reason | The default branch, with the code of its dependencies, conflicts with the task branch. `agentctl resume <id> --force` continues without that code, `agentctl retry <id>` starts over from the default branch and discards the branch |
 | The agents don't react to a review comment | Only comments by `human_reviewer` count, `review_settle_minutes` after the last one, and only while the task is in `review` (`agentctl status`). A stopped task needs `agentctl resume` first; then its open comments are picked up. `workflow.address_review_feedback` must be true |
 | An MR that can't be merged with "Pipelines must succeed" | It has no pipeline. Run `agentctl gate <ref>` (see [GitLab](integrations.md#gitlab-offering-and-tier-matrix)) |
 | A GitHub pull request waits for the required gate status | It has no status. Run `agentctl gate <ref>` (see [GitHub](integrations.md#github)) |

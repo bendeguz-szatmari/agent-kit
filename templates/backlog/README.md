@@ -104,3 +104,5 @@ You get a Discord or Slack message (and a merge request comment if one exists) n
 `specs/<id>/open-questions.md`. The message links to that file on the task's branch; with an open merge request, the
 comment contains the questions. Answer them under `## Clarifications` in the task file and commit to the
 default branch. The task resumes automatically on the next run (or run `agentctl resume <id>`).
+If another task must be merged first, add it to `depends_on` in the same file: the task waits until that one is
+done, then resumes by itself.

@@ -326,15 +326,28 @@ def load_backlog(directory: Path) -> dict[str, Task]:
     return tasks
 
 
+def open_dependencies(task: Task, tasks: Mapping[str, Task]) -> tuple[str, ...]:
+    """The tasks in `depends_on` that are not done yet."""
+    return tuple(d for d in task.depends_on if d not in tasks or tasks[d].status is not Status.DONE)
+
+
+def waiting_text(task: Task, tasks: Mapping[str, Task]) -> str:
+    """ "waiting for T-0005, T-0006 (dropped)", or '' when no dependency is open. A dropped one never gets done:
+    the human has to take it out of `depends_on`."""
+    names = [
+        f"{d} (dropped)" if d in tasks and tasks[d].status is Status.DROPPED else d
+        for d in open_dependencies(task, tasks)
+    ]
+    return f"waiting for {', '.join(names)}" if names else ""
+
+
 def select_candidates(tasks: Mapping[str, Task], in_pipeline: Iterable[str]) -> list[Task]:
     """Eligible tasks: status todo, all dependencies done, not already in the pipeline; by priority, ID."""
     busy = set(in_pipeline)
     eligible = [
         task
         for task in tasks.values()
-        if task.status is Status.TODO
-        and task.id not in busy
-        and all(dep in tasks and tasks[dep].status is Status.DONE for dep in task.depends_on)
+        if task.status is Status.TODO and task.id not in busy and not open_dependencies(task, tasks)
     ]
     return sorted(eligible, key=lambda t: (t.priority, t.id))
 

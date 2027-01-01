@@ -34,7 +34,8 @@ def action_for(task_id: str, backlog_file: str, step: str, reason: str) -> str:
         return (
             f"Answer the questions in specs/{task_id}/{QUESTIONS_FILE} (see Links) under "
             f"`## Clarifications` in backlog/{backlog_file} on the default branch. The task resumes "
-            f"automatically, or run `agentctl resume {task_id}`."
+            f"automatically, or run `agentctl resume {task_id}`. If another task must be merged first, add it to "
+            "`depends_on` in the same file: the task then waits for it."
         )
     return (
         f"Look at the logs (`agentctl status {task_id}`), then `agentctl resume {task_id}` to continue from "
