@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit.artifactstore import ArtifactError, copy_file_nofollow, copy_tree_nofollow
+from agentkit.guard import QA_LOGS
 from agentkit.runnerproto import (
     ADMIN_DIR,
     MAX_OUTPUT_CHARS,
@@ -238,7 +239,16 @@ class Workspace:
         self.git(clone, "fetch", "-q", "--no-tags", "--update-head-ok", str(source), *refspecs)
         self.git(clone, "checkout", "-q", "-f", "-B", branch, INCOMING_REF)
         self.git(clone, "clean", "-fdq")
+        self.prepare_qa_logs(clone)
         return clone
+
+    def prepare_qa_logs(self, clone: Path) -> None:
+        """QA's logs stay out of git, and none is left from an earlier run. A tracked file is the project's own."""
+        exclude_from_git(clone, *sorted(QA_LOGS))
+        tracked = self.git(clone, "ls-files", "--", *sorted(QA_LOGS)).output.split()
+        for name in QA_LOGS.difference(tracked):
+            if (clone / name).is_symlink() or (clone / name).is_file():
+                (clone / name).unlink()
 
     def existing_clone(self, workspace: str) -> Path:
         clone = self.layout.clone(workspace)
@@ -293,12 +303,7 @@ class Workspace:
         target.mkdir(mode=0o700)
         self._admin_git(workspace, clone, "read-tree", ADMIN_REF)
         self._admin_git(workspace, clone, "checkout-index", "-a", "-f")
-        exclude = clone / ".git" / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-        entry = f"/{ADMIN_DIR}/"
-        if entry not in text.splitlines():
-            exclude.write_text(f"{text}{'' if not text or text.endswith(chr(10)) else chr(10)}{entry}\n")
+        exclude_from_git(clone, f"/{ADMIN_DIR}/")
         return target
 
     def export_specs(self, clone: Path, workspace: str) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
@@ -401,6 +406,17 @@ def _workspace_of(name: str) -> str:
 def inside(path: Path, root: Path) -> bool:
     """path (resolved, following symlinks) stays within root."""
     return path.resolve().is_relative_to(root.resolve())
+
+
+def exclude_from_git(clone: Path, *patterns: str) -> None:
+    """Keep the patterns out of the clone's git status, without changing the repository's own .gitignore."""
+    exclude = clone / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+    missing = [p for p in patterns if p not in text.splitlines()]
+    if missing:
+        separator = "" if not text or text.endswith("\n") else "\n"
+        exclude.write_text(text + separator + "".join(f"{p}\n" for p in missing), encoding="utf-8")
 
 
 def remove_paths(clone: Path, paths: Sequence[str]) -> None:

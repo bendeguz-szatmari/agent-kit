@@ -442,3 +442,209 @@ def test_unreadable_quoting_says_what_to_do(project: Path) -> None:
     assert not verdict.allowed
     assert "quoting" in verdict.reason
     assert "__unparseable__" not in verdict.reason
+
+
+GRADLE = frozenset({"./gradlew"})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls 2>&1; echo $?",
+        "ls >/dev/null 2>&1; echo $?",
+        "ls 2>&1|tail -3",
+        "for f in a b; do cat $f; done",
+        "for f in src/*.java; do\n  grep -n x $f\ndone",
+        "for n in a b; do cp build/$n.png specs/$n.png; done | tail -1",
+        "for n in a b; do ./gradlew $n > build/$n.log 2>&1; done",
+        "if [ -f a ]; then cat a; elif test -f b; then cat b; else echo none; fi",
+        "if ! grep -q x a; then echo missing; fi",
+        "while read -r line; do echo $line; done < list.txt",
+        "cat > notes.md <<'EOF'\n# It's `free` $(git push)\ngit push\nEOF",
+        'cd src && cat >> a.ts <<"E" && git add a.ts\nconst a = 1;\nE\ngit status',
+        "cat <<-'EOF' > a.md\n\ttext\n\tEOF",
+        "cat > a <<'A'\nx\nA\ncat > b <<'B'\ngit push\nB",
+        "timeout 1700 ./gradlew test 2>&1 | tail -30",
+        "timeout -k 5 --signal=INT 10m ./gradlew test",
+        "time ./gradlew test",
+        "rm src/Tmp.java",
+        "rm -f src/a.java src/b.java",
+    ],
+)
+def test_common_shell_forms_are_allowed(project: Path, command: str) -> None:
+    verdict = evaluate(ctx_for(project, "developer", GRADLE), "Bash", {"command": command})
+
+    assert verdict.allowed, verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls 2>&1; git push",
+        "ls 2>&1|sudo tee x",
+        "ls 2>&1 > /tmp/x; ls",
+        "for f in a; do git push; done",
+        "for f in a; do FOO=1 git push; done",
+        "for f in a\ndo\ngit push\ndone",
+        "for f in a; do for g in b; do git push; done; done",
+        "for f in .git/config; do cat $f; done",
+        "for f in ../../state/pipeline.db; do cat $f; done",
+        "for f in $(git push); do echo $f; done",
+        "for f in `git push`; do echo $f; done",
+        "for g in git; do $g push; done",
+        "for a in push; do git $a; done",
+        "for f in /tmp/x; do echo a > $f; done",
+        "for d in /tmp; do echo a > ${d}/x; done",
+        "for f in a; do echo a; done > /tmp/x",
+        "for f in deploy/ansible/site.yml; do sed -i s/a/b/ $f; done",
+        "for f in a; do python3 x.py; done",
+        "for f in a; do rm $f; done",
+        "for ((i=0;i<3;i++)); do git push; done",
+        "if git push; then echo a; fi",
+        "if true; then git push; fi",
+        "if false; then ls; else git push; fi",
+        "if ! git push; then ls; fi",
+        "while git push; do ls; done",
+        "until git push; do ls; done",
+        "while read -r l; do echo $l; done < .git/config",
+        "while read -r l; do echo $l; done <.git/config",
+        "done git push",
+        "! git push",
+    ],
+)
+@pytest.mark.parametrize("role", ["developer", "qa", "release_manager"])
+def test_loops_and_conditions_open_no_way_around_the_rules(project: Path, role: str, command: str) -> None:
+    assert not bash(ctx_for(project, role), command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > a <<EOF\n$(git push)\nEOF",
+        "cat > a <<'EOF'\nx\nEOF\ngit push",
+        "cat > a <<'EOF' ; git push\nx\nEOF",
+        "cat > a <<'EOF'\nx\n EOF\nEOF\ngit push",
+        "cat > a <<'EOF'\nEOF\ngit push\nEOF",
+        "cat > a <<'EOF'x\nEOF\ngit push\nEOFx",
+        "cat > /tmp/a <<'EOF'\nx\nEOF",
+        "cat <<'EOF' > .git/hooks/pre-commit\nx\nEOF",
+        "cat <<'EOF' | sh\ngit push\nEOF",
+        "bash <<'EOF'\ngit push\nEOF",
+        "python3 - <<'EOF'\nprint(1)\nEOF",
+        "./gradlew <<'EOF'\ngit push\nEOF",
+        "cat <<'A' <<'B'\nA\ngit push\nB",
+        'echo "cat <<\'EOF\'\n"; git push; echo "\nEOF\n"',
+        "echo 'x\ncat <<\"EOF\"\n'; git push; echo '\nEOF\n'",
+        "ls # cat <<'EOF'\ngit push\nEOF",
+        "cat <<<'EOF'\ngit push\nEOF",
+        "cat > a <<'EOF'\ngit push",
+        "cat > a <<'EOF'\r\nx\nEOF\r\ngit push\nEOF",
+    ],
+)
+@pytest.mark.parametrize("role", ["developer", "qa", "infra", "release_manager"])
+def test_heredocs_open_no_way_around_the_rules(project: Path, role: str, command: str) -> None:
+    assert not bash(ctx_for(project, role), command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 5 git push",
+        "timeout -s KILL 5 git push",
+        "timeout --unknown 5 ls",
+        "timeout 5",
+        "timeout $x git push",
+        "timeout 5 timeout 5 git push",
+        "timeout 5 rm -rf src",
+        "time git push",
+        "time -p git push",
+        "time FOO=1 git push",
+        "time -o /tmp/x ls",
+        "find . -exec timeout 5 git push ;",
+    ],
+)
+def test_time_and_timeout_do_not_hide_a_command(project: Path, command: str) -> None:
+    assert not bash(ctx_for(project, "developer"), command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -r src",
+        "rm -R src",
+        "rm -fr src",
+        "rm -d src",
+        "rm --recursive src",
+        "rm -- -x ../outside",
+        "rm ../outside",
+        "rm /tmp/x",
+        "rm .git",
+        "rm .gi*",
+        "rm src/*",
+        "rm $x",
+        "rm ~/x",
+        "rm {a,../b}",
+        "rm deploy/ansible/site.yml",
+        "rm design/a.html",
+        "cd /tmp && rm x",
+        "cd deploy/ansible && rm site.yml",
+        "cd - && rm x",
+        "cd && rm x",
+        "if cd /tmp; then rm x; fi",
+        "find . -name x -exec rm {} ;",
+        "/tmp/rm x",
+    ],
+)
+def test_rm_removes_only_named_files_the_role_may_write(project: Path, command: str) -> None:
+    assert not bash(ctx_for(project, "developer"), command)
+
+
+def test_rm_follows_the_role_and_the_directory(project: Path) -> None:
+    qa = ctx_for(project, "qa")
+    outside = Context(role="developer", worktree=qa.worktree, project=project, cwds=(Path("/tmp"),))
+
+    assert bash(qa, f"cd {qa.worktree} && rm specs/T-0001/dev-server.log")
+    assert bash(qa, f"cd src; rm {qa.worktree}/tests/tmp.py")
+    assert not bash(qa, "rm src/main.py")
+    assert not bash(outside, "rm x")
+    assert not bash(ctx_for(project, "deployer"), "rm .agents/reports/x")
+
+
+def test_rm_judges_a_link_by_its_own_place(project: Path) -> None:
+    ctx = ctx_for(project, "developer")
+    (ctx.worktree / "design").mkdir()
+    (ctx.worktree / "src").mkdir()
+    (ctx.worktree / "design" / "link").symlink_to(ctx.worktree / "src")
+    (ctx.worktree / "alias").symlink_to(ctx.worktree / "design")
+
+    assert not bash(ctx, "rm design/link")
+    assert not bash(ctx, "rm alias/a.html")
+
+
+@pytest.mark.parametrize(
+    ("role", "command", "hint"),
+    [
+        ("developer", "python3 -c 'print(1)'", "jq"),
+        ("developer", "S=./gradlew; $S test", "path in full"),
+        ("developer", "cat > a <<EOF\nhello\nEOF", "quoted marker"),
+        ("developer", "echo x > /tmp/x", "build folder"),
+        ("qa", "ls > unit.log", "qa-run.log"),
+    ],
+)
+def test_denials_name_the_alternative(project: Path, role: str, command: str, hint: str) -> None:
+    verdict = evaluate(ctx_for(project, role), "Bash", {"command": command})
+
+    assert not verdict.allowed
+    assert hint in verdict.reason
+
+
+def test_qa_saves_output_only_to_its_two_logs(project: Path) -> None:
+    ctx = ctx_for(project, "qa", GRADLE)
+
+    assert bash(ctx, './gradlew test > qa-run.log 2>&1; echo "exit $?"; tail -60 qa-run.log')
+    assert bash(ctx, f"cd web && ./gradlew test > {ctx.worktree}/qa-run.log 2>&1")
+    assert bash(ctx, "./gradlew run > dev-server.log 2>&1 &")
+    assert not bash(ctx, "ls > src/qa-run.log")
+    assert not bash(ctx, "ls > other.log")
+    (ctx.worktree / "dev-server.log").symlink_to(ctx.worktree / "build.gradle")
+    assert not bash(ctx, "ls > dev-server.log")
