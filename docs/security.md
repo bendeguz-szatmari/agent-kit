@@ -132,15 +132,18 @@ project can stay completely closed to the runner user (no traverse ACL needed). 
    delete those lines from `deny` by hand.
 3. **`agentkit-guard`**, a root-owned PreToolUse hook. It enforces per-role rules keyed on
    `AGENTKIT_ROLE` (project and worktree are both the runner's clone):
-   - **Writes:** infra writes only `playbook_dir/` and `specs/`. qa writes only test paths and `specs/`.
+   - **Writes:** infra writes only `playbook_dir/` and `specs/`. qa writes only test paths, `specs/`
+     and its logs `qa-run.log` and `dev-server.log`, which the runner keeps out of git.
      po and architect write only `specs/`. Nobody else touches `playbook_dir/`. The deployer writes only
      `.agents/reports/` (returned to the orchestrator as data).
    - **Bash:** each role has its own command allowlist (profile commands, git without
      push/tag/config/remote/worktree and without global options such as `-C`/`-c`/`--git-dir` (only
      `--no-pager`), and basic tools). Operators inside quotes don't split a command (`grep -E "a|b"`), but
-     one with substitution, a heredoc or a comment is split everywhere, which blocks more. Commands behind
-     `find -exec` follow the same rules. Output redirections are checked like writes. Paths inside `.git`
-     and under `/proc` are blocked for every tool. The deployer may run only the exact sudo form above.
+     one with substitution, a heredoc or a comment is split everywhere, which blocks more. The text of
+     `cat <<'EOF'` (quoted marker) is plain data and not checked. Commands behind `find -exec`, `time` and
+     `timeout` and inside `for`, `while` and `if` follow the same rules. The words of a `for` list are checked
+     as paths. `rm` removes only single, plainly named files that the role may write. Output
+     redirections are checked like writes. Paths inside `.git` and under `/proc` are blocked for every tool. The deployer may run only the exact sudo form above.
      Command substitution is blocked for infra, deployer and release-manager.
    - **Fails closed:** any error in the hook blocks the call.
    - **Human sessions:** with no `AGENTKIT_ROLE` set, the hook allows everything and only the

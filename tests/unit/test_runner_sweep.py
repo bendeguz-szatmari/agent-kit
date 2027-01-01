@@ -125,7 +125,7 @@ def test_nothing_to_sweep_before_the_first_task(tmp_path: Path) -> None:
     assert Workspace(Layout(tmp_path / "runner", tmp_path / "exchange"), {}).sweep([]) == (0, ())
 
 
-def test_reusing_an_old_clone_makes_it_recent(ws: Workspace, tmp_path: Path) -> None:
+def make_bundle(ws: Workspace, tmp_path: Path, *files: str) -> None:
     source = tmp_path / "source"
     env = {
         **os.environ,
@@ -134,15 +134,43 @@ def test_reusing_an_old_clone_makes_it_recent(ws: Workspace, tmp_path: Path) -> 
     }  # fmt: skip
     ws.layout.exchange.mkdir()
     bundle = ws.layout.exchange / "x.bundle"
+    source.mkdir()
+    for name in files:
+        (source / name).write_text("project\n", encoding="utf-8")
     for args in (
         ["init", "-q", "-b", "main", str(source)],
+        *(["-C", str(source), "add", "-f", name] for name in files),
         ["-C", str(source), "commit", "-q", "--allow-empty", "-m", "x"],
         ["-C", str(source), "bundle", "create", "-q", str(bundle), "refs/heads/main"],
     ):
         subprocess.run(["git", *args], check=True, env=env)
+
+
+def test_reusing_an_old_clone_makes_it_recent(ws: Workspace, tmp_path: Path) -> None:
+    make_bundle(ws, tmp_path)
     clone = age(ws.sync_clone("infra-bootstrap", "x.bundle", "main"))
 
     ws.sync_clone("infra-bootstrap", "x.bundle", "main")
 
     assert ws.sweep([]) == (0, ())
     assert clone.exists()
+
+
+def test_qa_logs_stay_out_of_git_and_do_not_outlive_a_run(ws: Workspace, tmp_path: Path) -> None:
+    make_bundle(ws, tmp_path)
+    clone = ws.sync_clone("T-1", "x.bundle", "main")
+    log = clone / "qa-run.log"
+    log.write_text("9 failed\n", encoding="utf-8")
+
+    assert ws.git(clone, "status", "--porcelain").output == ""
+    ws.sync_clone("T-1", "x.bundle", "main")
+    assert not log.exists()
+    assert (clone / ".git" / "info" / "exclude").read_text(encoding="utf-8").count("qa-run.log") == 1
+
+
+def test_a_projects_own_file_with_a_log_name_is_kept(ws: Workspace, tmp_path: Path) -> None:
+    make_bundle(ws, tmp_path, "dev-server.log")
+
+    clone = ws.sync_clone("T-1", "x.bundle", "main")
+
+    assert (clone / "dev-server.log").read_text(encoding="utf-8") == "project\n"

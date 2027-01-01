@@ -13,7 +13,7 @@ import pwd
 import re
 import shlex
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -25,6 +25,8 @@ ALLOW, BLOCK = 0, 2
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read"}
 DESIGN_DIR = "design"  # agentkit.backlog.DESIGN_DIR; kept literal so the hook imports little
+# QA's output files in the worktree root. The runner keeps them out of git and removes them before each run.
+QA_LOGS = frozenset({"qa-run.log", "dev-server.log"})
 DEPLOY_SUBCOMMANDS = {"check", "run", "smoke", "rollback"}
 SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n")
 UNPARSEABLE = "__unparseable__"
@@ -69,8 +71,33 @@ BASIC_COMMANDS = frozenset(
         "date",
         "tree",
         "sleep",
+        "read",
+        "[",
+        "[[",
+        ":",
+        "break",
+        "continue",
     ]
 )
+# Shell keywords with a command right behind them, and the ones that end a block.
+COMMAND_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!"})
+BLOCK_ENDS = frozenset({"fi", "done"})
+VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+TIMEOUT_FLAGS = frozenset({"--foreground", "--preserve-status", "--verbose", "-v"})
+DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+RM_FLAGS = frozenset({"-f", "-v", "-i", "-I", "--force", "--verbose"})
+SHELL_SPECIAL_RE = re.compile(r"[$`*?\[\]{}()<>~!\\\n]")
+HEREDOC_START_RE = re.compile(r"<<-?[ \t]*['\"\\]?[A-Za-z_]")
+# `<<'EOF'` and the rest of its line, which must be plain: no quotes, substitutions or second heredoc.
+LITERAL_HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(['\"])([A-Za-z_]\w*)\2(?=[ \t\n;|&>])([^'\"\\`$#<()\r\n]*)\n")
+HEREDOC_HINT = (
+    "the only heredoc agents may use is `cat > file <<'EOF'` with a quoted marker; or use the Write tool"
+)
+INTERPRETER_HINT = "use jq for JSON and the Read, Grep, Edit and Write tools for files"
+NOT_ALLOWED_HINTS = {
+    **dict.fromkeys(("python", "python3", "node", "perl", "ruby"), INTERPRETER_HINT),
+    **dict.fromkeys(("sh", "bash"), "run the commands directly instead of through a script"),
+}
 FORBIDDEN_EXECUTABLES = frozenset(
     [
         "sqlite3",
@@ -108,7 +135,7 @@ FORBIDDEN_EXECUTABLES = frozenset(
 TEST_DIR_NAMES = frozenset({"test", "tests", "e2e", "__tests__", "spec", "integration", "playwright", "cypress"})
 TEST_FILE_RE = re.compile(r"(\.|_|-)(test|spec|e2e)\.[^/]+$|^test_[^/]+$")
 REDIRECT_RE = re.compile(r"^(?:\d+|&)?(>>|>\||>)(.*)$")
-FD_DUP_RE = re.compile(r"\d*>&(?:\d+|-)(?=\s|$)")
+FD_DUP_RE = re.compile(r"\d*>&(?:\d+|-)(?=[\s;|&)]|$)")
 HARMLESS_WRITE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 GIT_ALLOWED_GLOBAL_OPTIONS = frozenset({"--no-pager"})
 SECRET_FILE_RE = re.compile(r"(^|/)(\.env[^/]*|vault\.yml|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx))$")
@@ -127,6 +154,8 @@ class Context:
     # a snapshot that is never committed; only its specs/ may be written. "" in-repo.
     admin_prefix: str = ""
     project_name: str = ""  # as agentkit-deploy knows it; the clone's directory has another name
+    # Directories the shell may be in when a command runs; () = unknown, None = the worktree.
+    cwds: tuple[Path, ...] | None = None
 
     def kit(self, rel: str) -> str:
         """An agent-kit path (specs, design, ...) relative to the clone."""
@@ -198,7 +227,10 @@ def protected_path_reason(ctx: Context, path: Path) -> str:
 
 
 def check_write(ctx: Context, raw: str) -> Verdict:
-    path = _resolve(ctx, raw)
+    return _check_write_path(ctx, _resolve(ctx, raw))
+
+
+def _check_write_path(ctx: Context, path: Path) -> Verdict:
     reason = protected_path_reason(ctx, path)
     if reason:
         return deny(reason)
@@ -207,7 +239,7 @@ def check_write(ctx: Context, raw: str) -> Verdict:
         return OK if _under(_rel(ctx.project, path), reports) else deny(f"deployer writes only {reports}/")
     rel = _rel(ctx.worktree, path)
     if rel is None:
-        return deny("writes must stay inside the task worktree")
+        return deny("writes must stay inside the task worktree (not /tmp; use its build folder)")
     specs = ctx.kit("specs")
     in_specs = _under(rel, specs)
     if ctx.admin_prefix and _under(rel, ctx.admin_prefix) and not in_specs:
@@ -224,7 +256,9 @@ def check_write(ctx: Context, raw: str) -> Verdict:
     if ctx.role in ("po", "architect"):
         return OK if in_specs else deny(f"{ctx.role} writes only under {specs}/")
     if ctx.role == "qa":
-        return OK if in_specs or is_test_path(rel) else deny(f"qa writes only tests and {specs}/")
+        if in_specs or is_test_path(rel) or rel.as_posix() in QA_LOGS:
+            return OK
+        return deny(f"qa writes only tests and {specs}/; save command output to {ctx.worktree}/qa-run.log")
     return OK  # developer, release_manager: anywhere else in the worktree
 
 
@@ -238,6 +272,58 @@ def check_read(ctx: Context, raw: str) -> Verdict:
 
 
 # --- bash ------------------------------------------------------------------------------------------
+
+
+def strip_literal_heredocs(command: str) -> str:
+    """The command without the text of heredocs that are plain data: `cat <<'EOF'` with a quoted marker. Every
+    other heredoc stays, and its lines are then checked as commands."""
+    while True:
+        shorter = _strip_first_heredoc(command)
+        if shorter == command:
+            return command
+        command = shorter
+
+
+def _strip_first_heredoc(command: str) -> str:
+    """Reads quotes like `_split_unquoted` and gives up at the same constructs."""
+    start = index = 0
+    quote = ""
+    while index < len(command):
+        char, pair = command[index], command[index : index + 2]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif pair == "\\\n" or char == "`" or pair in ("$(", "${"):
+            return command
+        elif char == "\\":
+            index += 1
+        elif quote:
+            quote = "" if char == '"' else quote
+        elif pair == "<<":
+            match = LITERAL_HEREDOC_RE.match(command, index)
+            if match is None or command[start:index].split()[:1] != ["cat"]:
+                return command
+            return _without_heredoc(command, match)
+        elif char == "#" or pair in ("<(", ">(", "$'", '$"'):
+            return command
+        elif char in "'\"":
+            quote = char
+        elif char in ";|&\n":
+            start = index + 1
+        index += 1
+    return command
+
+
+def _without_heredoc(command: str, match: re.Match[str]) -> str:
+    tabs, _, marker, rest = match.groups()
+    position = match.end()
+    while position < len(command):
+        newline = command.find("\n", position)
+        end = len(command) if newline < 0 else newline
+        line = command[position:end]
+        position = end + 1
+        if (line.lstrip("\t") if tabs else line) == marker:
+            return f"{command[: match.start()]} {rest}\n{command[position:]}"
+    return command  # no end marker
 
 
 def _split_unquoted(command: str) -> list[str] | None:
@@ -313,17 +399,33 @@ def split_redirections(tokens: list[str]) -> tuple[list[str], list[str]]:
     return args, targets
 
 
-def check_redirect(ctx: Context, target: str) -> Verdict:
+def check_redirect(ctx: Context, target: str, loops: dict[str, list[str]]) -> Verdict:
     if not target:
         return deny("redirection without a target")
     if target in HARMLESS_WRITE_TARGETS:
         return OK
+    for name, words in loops.items():
+        variable = re.compile(rf"\$(?:{name}\b|\{{{name}\}})")
+        if variable.search(target):
+            for word in words:
+                verdict = check_write(ctx, variable.sub(lambda _, word=word: word, target))  # type: ignore[misc]
+                if not verdict.allowed:
+                    return verdict
     return check_write(ctx, target)
 
 
 def check_bash(ctx: Context, command: str) -> Verdict:
     if ctx.role in ("po", "architect"):
         return deny(f"{ctx.role} has no shell access")
+    if ctx.role != "deployer":
+        command = strip_literal_heredocs(command)
+    verdict = _check_command(ctx, command)
+    if not verdict.allowed and HEREDOC_START_RE.search(command):
+        return deny(f"{verdict.reason}. Heredocs: {HEREDOC_HINT}")
+    return verdict
+
+
+def _check_command(ctx: Context, command: str) -> Verdict:
     has_substitution = "`" in command or "$(" in command or "<(" in command
     if has_substitution and ctx.role in ("deployer", "infra", "release_manager"):
         return deny("command substitution is not allowed for this role")
@@ -332,12 +434,45 @@ def check_bash(ctx: Context, command: str) -> Verdict:
     segments = split_segments(command, strict=ctx.role == "deployer")
     if not segments:
         return deny("empty command")
+    ctx = replace(ctx, cwds=_possible_cwds(ctx, segments))
+    loops = _loop_words(segments)
     for tokens in segments:
         args, targets = split_redirections(tokens)
-        for verdict in (*(check_redirect(ctx, t) for t in targets), _check_segment(ctx, args)):
+        for verdict in (*(check_redirect(ctx, t, loops) for t in targets), _check_segment(ctx, args)):
             if not verdict.allowed:
                 return verdict
     return OK
+
+
+def _possible_cwds(ctx: Context, segments: list[list[str]]) -> tuple[Path, ...]:
+    """Every directory a command of this line may run in, or () when a `cd` can't be followed."""
+    cwds = list(ctx.cwds if ctx.cwds is not None else (ctx.worktree,))
+    for tokens in segments:
+        args, _ = split_redirections(tokens)
+        for index, token in enumerate(args):
+            if not re.search(r"(?:^|\W)cd$", token):
+                continue
+            target = args[index + 1 :]
+            if len(target) != 1 or not target[0].startswith("/") or SHELL_SPECIAL_RE.search(target[0]):
+                return ()
+            cwds.append(Path(target[0]))
+    return tuple(cwds)
+
+
+def _loop_words(segments: list[list[str]]) -> dict[str, list[str]]:
+    """The words each `for` variable of the command line takes."""
+    loops: dict[str, list[str]] = {}
+    for tokens in segments:
+        rest = _strip_keywords(tokens)
+        if rest[:1] == ["for"] and rest[2:3] == ["in"] and VARIABLE_RE.match(rest[1]):
+            loops.setdefault(rest[1], []).extend(rest[3:])
+    return loops
+
+
+def _strip_keywords(tokens: list[str]) -> list[str]:
+    while tokens and tokens[0] in COMMAND_KEYWORDS:
+        tokens = _strip_env_assignments(tokens[1:])
+    return tokens
 
 
 def is_recursive_force(args: list[str]) -> bool:
@@ -348,7 +483,83 @@ def is_recursive_force(args: list[str]) -> bool:
     return recursive and force
 
 
+def _check_for(ctx: Context, tokens: list[str]) -> Verdict:
+    """`for NAME in WORD...`; the loop's commands are segments of their own."""
+    if tokens[2:3] != ["in"] or not VARIABLE_RE.match(tokens[1]):
+        return deny("write loops as `for name in word ...; do ...; done`")
+    for word in tokens[3:]:
+        if "`" in word or "$(" in word:
+            return deny("no command substitution in a for list; use file patterns or {1..5}")
+        reason = protected_path_reason(ctx, _resolve(ctx, word))
+        if reason:
+            return deny(reason)
+        if ctx.role != "infra" and ctx.playbook_dir and ctx.playbook_dir in word:
+            return deny(f"no loops over {ctx.playbook_dir}/; only the infra agent may modify it")
+    return OK
+
+
+def _check_block_end(ctx: Context, tokens: list[str]) -> Verdict:
+    """`done` and `fi` take no arguments, only an input file (`done < list.txt`)."""
+    rest = tokens[1:]
+    if rest and rest[0].startswith("<"):
+        source = [rest[0][1:], *rest[1:]] if len(rest[0]) > 1 else rest[1:]
+        return check_read(ctx, source[0]) if len(source) == 1 else deny("only one input file after `done`")
+    return deny(f"unexpected words after `{tokens[0]}`") if rest else OK
+
+
+def _check_prefix(ctx: Context, tokens: list[str]) -> Verdict:
+    """`time` and `timeout`: the command behind them follows the same rules."""
+    rest = tokens[1:]
+    if tokens[0] == "time":
+        rest = _strip_env_assignments(rest[1:] if rest[:1] == ["-p"] else rest)
+    else:
+        while rest and rest[0].startswith("-"):
+            if rest[0] in ("-k", "-s"):
+                rest = rest[2:]
+            elif rest[0] in TIMEOUT_FLAGS or rest[0].startswith(("--signal=", "--kill-after=")):
+                rest = rest[1:]
+            else:
+                return deny(f"timeout option {rest[0]} is not allowed")
+        if not rest or not DURATION_RE.match(rest[0]):
+            return deny("write `timeout <seconds> <command>`")
+        rest = rest[1:]
+    return _check_segment(ctx, rest) if rest else deny(f"{tokens[0]} without a command")
+
+
+def _check_rm(ctx: Context, tokens: list[str]) -> Verdict:
+    """Single files the role may write, by plain name: the guard must know what is removed."""
+    args = tokens[1:]
+    split = args.index("--") if "--" in args else len(args)
+    flags = [a for a in args[:split] if a.startswith("-")]
+    files = [a for a in args[:split] if not a.startswith("-")] + args[split + 1 :]
+    if not RM_FLAGS.issuperset(flags):
+        return deny("rm removes single files only (-f, -v and -i are allowed)")
+    for raw in files:
+        if SHELL_SPECIAL_RE.search(raw):
+            return deny("name every file for rm in full, without variables or patterns")
+        cwds = ctx.cwds if ctx.cwds is not None else (ctx.worktree,)
+        if not raw.startswith("/") and not cwds:
+            return deny("after this `cd`, give rm absolute paths")
+        for cwd in cwds or (ctx.worktree,):
+            path = cwd / raw
+            # The link itself is removed, not its target: resolve only the directory.
+            verdict = _check_write_path(ctx, path.parent.resolve() / path.name)
+            if not verdict.allowed:
+                return verdict
+    return OK
+
+
+def _not_allowed(ctx: Context, name: str) -> Verdict:
+    hint = NOT_ALLOWED_HINTS.get(name, "")
+    if name.startswith("$"):
+        hint = "write the program's path in full, not as a variable"
+    reason = f"`{name}` is not on the {ctx.role} command allowlist (profile commands, git, basic tools)"
+    return deny(f"{reason}; {hint}" if hint else reason)
+
+
 def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912 - flat rule list
+    if ctx.role != "deployer":
+        tokens = _strip_keywords(tokens)
     if not tokens:
         return OK
     head = tokens[0]
@@ -366,10 +577,18 @@ def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912
             return deny(reason)
     if ctx.role == "deployer":
         return _check_deployer(ctx, tokens)
+    if head == "for":
+        return _check_for(ctx, tokens)
+    if head in BLOCK_ENDS:
+        return _check_block_end(ctx, tokens)
+    if head in ("time", "timeout"):
+        return _check_prefix(ctx, tokens)
     if name == "sudo":
         return deny("sudo is not allowed for this role")
     if name == "rm" and is_recursive_force(tokens[1:]):
         return deny("rm -rf is forbidden")
+    if head == "rm":
+        return _check_rm(ctx, tokens)
     if name == "find":
         verdict = _check_find_exec(ctx, tokens)
         if not verdict.allowed:
@@ -393,7 +612,7 @@ def _check_segment(ctx: Context, tokens: list[str]) -> Verdict:  # noqa: PLR0912
         return OK
     if ctx.role in ("developer", "qa") and (head in ctx.command_heads or name in ctx.command_heads):
         return OK
-    return deny(f"`{name}` is not on the {ctx.role} command allowlist (profile commands, git, basic tools)")
+    return _not_allowed(ctx, name)
 
 
 GIT_FORBIDDEN = frozenset(
@@ -513,6 +732,7 @@ def main() -> int:
             os.environ.get("AGENTKIT_ADMIN_DIR", ""),
             os.environ.get("AGENTKIT_PROJECT_NAME", ""),
         )
+        ctx = replace(ctx, cwds=(Path(event.get("cwd") or worktree),))
         verdict = evaluate(ctx, str(event.get("tool_name", "")), event.get("tool_input") or {})
     except Exception as exc:  # fail closed for agent runs
         print(f"agentkit-guard: policy error, blocking: {type(exc).__name__}: {exc}", file=sys.stderr)
