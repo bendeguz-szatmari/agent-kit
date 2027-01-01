@@ -39,6 +39,8 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
   section of `story.md`, `full` (default) is all of the above. The short levels keep one line for each warning
   that applies (build/test configuration changed, deployment changes, deployment changes deferred). The setting
   applies when an MR is opened, and only to task MRs: release and infra bootstrap MRs don't change.
+  When the repository has its own guidelines for merge requests, they decide the title and text instead (see
+  [Your repository's CLAUDE.md](configure.md#your-repositorys-claudemd)).
 - The developer's final commit sets the task file to `status: done`, so merging the MR completes the
   task atomically.
 

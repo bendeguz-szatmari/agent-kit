@@ -111,6 +111,15 @@ over `CLAUDE.md`: what a role may write, the spec files as the handoff, never pu
 line, and everything the guard hook blocks. An agent skips a `CLAUDE.md` instruction that conflicts with
 them and says so in its output.
 
+**Merge request guidelines.** When your repository says how a merge or pull request should look (in a
+`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md` or a GitHub/GitLab template), the developer agent (the infra agent for
+`type: infra` tasks) writes the title and description accordingly to `specs/<id>/merge-request.md`, and the
+orchestrator opens the MR with them. This replaces the text that `workflow.mr_description` selects. The
+orchestrator still adds a line for each warning that applies (build/test configuration or deployment
+changes) and the task ID if the text doesn't name it. GitLab quick actions other than `/label`,
+`/milestone` and `/cc` are disabled in it. Without guidelines nothing changes. Branch names, release MRs and
+the infra bootstrap MR keep agent-kit's own format.
+
 Keep project conventions in `CLAUDE.md` if you already have them there, and use `stack.conventions` in the
 profile for what only the agents need.
 

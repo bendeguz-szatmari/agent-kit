@@ -253,7 +253,7 @@ class StubAgents:
     architect: deque[str] = field(default_factory=deque)  # ok | blocked | infra_request
     developer: deque[str] = field(
         default_factory=deque
-    )  # ok|fail_lint|fail|kill|blocked|blocked_silent|blocked_approval|forge_approval|build_config|edit_design
+    )  # ok|fail_lint|fail|kill|blocked|blocked_silent|blocked_approval|forge_approval|build_config|edit_design|mr_text
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
     po: deque[str] = field(default_factory=deque)  # ok | wrong_path | blocked | blocked_no_story
@@ -345,6 +345,10 @@ class StubAgents:
             _write(cwd / "releases" / "approvals" / "9.9.9-production", "approved\n")
         if mode == "build_config":
             _write(cwd / "package.json", "{}\n")
+        if mode == "mr_text":
+            assert "MERGE REQUEST TEXT" in request.prompt
+            text = '---\ntitle: "feat(core): greet users"\n---\n\n## Why\n\nGreeting.\n\n/merge\n'
+            _write(self._kit(request) / "specs" / request.task / "merge-request.md", text)
         if mode == "fail_lint":
             _write(cwd / "FAIL_LINT", "lint error\n")
         else:

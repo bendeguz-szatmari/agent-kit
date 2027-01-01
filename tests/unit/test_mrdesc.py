@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from agentkit.mrdesc import SpecReader, short_task_mr_description, story_goal, story_summary
+from agentkit.mrdesc import SpecReader, guideline_mr, short_task_mr_description, story_goal, story_summary
 
 GOAL = "Users see a greeting. It uses their name."
 
@@ -93,3 +95,44 @@ def test_deferred_deployment_changes_are_named_without_infra_notes() -> None:
     text = short_task_mr_description("goal", read, "T-0001", "Title")
 
     assert text.endswith("\n\nDeployment changes deferred: see `specs/T-0001/infra-request.md`.\n")
+
+
+MR_TEXT = '---\ntitle: "feat(core): greet users"\n---\n\n## Why\n\nT-0001 asks for it.\n'
+
+
+def test_the_agents_text_for_the_repository_guidelines_is_used_as_it_is() -> None:
+    assert guideline_mr(_reader(merge_request=MR_TEXT), "T-0001") == (
+        "feat(core): greet users",
+        "## Why\n\nT-0001 asks for it.\n",
+    )
+
+
+def test_guideline_text_gets_the_warnings_and_the_task_id() -> None:
+    read = _reader(merge_request="Greets users.", infra_notes="Set `KEY`.")
+
+    result = guideline_mr(read, "T-0001", ["package.json"])
+
+    assert result is not None
+    title, text = result
+    assert title == ""
+    lines = text.strip().split("\n\n")
+    assert lines[0] == "Greets users."
+    assert "`package.json`" in lines[1] and "infra-notes.md" in lines[2]
+    assert lines[3] == "Task: T-0001"
+
+
+def test_quick_actions_are_disabled_except_harmless_ones() -> None:
+    result = guideline_mr(_reader(merge_request="T-0001\n/merge\n /close\n/label ~bug\n/usr/bin/x"), "T-0001")
+
+    assert result == ("", "T-0001\n\\/merge\n \\/close\n/label ~bug\n/usr/bin/x\n")
+
+
+@pytest.mark.parametrize("content", ["", '---\ntitle: "x"\n---\n', None])
+def test_no_guideline_text_without_a_body(content: str | None) -> None:
+    assert guideline_mr({"merge-request.md": content}.get, "T-0001") is None
+
+
+def test_the_unfilled_template_is_not_used() -> None:
+    template = Path(__file__).resolve().parents[2] / "templates" / "specs" / "merge-request.md"
+
+    assert guideline_mr({"merge-request.md": template.read_text(encoding="utf-8")}.get, "T-0001") is None

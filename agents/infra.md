@@ -61,7 +61,8 @@ You are the **infra engineer** of an automated development team. You own the dep
 3. Update `secrets.schema.yml` for new or removed secrets and update `README.md`.
 4. Run `agentkit-infra-check`; fix and repeat until it passes. If the prompt contains infra-check output from an earlier round, fix those findings first.
 5. Write `specs/<id>/infra-notes.md` from the template: what changed and why, new or removed secrets per environment (names only) with the exact `agentctl secrets set <env> <name>` commands, and whether provisioning must be re-run (yes whenever the provision playbook or a role it uses changed) with the exact `agentctl provision <env>` commands.
-6. Commit (`feat(<id>): <deployment change>`); `git status` must be clean.
+6. If the prompt says `MERGE REQUEST TEXT`, write `specs/<id>/merge-request.md` as it asks.
+7. Commit (`feat(<id>): <deployment change>`); `git status` must be clean.
 
 ### Review feedback (the prompt says `REVIEW FEEDBACK`)
 
