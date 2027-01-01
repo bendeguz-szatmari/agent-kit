@@ -48,6 +48,12 @@ class RebaseOutcome:
 
 
 @dataclass(frozen=True)
+class MergeOutcome:
+    ok: bool
+    problem: str = ""
+
+
+@dataclass(frozen=True)
 class Git:
     runner: Runner
     repo: Path
@@ -153,8 +159,11 @@ class Git:
         return [_identity(line) for line in result.stdout.splitlines() if line.count("\x1f") == 2]
 
     def changed_paths(self, base: str, head: str) -> list[str]:
-        merge_base = self.out("merge-base", base, head)
+        merge_base = self.merge_base(base, head)
         return [p for p in self.out("diff", "--name-only", merge_base, head).splitlines() if p]
+
+    def merge_base(self, a: str, b: str) -> str:
+        return self.out("merge-base", a, b)
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return self._run("merge-base", "--is-ancestor", ancestor, descendant, check=False).ok
@@ -224,6 +233,25 @@ class Git:
         if tree == self.out("rev-parse", f"{parent}^{{tree}}"):
             return None
         return self._run("commit-tree", tree, "-p", parent, "-m", message, env=identity.env()).stdout.strip()
+
+    def merge_into(self, branch: str, other: str, message: str, identity: Identity) -> MergeOutcome:
+        """Merge `other` into a local branch without a checkout. The branch moves only when the merge is clean."""
+        ours, theirs = self.rev_parse(f"refs/heads/{branch}"), self.rev_parse(other)
+        if self.is_ancestor(theirs, ours):
+            return MergeOutcome(True)
+        result = self._run("merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs, check=False)
+        tree, *files = result.stdout.splitlines() or [""]
+        if result.returncode == 1 and files:
+            return MergeOutcome(False, f"conflicts in {', '.join(files[:10])}")
+        if not result.ok:  # e.g. git older than 2.38, which has no `merge-tree --write-tree`
+            return MergeOutcome(
+                False, f"git merge-tree failed (it needs git 2.38 or newer): {result.output[-300:]}"
+            )
+        commit = self._run(
+            "commit-tree", tree, "-p", ours, "-p", theirs, "-m", message, env=identity.env()
+        ).stdout.strip()
+        self._run("update-ref", f"refs/heads/{branch}", commit, ours)
+        return MergeOutcome(True)
 
     def push_branch(self, branch: str, force_with_lease_sha: str | None = None) -> None:
         args = ["push", self.remote, f"refs/heads/{branch}:refs/heads/{branch}"]

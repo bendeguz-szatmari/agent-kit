@@ -26,6 +26,7 @@ from agentkit.backlog import (
     read_backlog_dir,
     select_promotions,
     slugify,
+    waiting_text,
     with_status,
 )
 from agentkit.build import tag_for
@@ -45,9 +46,9 @@ from agentkit.report import chat_message, render_report
 from agentkit.reportcollect import ReportError, collect
 from agentkit.runnerconfig import RunnerConfigError
 from agentkit.secrets import SecretStore, missing_secrets, provision_fingerprint
-from agentkit.statusview import pipeline_line, task_lines, waiting_rows
+from agentkit.statusview import pipeline_line, task_lines, waiting_notes, waiting_rows
 from agentkit.syslayout import load_layout
-from agentkit.taskflow import reset_for_retry, resume_row
+from agentkit.taskflow import ResumeConflictError, reset_for_retry, resume_row
 from agentkit.usage import collect_usage
 from agentkit.usagereport import render_usage, usage_json
 
@@ -172,7 +173,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(pipeline_line(paths.paused.exists(), stop_reason) + "\n")
     rows = db.list_tasks(conn)
     rows += waiting_rows(tasks, [r.id for r in rows])
-    print("\n".join(task_lines(rows, show_all=args.all or args.id == "all")))
+    print("\n".join(task_lines(rows, args.all or args.id == "all", waiting_notes(rows, tasks))))
     if problem:
         print(f"agentctl: tasks that are not started are missing here: {problem}", file=sys.stderr)
     releases = db.list_releases(conn)
@@ -200,9 +201,35 @@ def cmd_resume(args: argparse.Namespace) -> int:
     row = db.get_task(ctx.conn, args.target)
     if row is None:
         raise CliError(f"{args.target} is not in the pipeline")
-    resumed = resume_row(ctx, row)
-    print(f"{row.id} resumes from {resumed.step}")
+    if row.step not in ("blocked", "needs_human"):
+        raise CliError(f"{row.id} is not stopped (it is at {row.step})")
+    tasks = _backlog_for_resume(ctx, args.force)
+    task = tasks.get(row.id)
+    waiting = waiting_text(task, tasks) if task else ""
+    if waiting and not args.force:
+        raise CliError(f"{row.id} is {waiting}; resume it after that, or now with --force")
+    try:
+        resumed = resume_row(ctx, row, task, force=args.force)
+    except ResumeConflictError as exc:
+        raise CliError(
+            f"{exc}\n`agentctl resume {row.id} --force` continues without it, `agentctl retry {row.id}` starts over"
+        ) from exc
+    # Back at planning it is selected like a new task, which --force doesn't change.
+    note = f", {waiting}" if waiting and resumed.step == "planning" else ""
+    print(f"{row.id} resumes from {resumed.step}{note}")
     return EXIT_OK
+
+
+def _backlog_for_resume(ctx: Ctx, force: bool) -> dict[str, Task]:
+    """The current backlog, to check dependencies. With --force a backlog that can't be read is no obstacle."""
+    try:
+        ctx.admin.git.fetch()
+        return ctx.backlog()
+    except (BacklogError, CommandError) as exc:
+        if force:
+            print(f"agentctl: dependencies not checked: {exc}", file=sys.stderr)
+            return {}
+        raise CliError(f"cannot check the dependencies (--force skips this): {exc}") from exc
 
 
 def cmd_retry(args: argparse.Namespace) -> int:
@@ -559,6 +586,17 @@ def _add_usage_command(add: AddCommand) -> None:
     p.add_argument("--out", type=Path, default=None, help="write to this file")
 
 
+def _add_stopped_task_commands(add: Callable[..., argparse.ArgumentParser]) -> None:
+    p = add("resume", cmd_resume, "resume a task or `release <version>`")
+    p.add_argument("target")
+    p.add_argument("version", nargs="?")
+    p.add_argument("--force", action="store_true", help="resume although dependencies are open or conflict")
+    for name, func in (("retry", cmd_retry), ("drop", cmd_drop)):
+        p = add(name, func, f"{name} a task")
+        p.add_argument("id")
+        p.add_argument("--yes", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agentctl", description=__doc__)
     parser.add_argument("--project", type=Path, default=None)
@@ -576,13 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("status", cmd_status, "pipeline overview or one task")
     p.add_argument("id", nargs="?", help="a task ID, or `all` (same as --all)")
     p.add_argument("--all", action="store_true", help="also list merged, dropped and idea tasks")
-    p = add("resume", cmd_resume, "resume a task or `release <version>`")
-    p.add_argument("target")
-    p.add_argument("version", nargs="?")
-    for name, func in (("retry", cmd_retry), ("drop", cmd_drop)):
-        p = add(name, func, f"{name} a task")
-        p.add_argument("id")
-        p.add_argument("--yes", action="store_true")
+    _add_stopped_task_commands(add)
     _add_planning_commands(add)
     _add_usage_command(add)
     add("pause", cmd_pause, "stop the orchestrator")

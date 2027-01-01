@@ -650,9 +650,14 @@ def _reviewed_meanwhile(ctx: Ctx, row: db.TaskRow, task: Task | None) -> db.Task
     remote = ctx.git.remote_ref(row.branch)
     if not ctx.git.ref_exists(remote) or ctx.git.is_ancestor(remote, f"refs/heads/{row.branch}"):
         return None
-    log.info("%s got new commits during the rework; moving the rework on top of them", row.id)
-    outcome = ctx.client.rebase(row.id, row.branch, f"refs/remotes/{remote}", ctx.identity)
-    if outcome.clean:
+    log.info("%s got new commits during the rework; combining the rework with them", row.id)
+    if ctx.git.is_ancestor(ctx.git.merge_base(ctx.default_ref, f"refs/heads/{row.branch}"), remote):
+        clean = ctx.client.rebase(row.id, row.branch, f"refs/remotes/{remote}", ctx.identity).clean
+    else:
+        # The default branch was merged in when the task resumed: a rebase would copy its commits onto the branch.
+        message = f"chore({row.id}): merge the commits pushed to {row.branch}"
+        clean = ctx.git.merge_into(row.branch, remote, message, ctx.identity).ok
+    if clean:
         # Check the combined branch again: QA and gate, or for infra tasks (no QA) the gate on the next run.
         step = "gating" if row.type == TaskType.INFRA.value else "testing"
         return db.update_task(ctx.conn, row, ctx.now(), step=step)
@@ -802,24 +807,48 @@ def reset_for_retry(ctx: Ctx, row: db.TaskRow) -> None:
     db.delete_task(ctx.conn, row.id)
 
 
-def resume_row(ctx: Ctx, row: db.TaskRow) -> db.TaskRow:
+class ResumeConflictError(Exception):
+    """The default branch, with the code of the task's dependencies, can't be merged into the task branch."""
+
+
+def resume_row(ctx: Ctx, row: db.TaskRow, task: Task | None = None, *, force: bool = False) -> db.TaskRow:
+    """Continue a stopped task from its step. The caller checks that its dependencies are done; here their code
+    gets onto the branch. `force`: continue without it when it conflicts."""
     if row.blocked_from_step == "planning":
         ctx.git.fetch()
-        if adopt_human_commits(ctx, row):  # planning again would discard them
-            return db.update_task(
-                ctx.conn, row, ctx.now(), step="designing", blocked_reason="", blocked_at="", blocked_file_sha=""
-            )
-        # The po asked before the story was final: it selects the task again and writes the story with the answer.
-        reset_for_retry(ctx, row)
-        return replace(row, step="planning")
+        if not adopt_human_commits(ctx, row):
+            # The po asked before the story was final: it selects the task again and writes the story with the
+            # answer.
+            reset_for_retry(ctx, row)
+            return replace(row, step="planning")
+        # Planning again would discard the human's commits, also when the merge below stops the task.
+        row = db.update_task(ctx.conn, row, ctx.now(), blocked_from_step="designing")
     step = row.blocked_from_step or "designing"
     step = step if step in STEP_HANDLERS or step == "review" else "developing"
+    if task is not None and task.depends_on and step != "review":  # in review, rebase_all does it
+        row = _merge_default(ctx, row, force)
     return db.update_task(
         ctx.conn, row, ctx.now(), step=step, blocked_reason="", blocked_at="", blocked_file_sha=""
     )
 
 
+def _merge_default(ctx: Ctx, row: db.TaskRow, force: bool) -> db.TaskRow:
+    ctx.git.fetch()
+    row = ensure_branch(ctx, row)
+    adopt_human_commits(ctx, row)  # first: after the merge the branch has newer work than the pushed one
+    message = f"chore({row.id}): merge {ctx.profile.default_branch}"
+    outcome = ctx.git.merge_into(row.branch, ctx.default_ref, message, ctx.identity)
+    if outcome.ok:
+        return row
+    problem = f"{ctx.profile.default_branch} could not be merged into {row.branch}: {outcome.problem}"
+    if not force:
+        raise ResumeConflictError(problem)
+    log.warning("%s continues on its old base: %s", row.id, problem)
+    return row
+
+
 __all__ = [
+    "ResumeConflictError",
     "RoleSpec",
     "StepOutcome",
     "advance",

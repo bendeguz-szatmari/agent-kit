@@ -83,6 +83,13 @@ production approval triggers a Discord or Slack message with the exact action ne
 exists, the same text is posted as an MR comment that @mentions you. To unblock a task, answer under
 `## Clarifications` in its backlog file on the default branch. It then resumes on the next run.
 
+**Waiting for another task.** If the answer is "another task first", add that task to `depends_on` in the same
+file. The stopped task then waits until all its dependencies are `done` and resumes by itself. Before a task
+with `depends_on` continues, the default branch is merged into its branch, so the agents have the code of the
+dependencies. A conflict stops the task as `needs_human`. A task keeps its step and its design: if the
+dependency changes the design, use `agentctl retry <id>`, which starts over. Adding `depends_on` to a task
+that is being worked on doesn't stop it.
+
 A task that stops before it has an MR gets its branch pushed, so you can read the agents' questions and notes:
 the message links to `open-questions.md` on it. This is unfinished work without a gate status.
 

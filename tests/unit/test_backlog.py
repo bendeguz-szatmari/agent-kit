@@ -14,6 +14,7 @@ from agentkit.backlog import (
     parse_backlog,
     parse_task,
     select_candidates,
+    waiting_text,
     with_status,
 )
 
@@ -193,3 +194,16 @@ def test_design_problems_reports_missing_paths() -> None:
     problems = design_problems(tasks, lambda path: path == "design/shared")
 
     assert problems == ["T-0001-a.md: design path design/T-0001 does not exist"]
+
+
+def test_waiting_text_names_open_and_dropped_dependencies() -> None:
+    tasks = {
+        "T-0001": make_task("T-0001", Status.DONE),
+        "T-0002": make_task("T-0002"),
+        "T-0003": make_task("T-0003", Status.DROPPED),
+    }
+
+    assert waiting_text(make_task("T-0009", depends_on=tuple(tasks)), tasks) == (
+        "waiting for T-0002, T-0003 (dropped)"
+    )
+    assert waiting_text(make_task("T-0009", depends_on=("T-0001",)), tasks) == ""

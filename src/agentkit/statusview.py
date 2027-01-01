@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from agentkit import db
-from agentkit.backlog import Status, Task
+from agentkit.backlog import Status, Task, waiting_text
 
 NOT_STARTED = "not_started"  # `todo` in the backlog, not picked up yet
 IDEA = "idea"
@@ -47,14 +47,23 @@ def waiting_rows(tasks: Mapping[str, Task], in_pipeline: Iterable[str]) -> list[
     ]
 
 
-def task_lines(rows: Iterable[db.TaskRow], show_all: bool) -> list[str]:
-    """The task table; without `show_all`, a last line counts what was left out."""
+def waiting_notes(rows: Iterable[db.TaskRow], tasks: Mapping[str, Task]) -> dict[str, str]:
+    """Which stopped or not started tasks wait for which dependencies."""
+    steps = ("blocked", "needs_human", NOT_STARTED)
+    notes = {r.id: waiting_text(tasks[r.id], tasks) for r in rows if r.step in steps and r.id in tasks}
+    return {task_id: note for task_id, note in notes.items() if note}
+
+
+def task_lines(rows: Iterable[db.TaskRow], show_all: bool, notes: Mapping[str, str] | None = None) -> list[str]:
+    """The task table, with `notes` (by task ID) at the end of the line; without `show_all`, a last line counts
+    what was left out."""
+    notes = notes or {}
     ordered = sorted(rows, key=lambda r: STEP_ORDER.index(r.step))  # stable: keeps the order within a step
     shown = [r for r in ordered if show_all or r.step not in HIDDEN_STEPS]
     lines = [f"{'ID':<8} {'STEP':<12} {'QA':>3} {'GATE':<8} {'UPDATED':<20} {'TITLE':<40} MR/PR"] if shown else []
     lines += [
         f"{r.id:<8} {r.step:<12} {r.qa_round:>3} {r.gate_result or '-':<8} {r.updated_at or '-':<20} "
-        f"{r.title[:40]:<40} {r.mr_url}".rstrip()
+        f"{r.title[:40]:<40} {' '.join(filter(None, (r.mr_url, notes.get(r.id))))}".rstrip()
         for r in shown
     ]
     if not shown:
