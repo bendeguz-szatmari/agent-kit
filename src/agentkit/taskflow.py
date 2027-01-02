@@ -172,14 +172,25 @@ CONTINUE_HINT = (
     "CONTINUE. Your previous run of this step was cut off by the usage limit. Its unfinished work, if any, is "
     "committed on this branch: check what is already there, build on it and don't start over."
 )
+UNFINISHED_HINT = (
+    "CONTINUE. Your previous run of this step ended before the work was complete. What it did, if anything, is "
+    "committed on this branch: check what is already there, build on it and don't start over. Go on with the "
+    "first unfinished step and complete all the remaining ones in this run."
+)
 
 
-def _was_cut_off(ctx: Ctx, spec: RoleSpec) -> bool:
-    """The role's last run for this task ended at the usage limit (other runs start from a fresh branch)."""
+def _continue_hint(ctx: Ctx, spec: RoleSpec) -> str:
+    """For a role whose last run for this task was cut off by the usage limit, or a developer whose last one
+    failed ('' otherwise: other runs start from a fresh branch). Failed rebases were undone: no hint."""
     if not TASK_ID_RE.match(spec.task_id):
-        return False
+        return ""
     last = next((r for r in db.runs_for(ctx.conn, spec.task_id) if r.role == spec.role), None)
-    return last is not None and last.status == LIMITED
+    if last is None:
+        return ""
+    if last.status == LIMITED:
+        return CONTINUE_HINT
+    unfinished = spec.role == "developer" and last.status == "FAIL" and not (last.purpose or spec.purpose)
+    return UNFINISHED_HINT if unfinished else ""
 
 
 def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
@@ -196,7 +207,7 @@ def run_role(ctx: Ctx, decision: Decision, spec: RoleSpec) -> AgentRun:
     prompt = base_prompt(ctx, spec.role, spec.task_id, client.layout.clone(spec.workspace))
     admin_bundle = admin_ref = None
     remove = spec.remove
-    extra = "\n\n".join(part for part in (CONTINUE_HINT if _was_cut_off(ctx, spec) else "", spec.extra) if part)
+    extra = "\n\n".join(part for part in (_continue_hint(ctx, spec), spec.extra) if part)
     if ctx.profile.admin_mode:
         _remove_specs(ctx, spec)
         remove = ()
@@ -533,6 +544,25 @@ def step_infra(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.
     return _stop(ctx, row, task, None, f"agentkit-infra-check still failing after retries:\n{feedback[-1500:]}")
 
 
+def _changed_code(ctx: Ctx, branch: str, before: str) -> bool:
+    """The branch got changes since `before` other than notes and the backlog status."""
+    changed = ctx.git.changed_paths(before, branch_head(ctx, branch))
+    return any(not path.startswith(("specs/", "backlog/")) for path in changed)
+
+
+def run_developer(ctx: Ctx, d: Decision, spec: RoleSpec) -> AgentResult:
+    """Run the developer, and again while it fails but gets further (it may stop early in a large task)."""
+    before = branch_head(ctx, spec.branch)
+    result = run_role(ctx, d, spec).result
+    for attempt in range(1, ctx.profile.budget.max_developer_continues + 1):
+        if result.status != "FAIL" or not _changed_code(ctx, spec.branch, before):
+            break
+        log.info("developer left %s unfinished, continuing (%d): %s", spec.task_id, attempt, result.reason)
+        before = branch_head(ctx, spec.branch)
+        result = run_role(ctx, d, replace(spec, remove=())).result  # keep the files the last run wrote
+    return result
+
+
 def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -> db.TaskRow:
     hints = [f"This is QA round {row.qa_round + 1}."]
     review = review_hint(ctx, row)
@@ -550,7 +580,7 @@ def step_developing(ctx: Ctx, d: Decision, row: db.TaskRow, task: Task | None) -
     message = f"fix({row.id}): address review" if review else f"feat({row.id}): implementation"
     remove = _old_response(row, review, row.qa_round == 0) + _old_mr_text(row)
     spec = task_role(row, "developer", message, "\n".join(hints), remove)
-    result = run_role(ctx, d, spec).result
+    result = run_developer(ctx, d, spec)
     if result.status == LIMITED:
         return row  # same step again on the first run after the reset
     if result.status != "DONE":

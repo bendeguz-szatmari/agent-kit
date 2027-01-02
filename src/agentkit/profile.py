@@ -283,6 +283,7 @@ class BudgetSection(Frozen):
     weekly_stop_at: float = 95
     five_hour_stop_at: float = 90
     max_qa_retries: int = Field(default=3, ge=1)
+    max_developer_continues: int = Field(default=3, ge=0)
     max_tasks_per_run: int = Field(default=1, ge=1)
     max_turns: dict[str, int] = Field(default_factory=dict)
     agent_timeout_minutes: int = Field(default=60, gt=0)
