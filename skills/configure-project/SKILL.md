@@ -97,7 +97,7 @@ Go through these groups, one at a time:
    (`discord`, `slack` or `none`), the env var names for the two webhooks, the Discord user ID or Slack member ID
    (step 7), event severities, daily summary time.
 9. **Models and budget:** per-role models; `budget` thresholds, `usage_source` (`runs` for a
-   claude.ai subscription; `none` for an API key or another provider), `max_qa_retries`, `max_turns` overrides,
+   claude.ai subscription; `none` for an API key or another provider), `max_qa_retries`, `max_developer_continues`, `max_turns` overrides,
    `agent_timeout_minutes`.
 
 The git host fields (`forge` and its `gitlab` or `github` section) and the git identity are filled in

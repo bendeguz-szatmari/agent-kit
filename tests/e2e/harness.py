@@ -253,7 +253,7 @@ class StubAgents:
     architect: deque[str] = field(default_factory=deque)  # ok | blocked | infra_request
     developer: deque[str] = field(
         default_factory=deque
-    )  # ok|fail_lint|fail|kill|blocked|blocked_silent|blocked_approval|forge_approval|build_config|edit_design|mr_text
+    )  # ok|fail_lint|fail|partial|partial_notes|kill|blocked|blocked_silent|blocked_approval|forge_approval|build_config|edit_design|mr_text
     qa: deque[str] = field(default_factory=deque)  # PASS | FAIL
     rebase: deque[str] = field(default_factory=deque)  # resolve | give_up
     po: deque[str] = field(default_factory=deque)  # ok | wrong_path | blocked | blocked_no_story
@@ -330,8 +330,8 @@ class StubAgents:
         mode = self.developer.popleft() if self.developer else "ok"
         if mode == "kill":
             raise Killed
-        if mode == "fail":
-            return AgentResult("FAIL", "cannot implement this")
+        if mode in ("fail", "partial", "partial_notes"):
+            return self._failing_developer(request, mode)
         cwd = request.cwd
         if mode.startswith("blocked"):
             return self._blocked_developer(request, mode)
@@ -359,6 +359,16 @@ class StubAgents:
             )
         self._commit(request, f"feat({request.task}): implement")
         return AgentResult("DONE", "implemented")
+
+    def _failing_developer(self, request: AgentRequest, mode: str) -> AgentResult:
+        if mode == "fail":
+            return AgentResult("FAIL", "cannot implement this")
+        spec = self._kit(request) / "specs" / request.task
+        _write(spec / "merge-request.md", f"notes of run {len(self.calls)}\n")
+        if mode == "partial":
+            _write(request.cwd / "src" / f"step-{len(self.calls)}.txt", "one step\n")
+        self._commit(request, f"feat({request.task}): one step")
+        return AgentResult("FAIL", "only step 1 done")
 
     def _blocked_developer(self, request: AgentRequest, mode: str) -> AgentResult:
         cwd = request.cwd

@@ -26,6 +26,9 @@ planning -> designing -> developing <-> testing -> gating -> review -> merged
   the architect runs: bootstrap first, then `agentctl retry <id>`.
 - **developing / testing:** developer, then qa. `qa-report.md` starts with `PASS` or `FAIL`. There are
   up to `budget.max_qa_retries` rounds. `type: infra` tasks skip this loop.
+  A developer run that ends with `FAIL` (also by a timeout) but changed code is continued by a new run on the
+  same branch, up to `budget.max_developer_continues` times in a row (default 3, `0` turns it off). Without
+  new code, or after the last one, the task goes to `needs_human`. `BLOCKED` always stops at once.
 - **gating:** the deterministic gate runs on the branch head. A red gate writes `gate-report.md`, sends
   `gate_failed_after_qa_pass` and counts as a QA round. A gate that could not run at all (the runner
   failed, e.g. its Docker does not answer) is not a red gate: the task stays in gating, `runner_unavailable`

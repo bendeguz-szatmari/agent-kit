@@ -122,6 +122,7 @@ budget:                        # pm.py rules (percent = subscription limit used)
   weekly_stop_at: 95
   five_hour_stop_at: 90
   max_qa_retries: 3
+  max_developer_continues: 3   # extra developer runs in a row when one ends unfinished but changed code; 0: ask me at once
   max_tasks_per_run: 1
   max_turns: {}                # per-role override of the agent files' maxTurns, e.g. {developer: 200}
   agent_timeout_minutes: 60    # wall-clock limit for one agent run
